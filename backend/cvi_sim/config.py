@@ -51,10 +51,10 @@ class Config(BaseModel):
     electrodeCurrent: float = Field(default=80.0, ge=0.0, le=500.0)
     sensorLayout: SensorLayout = "wall"
     inletX: float = Field(default=0.0, ge=-700.0, le=700.0)
-    inletY: float = Field(default=-450.0, ge=-1000.0, le=1000.0)
+    inletY: float = Field(default=0.0, ge=-1000.0, le=1000.0)
     inletZ: float = Field(default=0.0, ge=-700.0, le=700.0)
     outletX: float = Field(default=0.0, ge=-700.0, le=700.0)
-    outletY: float = Field(default=450.0, ge=-1000.0, le=1000.0)
+    outletY: float = Field(default=0.0, ge=-1000.0, le=1000.0)
     outletZ: float = Field(default=0.0, ge=-700.0, le=700.0)
     sensor1X: float = Field(default=234.0, ge=-700.0, le=700.0)
     sensor1Y: float = Field(default=0.0, ge=-1000.0, le=1000.0)

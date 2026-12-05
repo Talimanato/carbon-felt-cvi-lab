@@ -19,7 +19,7 @@ SimRunner = Callable[[Config, Optional[list[ArrangementObject]], Optional[thread
 class CalibrationPoint(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    timeHours: float = Field(ge=0.0, le=200.0)
+    timeHours: float = Field(ge=0.0, le=500.0)
     massGainG: Optional[float] = Field(default=None, ge=0.0)
     relativeMassGainPct: Optional[float] = Field(default=None, ge=0.0)
     meanDensity: Optional[float] = Field(default=None, ge=0.0, le=2.1)

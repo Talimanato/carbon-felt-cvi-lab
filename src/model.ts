@@ -342,7 +342,7 @@ export const DEFAULT: Config = {
   gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance',
   coilCurrent: 350, coilFrequency: 20, electrodeCurrent: 80,
   sensorLayout: 'wall', sensorAccuracy: 2,
-  inletX: 0, inletY: -450, inletZ: 0, outletX: 0, outletY: 450, outletZ: 0,
+  inletX: 0, inletY: 0, inletZ: 0, outletX: 0, outletY: 0, outletZ: 0,
   sensor1X: 234, sensor1Y: 0, sensor1Z: 0,
   sensor2X: 0, sensor2Y: 0, sensor2Z: 0,
   sensor3X: 0, sensor3Y: 130, sensor3Z: 0, kineticScale: 1, kineticScaleSource: 'nominal',

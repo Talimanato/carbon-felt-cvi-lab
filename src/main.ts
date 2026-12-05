@@ -505,7 +505,7 @@ function parseCalibrationRows(raw: string): Array<{ timeHours: number; value: nu
         throw new Error(`第 ${idx + 1} 行格式应为：时间h,数值[,权重]`);
       }
       const [timeHours, value, weight] = parts;
-      if (timeHours < 0 || timeHours > 200) throw new Error(`第 ${idx + 1} 行时间必须在 0–200 h 内`);
+      if (timeHours < 0 || timeHours > 500) throw new Error(`第 ${idx + 1} 行时间必须在 0–500 h 内`);
       if (value < 0) throw new Error(`第 ${idx + 1} 行实验数值不能为负`);
       if (weight != null && weight <= 0) throw new Error(`第 ${idx + 1} 行权重必须为正数`);
       return { timeHours, value, weight };
