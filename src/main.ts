@@ -961,7 +961,9 @@ async function startSimulation(): Promise<void> {
         if (runId !== simRunCounter) return;
         const pct = Math.max(5, Math.min(100, Math.round((prog.step / Math.max(prog.totalSteps, 1)) * 100)));
         element('#progress-fill').style.width = `${pct}%`;
-        statusEl.textContent = `耦合步 ${prog.step}/${prog.totalSteps} · ${prog.timeHours.toFixed(1)} h · ρ=${prog.meanDensity.toFixed(3)}`;
+        statusEl.textContent = prog.phase
+          ? `${prog.phase} · ${prog.step}% · ${prog.timeHours.toFixed(1)} h · ρ=${prog.meanDensity.toFixed(3)}`
+          : `耦合步 ${prog.step}/${prog.totalSteps} · ${prog.timeHours.toFixed(1)} h · ρ=${prog.meanDensity.toFixed(3)}`;
       },
       controller.signal,
     );
@@ -975,7 +977,9 @@ async function startSimulation(): Promise<void> {
       sim.solverModeUsed === '3d' ? '全 3D FVM' : sim.solverModeUsed === 'axisymmetric' ? '2D-RZ FVM' : 'Worker';
     const isHit = Boolean(sim.diagnostics?.cacheHit);
     const elapsedMs = sim.elapsedMs ?? 0;
-    const elapsedLabel = elapsedMs >= 1 ? `${elapsedMs.toFixed(0)} ms` : '快速完成';
+    const elapsedLabel = elapsedMs >= 1000
+      ? `${(elapsedMs / 1000).toFixed(1)} s`
+      : elapsedMs >= 1 ? `${elapsedMs.toFixed(0)} ms` : '快速完成';
     element('#result-meta').textContent = isHit
       ? `${engineTag} · 缓存命中`
       : `${engineTag} · ${elapsedLabel}`;

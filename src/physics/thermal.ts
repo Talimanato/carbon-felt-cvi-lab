@@ -17,7 +17,14 @@ function index(nx: number, ny: number, x: number, y: number, z: number): number 
 // Steady pseudo-transient heat diffusion in Celsius. Heater tubes are Dirichlet sources at the
 // control temperature; the furnace wall is held cooler. This reduced model is for spatial heating
 // sensitivity, not calibrated radiation-capable furnace design.
-export function solveThermalField(config: Config, grid: VoxelGrid, steps = 420, arrangement?: ArrangementObject[], heatingPower?: Float32Array): ThermalResult {
+export function solveThermalField(
+  config: Config,
+  grid: VoxelGrid,
+  steps = 420,
+  arrangement?: ArrangementObject[],
+  heatingPower?: Float32Array,
+  onIteration?: (iteration: number, total: number) => void,
+): ThermalResult {
   const count = grid.nx * grid.ny * grid.nz;
   const temperature = new Float32Array(count).fill(config.temperature - 45);
   const next = new Float32Array(count);
@@ -108,6 +115,7 @@ export function solveThermalField(config: Config, grid: VoxelGrid, steps = 420, 
       next[id] = c + dt * (diffusivity * porousCorrection * laplacian + (heatingPower?.[id] ?? 0) * 2.2);
     }
     temperature.set(next);
+    if (onIteration && (iteration % 20 === 19 || iteration === steps - 1)) onIteration(iteration + 1, steps);
   }
   let min=Infinity,max=-Infinity,total=0,counted=0;
   for(let id=0;id<count;id++) if(!grid.solid[id]) {min=Math.min(min,temperature[id]);max=Math.max(max,temperature[id]);total+=temperature[id];counted++}

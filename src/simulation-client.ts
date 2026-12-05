@@ -34,7 +34,11 @@ export interface BackendHealthStatus {
 }
 
 let requestId = 0;
-const pending = new Map<number, { resolve: (value: Simulation) => void; reject: (reason: Error) => void }>();
+const pending = new Map<number, {
+  resolve: (value: Simulation) => void;
+  reject: (reason: Error) => void;
+  onProgress?: (progress: SimulationProgress) => void;
+}>();
 let worker: Worker | null = null;
 
 function getWorker(): Worker {
@@ -43,6 +47,10 @@ function getWorker(): Worker {
     worker.onmessage = event => {
       const task = pending.get(event.data.id);
       if (!task) return;
+      if (event.data.progress) {
+        task.onProgress?.(event.data.progress);
+        return;
+      }
       pending.delete(event.data.id);
       if (event.data.error) task.reject(new Error(event.data.error));
       else task.resolve({ ...event.data.result, engine: 'worker-reduced' });
@@ -192,10 +200,14 @@ export async function checkBackendHealth(): Promise<BackendHealthStatus> {
   }
 }
 
-export function calculateWorker(config: Config, arrangement?: ArrangementObject[]): Promise<Simulation> {
+export function calculateWorker(
+  config: Config,
+  arrangement?: ArrangementObject[],
+  onProgress?: (progress: SimulationProgress) => void,
+): Promise<Simulation> {
   return new Promise((resolve, reject) => {
     const id = ++requestId;
-    pending.set(id, { resolve, reject });
+    pending.set(id, { resolve, reject, onProgress });
     getWorker().postMessage({ id, config, arrangement });
   });
 }
@@ -359,7 +371,7 @@ export async function calculate(
       }
     }
   }
-  return calculateWorker(config, arrangement);
+  return calculateWorker(config, arrangement, onProgress);
 }
 
 export async function runCalibration(

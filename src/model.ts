@@ -333,6 +333,7 @@ export interface SimulationProgress {
   crustingRatio: number;
   pressureDropPa: number;
   feltMeanTempC: number;
+  phase?: string;
 }
 
 export const DEFAULT: Config = {

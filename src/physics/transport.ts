@@ -74,7 +74,13 @@ function boundaryCoordinates(grid: TransportGrid, boundary: FlowBoundary, plane:
 export function solveSpeciesTransport(
   grid: TransportGrid,
   boundary: FlowBoundary,
-  options: { diffusivity?: number; reaction?: number; steps?: number; inletValue?: number } = {},
+  options: {
+    diffusivity?: number;
+    reaction?: number;
+    steps?: number;
+    inletValue?: number;
+    onIteration?: (iteration: number, total: number) => void;
+  } = {},
 ): TransportResult {
   const diffusivity = options.diffusivity ?? 0.025;
   const reaction = options.reaction ?? 0.015;
@@ -134,6 +140,7 @@ export function solveSpeciesTransport(
       next[id] = Math.max(0, Math.min(1.5, c + dt * (diffusivity * laplacian - ux * dcx - uy * dcy - uz * dcz - sink)));
     }
     concentration.set(next);
+    if (options.onIteration && (iteration % 24 === 23 || iteration === steps - 1)) options.onIteration(iteration + 1, steps);
   }
   applyBoundary(concentration);
   let total = 0; let countFluid = 0; let porousTotal = 0; let porousCount = 0;
