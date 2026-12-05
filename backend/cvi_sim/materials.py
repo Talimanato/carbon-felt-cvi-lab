@@ -10,6 +10,12 @@ RHO_PYC = 2100.0  # kg/m^3 (2.10 g/cm^3 pyrolytic carbon skeleton)
 EPS_CLOSED = 0.06  # Percolation / pore closure threshold
 R_FIBER_0 = 4.5e-6  # m (9 um carbon fiber diameter)
 
+# Tang et al. 2018 Fig. 3, randomly distributed felt: approximate digitized
+# specific-surface evolution. Values are used only as a shape factor; the initial
+# magnitude is computed from the configured fiber radius and initial solid fraction.
+FELT_SV_EPS = np.array([0.02, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 0.93])
+FELT_SV_REF = np.array([4.0e3, 1.0e4, 2.0e4, 2.7e4, 3.25e4, 3.55e4, 3.7e4, 3.6e4, 3.2e4, 2.4e4, 1.8e4])
+
 
 @dataclass(frozen=True)
 class SpeciesProps:
@@ -158,7 +164,7 @@ def felt_microstructure(
 ) -> FeltMicrostructure:
     """Compute evolving CVI porous carbon-felt properties from local porosity."""
     eps_c = np.clip(np.asarray(eps, dtype=np.float64), EPS_CLOSED, 0.96)
-    eps0_c = float(np.clip(eps0, 0.55, 0.96))
+    eps0_c = float(np.clip(eps0, EPS_CLOSED + 0.02, 0.96))
     T = np.clip(np.asarray(T_K, dtype=np.float64), 250.0, 2800.0)
 
     f_open = np.clip((eps_c - EPS_CLOSED) / max(eps0_c - EPS_CLOSED, 0.05), 0.0, 1.0)
@@ -169,9 +175,17 @@ def felt_microstructure(
     log_ratio = np.maximum(np.log(eps_c) / math.log(eps0_c), 1.0)
     r_f = r_fiber_0 * np.sqrt(log_ratio)
 
-    s_v_geom = (2.0 * eps_c / r_fiber_0) * np.sqrt(
-        np.maximum((-np.log(eps_c)) * (-math.log(eps0_c)), 1e-12)
-    )
+    # Non-overlapping cylindrical fibers initially contribute S/V=2 phi_s/r.
+    # Tang's GeoDict felt curve then supplies the porosity-dependent overlap/shape
+    # factor: surface area first grows during deposition and eventually decreases
+    # as fibers coalesce. This replaces the incorrect porosity-weighted cylinder
+    # expression, which overestimated sparse-felt surface area severalfold.
+    eps_for_shape = np.clip(eps_c, FELT_SV_EPS[0], FELT_SV_EPS[-1])
+    eps0_shape = min(max(eps0_c, FELT_SV_EPS[0]), FELT_SV_EPS[-1])
+    sv_ref = np.interp(eps_for_shape, FELT_SV_EPS, FELT_SV_REF)
+    sv_ref0 = float(np.interp(eps0_shape, FELT_SV_EPS, FELT_SV_REF))
+    sv_initial = 2.0 * max(1.0 - eps0_c, 1.0e-4) / r_fiber_0
+    s_v_geom = sv_initial * sv_ref / max(sv_ref0, 1.0)
     s_v = s_v_geom * (f_open ** 0.35)
 
     d_p = np.clip(4.0 * eps_c / np.maximum(s_v_geom, 100.0), 1.0e-7, 2.0e-4)
