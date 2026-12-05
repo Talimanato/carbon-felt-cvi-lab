@@ -980,9 +980,15 @@ async function startSimulation(): Promise<void> {
     const elapsedLabel = elapsedMs >= 1000
       ? `${(elapsedMs / 1000).toFixed(1)} s`
       : elapsedMs >= 1 ? `${elapsedMs.toFixed(0)} ms` : '快速完成';
-    element('#result-meta').textContent = isHit
+    const reductionIds = sim.solverReductions?.map(item => item.id) ?? [];
+    const reductionLabel = reductionIds.length
+      ? ` · 降阶省略 ${reductionIds.slice(0, 3).join(', ')}${reductionIds.length > 3 ? ` 等${reductionIds.length}件` : ''}`
+      : '';
+    const resultMeta = element('#result-meta');
+    resultMeta.textContent = (isHit
       ? `${engineTag} · 缓存命中`
-      : `${engineTag} · ${elapsedLabel}`;
+      : `${engineTag} · ${elapsedLabel}`) + reductionLabel;
+    resultMeta.title = sim.solverWarnings?.join('\n') ?? '';
     scene?.setSimulation(sim);
     scene?.setSensors(sim.sensors, sensorsVisible);
     scene?.setStreamlinesVisible(streamlinesVisible);
