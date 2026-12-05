@@ -346,7 +346,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         # Shared-scale cross-validation: one coefficient must simultaneously explain all
         # Benzinger endpoint cases. This deliberately avoids the overfitting caused by
         # fitting each paper condition independently.
-        candidates = [0.2, 0.35, 0.5, 0.7, 1.0]
+        candidates = [0.05, 0.1, 0.2, 0.35, 0.5, 0.7, 1.0]
         scored = []
         rows_by_scale: dict[float, dict[str, dict[str, Any]]] = {}
         for candidate in candidates:

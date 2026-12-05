@@ -145,7 +145,7 @@ def _reaction_rates(
         k_g1 = 1.43e10 * np.exp(-285000.0 / rt)
         n_c1 = 1.0
         nu_c2_from_1 = 0.5
-        nu_h2_from_1 = 1.5
+        nu_h2_from_1 = 1.0
         nu_h2_surf1 = 2.0
 
     if config.gas == "methane":
@@ -180,6 +180,7 @@ def _reaction_rates(
         "nu_c2_from_1": nu_c2_from_1,
         "nu_h2_from_1": nu_h2_from_1,
         "nu_h2_surf1": nu_h2_surf1,
+        "nu_h2_surf_c2": 2.0 if config.gas == "methane" else 1.0,
         "k_s1": k_s1,
         "k_s2": k_s2,
         "k_s3": k_s3,
@@ -374,8 +375,8 @@ def solve_species_2d(
 
         src_4 = (
             void * kin["nu_h2_from_1"] * kin["k_g1"] * i_h2_gas * c1
-            + void * kin["y_c2h2"] * kin["k_g2"] * c2
-            + surf_factor * (kin["nu_h2_surf1"] * kin["k_s1"] * c1 + 2.0 * kin["k_s2"] * c2 + kin["k_s2"] * c5 + 3.0 * kin["k_s3"] * c3)
+            + void * (kin["y_c2h2"] * kin["k_g2"] * c2 if config.gas == "methane" else 0.0)
+            + surf_factor * (kin["nu_h2_surf1"] * kin["k_s1"] * c1 + kin["nu_h2_surf_c2"] * kin["k_s2"] * c2 + kin["k_s2"] * c5 + 3.0 * kin["k_s3"] * c3)
         )
         c4 = solve_scalar_2d(3, src_4, np.zeros((ny, nr)), c4_in)
 
@@ -589,8 +590,8 @@ def solve_species_3d(
 
         src_4 = (
             void * kin["nu_h2_from_1"] * kin["k_g1"] * i_h2_gas * c1
-            + void * kin["y_c2h2"] * kin["k_g2"] * c2
-            + surf_factor * (kin["nu_h2_surf1"] * kin["k_s1"] * c1 + 2.0 * kin["k_s2"] * c2 + kin["k_s2"] * c5 + 3.0 * kin["k_s3"] * c3)
+            + void * (kin["y_c2h2"] * kin["k_g2"] * c2 if config.gas == "methane" else 0.0)
+            + surf_factor * (kin["nu_h2_surf1"] * kin["k_s1"] * c1 + kin["nu_h2_surf_c2"] * kin["k_s2"] * c2 + kin["k_s2"] * c5 + 3.0 * kin["k_s3"] * c3)
         )
         c4 = solve_scalar_3d(3, src_4, np.zeros((nz, ny, nx)), c4_in, c4)
 
