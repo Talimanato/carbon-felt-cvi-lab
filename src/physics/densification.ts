@@ -87,7 +87,6 @@ export function densifyVoxels(
   snapshot(0);
   for (let step = 1; step <= 600; step++) {
     suppliedCarbon += carbonPerHour * dt;
-    let potential = 0;
     const rates = new Float32Array(count);
     if (kineticScale > 0) {
       for (let id = 0; id < count; id++) {
@@ -98,16 +97,41 @@ export function densifyVoxels(
           ? Math.exp(-125000 / 8.314 * (1 / (temperatureField[id] + 273.15) - 1 / 1323.15)) / uniformActivation
           : 1;
         rates[id] = kineticScale * localActivation * Math.max(0, concentration[id]) * surfaceFactor;
-        potential += rates[id] * materialVolumes[id] * dt;
       }
     }
-    const carbonBudget = Math.max(0, suppliedCarbon - depositedCarbon);
-    const scale = potential > carbonBudget && potential > 0 ? carbonBudget / potential : 1;
-    for (let id = 0; id < count; id++) {
-      if (!rates[id]) continue;
-      const before = densities[id];
-      densities[id] = Math.min(config.initialDensity + pyrocarbonDensity * Math.max(0, initialPorosity - CLOSED_POROSITY_FRACTION), densities[id] + rates[id] * scale * dt);
-      depositedCarbon += (densities[id] - before) * materialVolumes[id];
+    let carbonBudget = Math.max(0, suppliedCarbon - depositedCarbon);
+    const maxDensity = config.initialDensity + pyrocarbonDensity * Math.max(0, initialPorosity - CLOSED_POROSITY_FRACTION);
+    // Allocate the limited carbon supply iteratively. Voxels reaching the closed-pore
+    // cap are removed from subsequent rounds so their unused share is redistributed
+    // to still-unsaturated material instead of disappearing from the balance.
+    for (let round = 0; round < 8 && carbonBudget > 0; round++) {
+      let demand = 0;
+      for (let id = 0; id < count; id++) {
+        if (!rates[id] || densities[id] >= maxDensity - 1e-12) continue;
+        demand += rates[id] * materialVolumes[id] * dt;
+      }
+      if (demand <= 0) break;
+      const scale = demand > carbonBudget ? carbonBudget / demand : 1;
+      let saturated = false;
+      let usedThisRound = 0;
+      for (let id = 0; id < count; id++) {
+        if (!rates[id] || densities[id] >= maxDensity - 1e-12) continue;
+        const volume = materialVolumes[id];
+        const requested = rates[id] * scale * dt;
+        const capacity = Math.max(0, maxDensity - densities[id]);
+        const applied = Math.min(requested, capacity);
+        if (applied <= 0) continue;
+        densities[id] += applied;
+        const mass = applied * volume;
+        usedThisRound += mass;
+        if (capacity - applied <= 1e-12) {
+          rates[id] = 0;
+          saturated = true;
+        }
+      }
+      carbonBudget -= usedThisRound;
+      depositedCarbon += usedThisRound;
+      if (!saturated || usedThisRound <= 0) break;
     }
     if (step % 10 === 0) snapshot(step * dt);
     if (onIteration && (step % 20 === 0 || step === 600)) onIteration(step, 600);
