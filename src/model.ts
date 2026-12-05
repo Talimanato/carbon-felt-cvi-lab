@@ -343,7 +343,7 @@ export interface SimulationProgress {
 export const DEFAULT: Config = {
   diameter: 600, height: 900, layout: 'stack', layers: 6,
   loadingDiameter: 78, channels: 18, rings: 3, bore: 26, rows: 3, columns: 3, stagger: 40,
-  thickness: 35, tubeHeight: 560, gap: 35, initialDensity: 0.2, fiberDensity: 2.1, fiberRadiusUm: 4.5, route: 'bottom',
+  thickness: 35, tubeHeight: 560, gap: 35, initialDensity: 0.2, fiberDensity: 1.8, fiberRadiusUm: 4.5, route: 'bottom',
   gas: 'methane', carrier: 'nitrogen', fraction: 35, flow: 5,
   temperature: 1050, pressure: 10, hours: 60,
   gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance',

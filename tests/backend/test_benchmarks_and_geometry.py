@@ -558,3 +558,10 @@ def test_li_reference_simulation_density_targets():
     profile = row["prediction"]["radialDensityProfile"]
     assert all("referenceSimulationErrorGcm3" in item for item in profile)
     assert row["error"]["radialReferenceSimulationRmsDensityErrorGcm3"] > 0.0
+
+
+def test_benzinger_uses_carbon_fiber_not_pyrocarbon_density():
+    cfg = benchmarks._benchmark_config("benzinger1999-felt-i")
+    assert cfg.fiberDensity == pytest.approx(1.80)
+    assert cfg.initialDensity == pytest.approx(1.80 * 0.12)
+    assert 1.0 - cfg.initialDensity / cfg.fiberDensity == pytest.approx(0.88)
