@@ -176,7 +176,7 @@ export function profileChart(result: Simulation, frameIndex: number): string {
 export function sensorTable(result: Simulation): string {
   const sensors = result.sensors ?? [];
   if (!sensors.length) {
-    return `<div class="compare-empty"><p>当前未启用传感器探针或处于精简模式。在左侧“传感器布点”中选择壁面/装填/联合即可读取模拟测点。</p></div>`;
+    return `<div class="compare-empty"><p>当前未启用传感器探针或处于精简模式。在左侧“传感器布点”中选择壁面/装填/联合/自定义即可读取模拟测点。</p></div>`;
   }
   const qName: Record<string, string> = {
     temperature: '温度',
@@ -189,7 +189,7 @@ export function sensorTable(result: Simulation): string {
     <tbody>${sensors
       .map(
         s => `<tr>
-      <td>${escapeHtml(s.label)}<small>(${s.x.toFixed(0)},${s.y.toFixed(0)})</small></td>
+      <td>${escapeHtml(s.label)}<small>(${s.x.toFixed(0)},${s.y.toFixed(0)},${s.z.toFixed(0)})</small></td>
       <td>${escapeHtml(qName[s.quantity] ?? s.quantity)}</td>
       <td>${s.quantity === 'speed' ? s.truth.toFixed(4) : s.truth.toFixed(1)}</td>
       <td>${s.quantity === 'speed' ? s.measured.toFixed(4) : s.measured.toFixed(1)} ${escapeHtml(s.unit)}</td>
