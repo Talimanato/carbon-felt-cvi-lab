@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
+from concurrent.futures import ProcessPoolExecutor
 import math
+import os
 
 from pydantic import BaseModel, Field
 
@@ -286,6 +288,116 @@ def _interpolated_frame_value(frames: list[dict[str, Any]], key: str, time_h: fl
     return float(ordered[-1][key])
 
 
+def _benchmark_worker_init() -> None:
+    # Each benchmark case already occupies a process; avoid BLAS thread oversubscription.
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    os.environ.setdefault("MKL_NUM_THREADS", "1")
+
+
+def _evaluate_case_row(
+    case_id: str,
+    grid_resolution: str,
+    macro_steps: int,
+    kinetic_scale: float,
+    flow_multiplier: float,
+) -> dict[str, Any]:
+    meta = next(case for case in QUANTITATIVE_BENCHMARKS if case["id"] == case_id)
+    config = _benchmark_config(case_id)
+    data = config.model_dump()
+    data["gridResolution"] = grid_resolution
+    data["macroSteps"] = macro_steps
+    data["kineticScale"] = kinetic_scale
+    data["kineticScaleSource"] = "manual" if kinetic_scale != 1.0 else "nominal"
+    data["flow"] = min(20.0, max(0.1, data["flow"] * flow_multiplier))
+    config = Config(**data)
+    arrangement = _benchmark_arrangement(case_id, config)
+    result = run_simulation(config, arrangement)
+    final = result["frames"][-1]
+    target_porosity = float(meta["target"]["finalTotalPorosityPct"])
+    predicted_porosity = float(final["porosity"])
+    predicted_density = float(final["mean"])
+    initial_density = float(meta["sample"].get("initialDensityGcm3", config.initialDensity))
+    transient_target = meta["target"].get("transientDensityGcm3") or []
+    if transient_target:
+        target_density = float(transient_target[-1]["densityGcm3"])
+    else:
+        target_density = RHO_PYC * (1.0 - target_porosity / 100.0)
+    density_error_pct = (predicted_density - target_density) / max(target_density - initial_density, 1e-9) * 100.0
+
+    transient_rows: list[dict[str, float]] = []
+    transient_abs_errors: list[float] = []
+    transient_signed_errors: list[float] = []
+    transient_sq_errors: list[float] = []
+    for point in transient_target:
+        t_h = float(point["timeHours"])
+        target_d = float(point["densityGcm3"])
+        pred_d = _interpolated_frame_value(result["frames"], "mean", t_h)
+        if t_h <= 0.0:
+            rel_err = 0.0 if abs(pred_d - target_d) < 0.02 else (pred_d - target_d) / max(target_d, 1e-9) * 100.0
+        else:
+            rel_err = (pred_d - target_d) / max(target_d - initial_density, 1e-9) * 100.0
+            transient_abs_errors.append(abs(rel_err))
+            transient_signed_errors.append(rel_err)
+            transient_sq_errors.append(rel_err ** 2)
+        transient_rows.append({
+            "timeHours": t_h,
+            "targetDensityGcm3": target_d,
+            "predictedDensityGcm3": pred_d,
+            "densityGainRelativeErrorPct": rel_err,
+        })
+
+    if transient_sq_errors:
+        objective_error = math.sqrt(sum(transient_sq_errors) / len(transient_sq_errors))
+        transient_mean_abs = sum(transient_abs_errors) / len(transient_abs_errors)
+        transient_signed_mean = sum(transient_signed_errors) / len(transient_signed_errors)
+    else:
+        objective_error = density_error_pct
+        transient_mean_abs = None
+        transient_signed_mean = density_error_pct
+
+    volume_cm3 = _sample_volume_m3(case_id) * 1.0e6
+    return {
+        **meta,
+        "prediction": {
+            "solverModeUsed": result["solverModeUsed"],
+            "finalPorosityPct": predicted_porosity,
+            "finalDensityGcm3": predicted_density,
+            "massGainG": float(final["gain"]),
+            "sampleVolumeCm3": volume_cm3,
+            "transientDensityCurve": transient_rows,
+        },
+        "targetDerived": {
+            "finalDensityGcm3": target_density,
+            "massGainG": (target_density - initial_density) * volume_cm3,
+        },
+        "error": {
+            "porosityPointPct": predicted_porosity - target_porosity,
+            "densityGainRelativePct": density_error_pct,
+            "objectiveDensityGainRelativePct": objective_error,
+            "transientMeanAbsDensityGainRelativePct": transient_mean_abs,
+            "transientSignedMeanDensityGainRelativePct": transient_signed_mean,
+        },
+    }
+
+
+def _evaluate_case_worker(payload: tuple[str, str, int, float, float]) -> dict[str, Any]:
+    return _evaluate_case_row(*payload)
+
+
+def _evaluate_payloads_parallel(payloads: list[tuple[str, str, int, float, float]]) -> list[dict[str, Any]]:
+    if len(payloads) <= 1:
+        return [_evaluate_case_worker(payload) for payload in payloads]
+    workers = min(len(payloads), max(1, min(8, (os.cpu_count() or 2) - 1)))
+    with ProcessPoolExecutor(max_workers=workers, initializer=_benchmark_worker_init) as pool:
+        return list(pool.map(_evaluate_case_worker, payloads, chunksize=1))
+
+
+def _mean_abs_error(rows: list[dict[str, Any]]) -> float:
+    abs_errors = [abs(row["error"]["transientMeanAbsDensityGainRelativePct"] if row["error"]["transientMeanAbsDensityGainRelativePct"] is not None else row["error"]["densityGainRelativePct"]) for row in rows]
+    return sum(abs_errors) / len(abs_errors) if abs_errors else 0.0
+
+
 def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multiplier: float = 1.0) -> tuple[list[dict[str, Any]], float]:
     selected = {case["id"]: case for case in QUANTITATIVE_BENCHMARKS}
     if req.caseIds:
@@ -294,88 +406,13 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multipli
             raise ValueError("未知文献基准: " + ", ".join(missing))
         selected = {case_id: selected[case_id] for case_id in req.caseIds}
 
-    rows: list[dict[str, Any]] = []
-    for case_id, meta in selected.items():
-        config = _benchmark_config(case_id)
-        data = config.model_dump()
-        data["gridResolution"] = req.gridResolution
-        data["macroSteps"] = req.macroSteps
-        data["kineticScale"] = kinetic_scale
-        data["kineticScaleSource"] = "manual" if kinetic_scale != 1.0 else "nominal"
-        data["flow"] = min(20.0, max(0.1, data["flow"] * flow_multiplier))
-        config = Config(**data)
-        arrangement = _benchmark_arrangement(case_id, config)
-        result = run_simulation(config, arrangement)
-        final = result["frames"][-1]
-        target_porosity = float(meta["target"]["finalTotalPorosityPct"])
-        predicted_porosity = float(final["porosity"])
-        predicted_density = float(final["mean"])
-        initial_density = float(meta["sample"].get("initialDensityGcm3", config.initialDensity))
-        transient_target = meta["target"].get("transientDensityGcm3") or []
-        if transient_target:
-            target_density = float(transient_target[-1]["densityGcm3"])
-        else:
-            target_density = RHO_PYC * (1.0 - target_porosity / 100.0)
-        density_error_pct = (predicted_density - target_density) / max(target_density - initial_density, 1e-9) * 100.0
+    payloads = [
+        (case_id, req.gridResolution, req.macroSteps, kinetic_scale, flow_multiplier)
+        for case_id in selected
+    ]
+    rows = _evaluate_payloads_parallel(payloads)
+    return rows, _mean_abs_error(rows)
 
-        transient_rows: list[dict[str, float]] = []
-        transient_abs_errors: list[float] = []
-        transient_signed_errors: list[float] = []
-        transient_sq_errors: list[float] = []
-        for point in transient_target:
-            t_h = float(point["timeHours"])
-            target_d = float(point["densityGcm3"])
-            pred_d = _interpolated_frame_value(result["frames"], "mean", t_h)
-            if t_h <= 0.0:
-                rel_err = 0.0 if abs(pred_d - target_d) < 0.02 else (pred_d - target_d) / max(target_d, 1e-9) * 100.0
-            else:
-                rel_err = (pred_d - target_d) / max(target_d - initial_density, 1e-9) * 100.0
-                transient_abs_errors.append(abs(rel_err))
-                transient_signed_errors.append(rel_err)
-                transient_sq_errors.append(rel_err ** 2)
-            transient_rows.append({
-                "timeHours": t_h,
-                "targetDensityGcm3": target_d,
-                "predictedDensityGcm3": pred_d,
-                "densityGainRelativeErrorPct": rel_err,
-            })
-
-        if transient_sq_errors:
-            objective_error = math.sqrt(sum(transient_sq_errors) / len(transient_sq_errors))
-            transient_mean_abs = sum(transient_abs_errors) / len(transient_abs_errors)
-            transient_signed_mean = sum(transient_signed_errors) / len(transient_signed_errors)
-        else:
-            objective_error = density_error_pct
-            transient_mean_abs = None
-            transient_signed_mean = density_error_pct
-
-        volume_cm3 = _sample_volume_m3(case_id) * 1.0e6
-        rows.append({
-            **meta,
-            "prediction": {
-                "solverModeUsed": result["solverModeUsed"],
-                "finalPorosityPct": predicted_porosity,
-                "finalDensityGcm3": predicted_density,
-                "massGainG": float(final["gain"]),
-                "sampleVolumeCm3": volume_cm3,
-                "transientDensityCurve": transient_rows,
-            },
-            "targetDerived": {
-                "finalDensityGcm3": target_density,
-                "massGainG": (target_density - initial_density) * volume_cm3,
-            },
-            "error": {
-                "porosityPointPct": predicted_porosity - target_porosity,
-                "densityGainRelativePct": density_error_pct,
-                "objectiveDensityGainRelativePct": objective_error,
-                "transientMeanAbsDensityGainRelativePct": transient_mean_abs,
-                "transientSignedMeanDensityGainRelativePct": transient_signed_mean,
-            },
-        })
-
-    abs_errors = [abs(row["error"]["transientMeanAbsDensityGainRelativePct"] if row["error"]["transientMeanAbsDensityGainRelativePct"] is not None else row["error"]["densityGainRelativePct"]) for row in rows]
-    mean_abs = sum(abs_errors) / len(abs_errors) if abs_errors else 0.0
-    return rows, mean_abs
 
 
 def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
@@ -385,14 +422,27 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         raise ValueError("共享跨工况拟合必须至少同时包含三个独立文献工况；单端点请关闭 fitSharedScale")
     if req.fitSharedScale:
         # Shared-scale cross-validation: one coefficient must simultaneously explain all
-        # Benzinger endpoint cases. This deliberately avoids the overfitting caused by
-        # fitting each paper condition independently.
+        # selected literature cases. Evaluate every candidate/case pair as an independent
+        # worker task; the 3D Tang case otherwise makes coarse fitting serially expensive.
         candidates = [0.05, 0.1, 0.14, 0.18, 0.25, 0.5, 1.0]
+        case_ids = req.caseIds or [case["id"] for case in QUANTITATIVE_BENCHMARKS]
+        known_ids = {case["id"] for case in QUANTITATIVE_BENCHMARKS}
+        missing = [case_id for case_id in case_ids if case_id not in known_ids]
+        if missing:
+            raise ValueError("未知文献基准: " + ", ".join(missing))
+        payloads = [
+            (case_id, req.gridResolution, req.macroSteps, candidate, 1.0)
+            for candidate in candidates
+            for case_id in case_ids
+        ]
+        all_rows = _evaluate_payloads_parallel(payloads)
         scored = []
         rows_by_scale: dict[float, dict[str, dict[str, Any]]] = {}
+        offset = 0
         for candidate in candidates:
-            trial_req = req.model_copy(update={"fitSharedScale": False})
-            trial_rows, trial_mean_abs = _evaluate_rows(trial_req, candidate)
+            trial_rows = all_rows[offset:offset + len(case_ids)]
+            offset += len(case_ids)
+            trial_mean_abs = _mean_abs_error(trial_rows)
             trial_mean_sq = sum(row["error"]["objectiveDensityGainRelativePct"] ** 2 for row in trial_rows) / max(len(trial_rows), 1)
             scored.append((trial_mean_sq, candidate, trial_rows, trial_mean_abs))
             rows_by_scale[candidate] = {row["id"]: row for row in trial_rows}
