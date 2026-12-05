@@ -48,6 +48,7 @@ function loadingControls(config: Config): string {
       ${numeric(config, '碳毡/筒壁厚度', 'thickness', 'mm', 10, 80)}
       ${numeric(config, '竖直圆筒高度', 'tubeHeight', 'mm', 100, 1600)}
       ${numeric(config, '初始密度', 'initialDensity', 'g/cm³', 0.1, 0.6, 0.01)}
+      ${numeric(config, '纤维半径', 'fiberRadiusUm', 'μm', 2, 15, 0.1)}
       ${numeric(config, '装填外径占比', 'loadingDiameter', '%', 55, 92)}
       ${numeric(config, '中心气道直径比', 'bore', '%', 10, 60)}
       ${numeric(config, '同心分环数', 'rings', '环', 2, 5)}

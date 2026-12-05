@@ -86,7 +86,7 @@ export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentratio
       for (let id = 0; id < count; id++) {
         if (!materialVolumes[id] || grid.solid[id]) continue;
         const porosity = Math.max(0, 1 - densities[id] / SOLID_DENSITY);
-        const surfaceFactor = Math.max(0, porosity / initialPorosity) ** 0.67;
+        const surfaceFactor = (Math.max(0, porosity / initialPorosity) ** 0.67) * (4.5 / config.fiberRadiusUm);
         const localActivation = temperatureField
           ? Math.exp(-125000 / 8.314 * (1 / (temperatureField[id] + 273.15) - 1 / 1323.15)) / uniformActivation
           : 1;

@@ -388,6 +388,7 @@ function literatureValidationPanel(result: any, state: CalibrationFormState): st
     <div class="comparison-summary"><span>共享系数 <strong>${result.kineticScale.toFixed(2)}×</strong></span><span>平均密度增益误差 ${result.meanAbsDensityGainRelativeErrorPct.toFixed(1)}%</span></div>
     <div class="table-wrap"><table><thead><tr><th>案例</th><th>t h</th><th>论文孔隙率</th><th>预测孔隙率</th><th>密度增益误差</th></tr></thead><tbody>${rows}</tbody></table></div>
     ${Array.isArray(result.holdoutValidation) && result.holdoutValidation.length ? `<p class="field-hint">留一独立验证（平均 ${result.holdoutMeanAbsDensityGainRelativeErrorPct == null ? '—' : result.holdoutMeanAbsDensityGainRelativeErrorPct.toFixed(1) + '%'}）：${result.holdoutValidation.map((row: any) => `${escapeHtml(row.caseId.replace('benzinger1999-', ''))} ${row.densityGainRelativeErrorPct >= 0 ? '+' : ''}${row.densityGainRelativeErrorPct.toFixed(1)}%`).join('；')}</p>` : ''}
+    ${result.flowSensitivity?.cases?.length ? `<p class="field-hint">流量 ±50% 敏感性：${result.flowSensitivity.cases.map((row: any) => `${escapeHtml(row.caseId.replace('benzinger1999-', ''))} 孔隙率 ${row.finalPorosityRangePct[0].toFixed(1)}–${row.finalPorosityRangePct[1].toFixed(1)}%`).join('；')}</p>` : ''}
     <p class="field-hint">${escapeHtml(result.interpretation)}</p>
   </details>`;
 }

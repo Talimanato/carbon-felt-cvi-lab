@@ -33,6 +33,7 @@ class Config(BaseModel):
     columns: int = Field(default=3, ge=2, le=4)
     stagger: float = Field(default=40.0, ge=0.0, le=50.0)
     initialDensity: float = Field(default=0.20, ge=0.10, le=0.60)
+    fiberRadiusUm: float = Field(default=4.5, ge=2.0, le=15.0)
     route: Route = "bottom"
     gas: Gas = "methane"
     carrier: Carrier = "nitrogen"
