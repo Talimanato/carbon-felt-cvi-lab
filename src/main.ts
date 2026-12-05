@@ -239,6 +239,10 @@ function arrangementFollowsPreset(config: Config): boolean {
   return arrangementSignature(arrangement) === arrangementSignature(generateArrangement(config));
 }
 
+function effectiveArrangementFor(config: Config): ArrangementObject[] {
+  return constrainArrangement(arrangement, config).objects;
+}
+
 function geometryKey(config: Config, arr: ArrangementObject[]): string {
   return JSON.stringify([config.diameter, config.height, config.route, config.heatingMode, config.layout, config.inletX, config.inletY, config.inletZ, config.outletX, config.outletY, config.outletZ, arr]);
 }
@@ -614,11 +618,12 @@ function bindCalibrationEvents(): void {
       calibrationState.running = true;
       calibrationState.error = undefined;
       renderResults();
+      const cfg = readConfig();
       calibrationResult = await runCalibration(
-        readConfig(),
+        cfg,
         calibrationState.metric,
         rows,
-        arrangement,
+        effectiveArrangementFor(cfg),
         controller.signal,
       );
       toast(`标定完成：kineticScale = ${calibrationResult.kineticScale.toFixed(3)}×`);
@@ -703,7 +708,7 @@ function bindSweepEvents(): void {
         sweepState.minValue,
         sweepState.maxValue,
         sweepState.steps,
-        arrangement,
+        effectiveArrangementFor(cfg),
         p => {
           if (activeSweepAbort !== sweepAbort) return;
           sweepState.progressPct = Math.round((p.completed / Math.max(p.total, 1)) * 100);
@@ -770,7 +775,7 @@ function updateFrame(): void {
     element('#metric-porosity').textContent = '—';
     if (needsSceneReset) {
       needsSceneReset = false;
-      scene?.setLoading(storedConfig, createCells(storedConfig), arrangement);
+      scene?.setLoading(storedConfig, createCells(storedConfig), effectiveArrangementFor(storedConfig));
       scene?.setEmView(emView);
     }
     updateDiagnosticsStrip();
@@ -807,11 +812,12 @@ function updateFrame(): void {
 }
 
 function syncPreviewGeometry(config: Config): void {
-  const nextGeom = geometryKey(config, arrangement);
+  const effectiveArrangement = effectiveArrangementFor(config);
+  const nextGeom = geometryKey(config, effectiveArrangement);
   if (nextGeom === currentGeometry) return;
   currentGeometry = nextGeom;
   const cells = createCells(config);
-  scene?.setLoading(config, cells, arrangement);
+  scene?.setLoading(config, cells, effectiveArrangement);
 }
 
 function clearCurrentResultForConfigChange(): void {
@@ -877,10 +883,6 @@ function onFormChanged(ev?: Event): void {
     }
     if (JSON.stringify(cfg) !== JSON.stringify(storedConfig)) clearCurrentResultForConfigChange();
     const prevHeating = storedConfig.heatingMode;
-    if (!followsPreset) {
-      arrangement = constrainArrangement(arrangement, cfg).objects;
-      syncArrangementEditor(cfg);
-    }
     storedConfig = cfg;
     if (cfg.heatingMode !== prevHeating) {
       emView = cfg.heatingMode === 'ecvi' ? 'j' : 'b';
@@ -929,7 +931,7 @@ async function startSimulation(): Promise<void> {
   const controller = new AbortController();
   activeSimAbort = controller;
 
-  arrangement = constrainArrangement(arrangement, cfg).objects;
+  const effectiveArrangement = effectiveArrangementFor(cfg);
   storedConfig = cfg;
   dirty = false;
   const runId = ++simRunCounter;
@@ -951,7 +953,7 @@ async function startSimulation(): Promise<void> {
   try {
     const sim = await calculate(
       cfg,
-      arrangement,
+      effectiveArrangement,
       prog => {
         if (runId !== simRunCounter) return;
         const pct = Math.max(5, Math.min(100, Math.round((prog.step / Math.max(prog.totalSteps, 1)) * 100)));

@@ -32,6 +32,17 @@ test('overlapping porous pieces are reported instead of silently accepted', () =
   const result = constrainArrangement(moved, DEFAULT);
   assert.ok(result.issues.some(issue => issue.message.includes('重叠')));
 });
+test('pieces already inside the furnace are not pushed inward by an artificial wall margin', () => {
+  const objects = generateArrangement(DEFAULT);
+  const felt = objects.find(item => item.role === 'porous')!;
+  const radius = DEFAULT.diameter / 2;
+  const horizontal = (felt.diameter ?? 0) / 2;
+  const moved = moveArrangementObject(objects, felt.id, { x: radius - horizontal, z: 0 });
+  const result = constrainArrangement(moved, DEFAULT);
+  const constrained = result.objects.find(item => item.id === felt.id)!;
+  assert.ok(Math.abs(constrained.x - (radius - horizontal)) < 2e-6);
+});
+
 
 test('serialized arrangements are validated before use', () => {
   const valid = sanitizeArrangement(generateArrangement(DEFAULT));
