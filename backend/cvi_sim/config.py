@@ -42,7 +42,7 @@ class Config(BaseModel):
     flow: float = Field(default=5.0, ge=0.5, le=20.0)
     temperature: float = Field(default=1050.0, ge=800.0, le=1300.0)
     pressure: float = Field(default=10.0, ge=1.0, le=100.0)
-    hours: float = Field(default=60.0, ge=0.0, le=200.0)
+    hours: float = Field(default=60.0, ge=0.0, le=500.0)
     gravity: float = Field(default=9.81, ge=0.0, le=20.0)
     humidityPpm: float = Field(default=20.0, ge=0.0, le=5000.0)
     heatingMode: HeatingMode = "resistance"
