@@ -787,7 +787,7 @@ function clearCurrentResultForConfigChange(): void {
   result = null;
   frameIndex = 0;
   playing = false;
-  element<HTMLButtonElement>('#play-btn').innerHTML = `${icon('play')}<span>播放</span>`;
+  element<HTMLButtonElement>('#play').innerHTML = `${icon('play')}<span>播放</span>`;
 }
 
 function applyConfigState(
