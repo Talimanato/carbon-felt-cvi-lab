@@ -22,7 +22,7 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
   const constrained = objects.map(source => {
     const item = { ...source };
     let horizontal = objectRadius(item);
-    const maxHorizontal = Math.max(1, radius - 2);
+    const maxHorizontal = Math.max(1, radius);
     if (horizontal > maxHorizontal) {
       const scale = maxHorizontal / horizontal;
       if (item.shape === 'cylinder' || item.shape === 'annulus' || item.shape === 'grate-disc') {
@@ -45,7 +45,7 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
       issues.push({ objectId: item.id, message: '物件高度已缩放至炉膛内' });
     }
     const centreRadius = Math.hypot(item.x, item.z);
-    const maxCentre = Math.max(0, radius - horizontal - 2);
+    const maxCentre = Math.max(0, radius - horizontal - 1e-6);
     if (centreRadius > maxCentre) {
       const scale = centreRadius > 0 ? maxCentre / centreRadius : 0;
       item.x *= scale; item.z *= scale;
