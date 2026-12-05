@@ -551,3 +551,10 @@ def test_gri_feed_hydrogen_inhibits_homogeneous_methane_initiation():
     assert _gri_methane_feed_h2_inhibition(T, 20.0, 0.0)[0] == pytest.approx(1.0)
     assert _gri_methane_feed_h2_inhibition(T, 24.0, 0.2)[0] == pytest.approx(0.830987, abs=1e-5)
     assert _gri_methane_feed_h2_inhibition(T, 30.0, 0.5)[0] == pytest.approx(0.669024, abs=1e-5)
+
+
+def test_li_reference_simulation_density_targets():
+    row = benchmarks._evaluate_case_row("li2006-felt-h2-10kpa", "fast", 2, 1.0, 1.0)
+    profile = row["prediction"]["radialDensityProfile"]
+    assert all("referenceSimulationErrorGcm3" in item for item in profile)
+    assert row["error"]["radialReferenceSimulationRmsDensityErrorGcm3"] > 0.0
