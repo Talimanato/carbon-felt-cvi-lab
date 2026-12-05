@@ -173,7 +173,7 @@ def build_axisymmetric_grid(
         if item.shape == "box":
             r_out = math.hypot(item.width or 0.0, item.depth or 0.0) / 2000.0
         y0 = item.y / 1000.0
-        t_m = (item.thickness or config.thickness) / 1000.0
+        t_m = (item.height or item.thickness or config.thickness) / 1000.0
         y_lo_item, y_hi_item = y0 - t_m / 2.0, y0 + t_m / 2.0
 
         # Exact vertical and radial-area overlap fractions

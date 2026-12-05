@@ -5,7 +5,7 @@ import pytest
 from backend.cvi_sim import benchmarks
 from backend.cvi_sim.benchmarks import BenchmarkRunRequest, benzinger_arrangement, run_quantitative_benchmarks
 from backend.cvi_sim.config import Config, generate_arrangement
-from backend.cvi_sim.geometry import SOLID_GRAPHITE, build_3d_grid, is_axisymmetric_case
+from backend.cvi_sim.geometry import SOLID_GRAPHITE, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 
 
 def test_auto_mode_does_not_erase_nonaxisymmetric_support_hardware():
@@ -76,3 +76,37 @@ def test_vertical_tube_layout_volume_and_solver_mode_are_three_dimensional():
     volume_mm3 = float((grid.porous_frac * grid.cell_vol).sum()) * 1e9
     theoretical = math.pi * ((felt.diameter / 2) ** 2 - (felt.innerDiameter / 2) ** 2) * felt.height
     assert volume_mm3 == pytest.approx(theoretical, rel=0.08)
+
+
+def test_fiber_radius_controls_surface_area_per_volume():
+    import numpy as np
+    from backend.cvi_sim.materials import felt_microstructure, mixture_gas_properties
+
+    eps = np.array([[0.929]])
+    T = np.array([[1373.15]])
+    gas = mixture_gas_properties(T, 20000.0, "methane", "nitrogen", 100.0)
+    coarse = felt_microstructure(eps, 0.929, T, gas, "methane", 4.5e-6)
+    fine = felt_microstructure(eps, 0.929, T, gas, "methane", 2.25e-6)
+    assert fine.s_v[0, 0] == pytest.approx(2.0 * coarse.s_v[0, 0], rel=0.02)
+    assert fine.kappa[0, 0] < coarse.kappa[0, 0]
+    assert Config(fiberRadiusUm=2.25).fiberRadiusUm == pytest.approx(2.25)
+
+
+def test_axisymmetric_vertical_tube_preserves_full_height_and_samples_radial_wall():
+    cfg = Config(
+        layout="tube", diameter=1300.0, height=900.0, loadingDiameter=91.0,
+        thickness=30.0, tubeHeight=560.0, solverMode="axisymmetric",
+        gridResolution="fast", hours=1.0, macroSteps=2, flow=12.0,
+    )
+    arrangement = generate_arrangement(cfg)
+    grid = build_axisymmetric_grid(cfg, arrangement)
+    felt = next(obj for obj in arrangement if obj.role == "porous")
+    volume_mm3 = float((grid.porous_frac * grid.vol).sum()) * 1e9
+    theoretical = math.pi * ((felt.diameter / 2) ** 2 - (felt.innerDiameter / 2) ** 2) * felt.height
+    assert volume_mm3 == pytest.approx(theoretical, rel=1e-6)
+
+    from backend.cvi_sim.solver_coupled import run_simulation
+    result = run_simulation(cfg)
+    profile = result["thicknessProfiles"][-1]
+    assert len(profile["positions"]) >= 2
+    assert len(profile["positions"]) == len(profile["densities"]) == len(profile["thiele"])

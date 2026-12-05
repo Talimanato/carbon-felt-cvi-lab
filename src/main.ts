@@ -208,7 +208,7 @@ function arrangementKey(config: Config): string {
     config.layout,
     config.layers,
     config.thickness,
-    config.tubeHeight,
+    config.layout === 'tube' ? config.tubeHeight : 0,
     config.gap,
     config.bore,
     config.rings,
