@@ -15,7 +15,7 @@ GridResolution = Literal["fast", "standard", "fine"]
 KineticScaleSource = Literal["nominal", "manual", "calibrated"]
 
 
-KINETIC_MODEL_VERSION = "methane-li2008-split-v1"
+KINETIC_MODEL_VERSION = "methane-li2008-split-v3"
 
 
 class Config(BaseModel):

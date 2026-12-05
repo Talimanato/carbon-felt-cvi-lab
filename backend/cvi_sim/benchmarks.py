@@ -483,6 +483,7 @@ def _evaluate_case_row(
     flow_multiplier: float,
     hydrogen_scale: float = 1.0,
     activation_scale: float = 1.0,
+    methane_activation_scale: float = 1.0,
 ) -> dict[str, Any]:
     meta = next(case for case in QUANTITATIVE_BENCHMARKS if case["id"] == case_id)
     config = _benchmark_config(case_id)
@@ -494,6 +495,7 @@ def _evaluate_case_row(
     data["flow"] = min(20.0, max(0.1, data["flow"] * flow_multiplier))
     data["hydrogenInhibitionScale"] = hydrogen_scale
     data["surfaceActivationScale"] = activation_scale
+    data["methaneActivationScale"] = methane_activation_scale
     config = Config(**data)
     arrangement = _benchmark_arrangement(case_id, config)
     result = run_simulation(config, arrangement)
