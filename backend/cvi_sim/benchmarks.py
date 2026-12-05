@@ -279,6 +279,7 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multipli
 
         transient_rows: list[dict[str, float]] = []
         transient_abs_errors: list[float] = []
+        transient_signed_errors: list[float] = []
         transient_sq_errors: list[float] = []
         for point in transient_target:
             t_h = float(point["timeHours"])
@@ -289,6 +290,7 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multipli
             else:
                 rel_err = (pred_d - target_d) / max(target_d - initial_density, 1e-9) * 100.0
                 transient_abs_errors.append(abs(rel_err))
+                transient_signed_errors.append(rel_err)
                 transient_sq_errors.append(rel_err ** 2)
             transient_rows.append({
                 "timeHours": t_h,
@@ -300,9 +302,11 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multipli
         if transient_sq_errors:
             objective_error = math.sqrt(sum(transient_sq_errors) / len(transient_sq_errors))
             transient_mean_abs = sum(transient_abs_errors) / len(transient_abs_errors)
+            transient_signed_mean = sum(transient_signed_errors) / len(transient_signed_errors)
         else:
             objective_error = density_error_pct
             transient_mean_abs = None
+            transient_signed_mean = density_error_pct
 
         volume_cm3 = _sample_volume_m3(case_id) * 1.0e6
         rows.append({
@@ -324,6 +328,7 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multipli
                 "densityGainRelativePct": density_error_pct,
                 "objectiveDensityGainRelativePct": objective_error,
                 "transientMeanAbsDensityGainRelativePct": transient_mean_abs,
+                "transientSignedMeanDensityGainRelativePct": transient_signed_mean,
             },
         })
 
@@ -370,7 +375,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
                 "kineticScale": best_scale,
                 "predictedFinalPorosityPct": validation_row["prediction"]["finalPorosityPct"],
                 "targetFinalPorosityPct": validation_row["target"]["finalTotalPorosityPct"],
-                "densityGainRelativeErrorPct": validation_row["error"]["densityGainRelativePct"],
+                "densityGainRelativeErrorPct": validation_row["error"]["transientSignedMeanDensityGainRelativePct"],
             })
 
     holdout_mean_abs = (
@@ -407,7 +412,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             entry["factorResults"].append({
                 "flowMultiplier": 1.0,
                 "finalPorosityPct": row["prediction"]["finalPorosityPct"],
-                "densityGainRelativeErrorPct": row["error"]["densityGainRelativePct"],
+                "densityGainRelativeErrorPct": row["error"]["transientSignedMeanDensityGainRelativePct"],
             })
         for factor in (0.5, 1.5):
             factor_rows, _ = _evaluate_rows(req, kinetic_scale, flow_multiplier=factor)
@@ -416,7 +421,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
                 entry["factorResults"].append({
                     "flowMultiplier": factor,
                     "finalPorosityPct": row["prediction"]["finalPorosityPct"],
-                    "densityGainRelativeErrorPct": row["error"]["densityGainRelativePct"],
+                    "densityGainRelativeErrorPct": row["error"]["transientSignedMeanDensityGainRelativePct"],
                 })
         for entry in flow_case_rows.values():
             porosity_values = [item["finalPorosityPct"] for item in entry["factorResults"]]
