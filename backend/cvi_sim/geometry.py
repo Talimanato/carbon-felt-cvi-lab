@@ -459,7 +459,7 @@ def build_3d_grid(
                 # samples; this closest/farthest radial test is conservative and
                 # therefore preserves closure on coarse grids.
                 outer_r = max((item.diameter or 18.0) / 2.0, 0.0)
-                inner_r = max((item.innerDiameter or max((item.diameter or 18.0) - 2.0, 0.0)) / 2.0, 0.0)
+                inner_r = max(((item.innerDiameter if item.innerDiameter is not None else max((item.diameter or 18.0) - 2.0, 0.0)) / 2.0), 0.0)
                 rx = np.abs(px_2d - item.x)
                 rz = np.abs(pz_2d - item.z)
                 half_h = dx_mm / 2.0
@@ -468,6 +468,18 @@ def build_3d_grid(
                 min_radial = np.hypot(nearest_x, nearest_z)
                 max_radial = np.hypot(rx + half_h, rz + half_h)
                 h_cov = (min_radial <= outer_r) & (max_radial >= inner_r)
+                if inner_r > 0.0:
+                    # A cell whose center lies in the bore must remain permeable;
+                    # otherwise a narrow but real bore disappears entirely on a
+                    # coarse Cartesian grid. If the bore is narrower than one
+                    # cell, keep at least the nearest centerline cell open rather
+                    # than silently converting the tube into a solid plug.
+                    bore_center = dist_h < inner_r
+                    h_cov &= ~bore_center
+                    if not np.any(bore_center & (~outside_2d)):
+                        dist_bore = np.where(~outside_2d, dist_h, 1.0e9)
+                        iz_bore, ix_bore = np.unravel_index(np.argmin(dist_bore), dist_bore.shape)
+                        h_cov[iz_bore, ix_bore] = False
             if not np.any(h_cov & (~outside_2d)):
                 dist_2d = np.where(~outside_2d, np.abs(dist_h - max(rad_h - dx_mm * 0.5, 0.0)) if item.shape == "annulus" else dist_h, 1e9)
                 iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)

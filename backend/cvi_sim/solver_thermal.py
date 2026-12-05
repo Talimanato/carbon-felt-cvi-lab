@@ -14,6 +14,7 @@ from .geometry import (
     ELECTRODE_BOT,
     ELECTRODE_TOP,
     HEATER,
+    GAS,
     OUTSIDE,
     POROUS,
     SOLID_GRAPHITE,
@@ -386,7 +387,7 @@ def solve_thermal_3d(
 
     heater_fixed = (grid.region == HEATER) if config.heatingMode == "resistance" else np.zeros((nz, ny, nx), dtype=bool)
     t_heater = t_set_k + 18.0
-    fixed_t = heater_fixed | grid.inlet_mask | out_mask
+    fixed_t = heater_fixed | (grid.inlet_mask & (grid.region == GAS)) | out_mask
 
     row_cat = np.concatenate([
         idx.ravel(),
