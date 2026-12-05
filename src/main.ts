@@ -877,6 +877,10 @@ function onFormChanged(ev?: Event): void {
     }
     if (JSON.stringify(cfg) !== JSON.stringify(storedConfig)) clearCurrentResultForConfigChange();
     const prevHeating = storedConfig.heatingMode;
+    if (!followsPreset) {
+      arrangement = constrainArrangement(arrangement, cfg).objects;
+      syncArrangementEditor(cfg);
+    }
     storedConfig = cfg;
     if (cfg.heatingMode !== prevHeating) {
       emView = cfg.heatingMode === 'ecvi' ? 'j' : 'b';
@@ -925,6 +929,7 @@ async function startSimulation(): Promise<void> {
   const controller = new AbortController();
   activeSimAbort = controller;
 
+  arrangement = constrainArrangement(arrangement, cfg).objects;
   storedConfig = cfg;
   dirty = false;
   const runId = ++simRunCounter;

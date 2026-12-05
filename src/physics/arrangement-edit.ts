@@ -21,17 +21,36 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
   const issues: ArrangementEditIssue[] = [];
   const constrained = objects.map(source => {
     const item = { ...source };
-    const horizontal = objectRadius(item);
+    let horizontal = objectRadius(item);
+    const maxHorizontal = Math.max(1, radius - 2);
+    if (horizontal > maxHorizontal) {
+      const scale = maxHorizontal / horizontal;
+      if (item.shape === 'cylinder' || item.shape === 'annulus' || item.shape === 'grate-disc') {
+        if (item.diameter !== undefined) item.diameter *= scale;
+        if (item.innerDiameter !== undefined) item.innerDiameter *= scale;
+      } else {
+        if (item.width !== undefined) item.width *= scale;
+        if (item.depth !== undefined) item.depth *= scale;
+      }
+      horizontal = objectRadius(item);
+      issues.push({ objectId: item.id, message: '物件水平尺寸已缩放至炉膛内' });
+    }
+    let vertical = verticalSizeOf(item);
+    const maxVertical = Math.max(1, config.height);
+    if (vertical > maxVertical) {
+      const scale = maxVertical / vertical;
+      if (item.thickness !== undefined) item.thickness *= scale;
+      else if (item.height !== undefined) item.height *= scale;
+      vertical = verticalSizeOf(item);
+      issues.push({ objectId: item.id, message: '物件高度已缩放至炉膛内' });
+    }
     const centreRadius = Math.hypot(item.x, item.z);
     const maxCentre = Math.max(0, radius - horizontal - 2);
-    if (horizontal >= radius) {
-      issues.push({ objectId: item.id, message: '物件水平尺寸超过炉膛' });
-    } else if (centreRadius > maxCentre) {
-      const scale = maxCentre / centreRadius;
+    if (centreRadius > maxCentre) {
+      const scale = centreRadius > 0 ? maxCentre / centreRadius : 0;
       item.x *= scale; item.z *= scale;
       issues.push({ objectId: item.id, message: '水平位置已限制在炉膛内' });
     }
-    const vertical = verticalSizeOf(item);
     const maxY = Math.max(0, halfHeight - vertical / 2);
     if (Math.abs(item.y) > maxY) {
       item.y = Math.sign(item.y) * maxY;
