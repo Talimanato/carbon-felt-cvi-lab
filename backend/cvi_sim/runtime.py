@@ -241,6 +241,7 @@ class SimulationRuntime:
                 "parameter-sweep",
                 "experimental-data-calibration",
                 "literature-envelope-validation",
+                "literature-cross-validation",
                 "sse-stream-cancel",
                 "lru-cache",
                 "sweep-stream",

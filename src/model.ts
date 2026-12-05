@@ -419,7 +419,7 @@ export const SECTORS = 12;
 export const MAX_FRAMES = 61;
 
 const ranges: Partial<Record<keyof Config, [number, number]>> = {
-  diameter: [200, 1400], height: [300, 2000], layers: [1, 12],
+  diameter: [80, 1400], height: [300, 2000], layers: [1, 12],
   thickness: [10, 80], gap: [5, 100], initialDensity: [0.1, 0.6],
   loadingDiameter: [55, 92], rings: [2, 5], bore: [10, 60],
   channels: [5, 40], rows: [2, 4], columns: [2, 4], stagger: [0, 50],

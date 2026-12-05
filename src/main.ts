@@ -36,7 +36,7 @@ import {
   moveArrangementObject,
   sanitizeArrangement,
 } from './physics/arrangement-edit';
-import { calculate, checkBackendHealth, runCalibration, runSweep } from './simulation-client';
+import { calculate, checkBackendHealth, runCalibration, runLiteratureValidation, runSweep } from './simulation-client';
 import { icon, element, escapeHtml } from './ui/dom';
 import { renderApp } from './workbench';
 import { generateEngineeringReportHtml } from './ui/report';
@@ -82,6 +82,7 @@ const sweepState: SweepFormState = {
   running: false,
 };
 let calibrationResult: CalibrationResult | null = null;
+let literatureValidation: any = null;
 const calibrationState: CalibrationFormState = {
   metric: 'massGainG',
   rawRows: '',
@@ -453,7 +454,7 @@ function renderResults(): void {
     return;
   }
   if (view === 'calibration') {
-    host.innerHTML = calibrationPanel(calibrationResult, calibrationState);
+    host.innerHTML = calibrationPanel(calibrationResult, calibrationState, literatureValidation);
     bindCalibrationEvents();
     return;
   }
@@ -554,6 +555,22 @@ function bindCalibrationEvents(): void {
     }
   });
 
+  document.querySelector<HTMLButtonElement>('#run-literature-validation')?.addEventListener('click', async () => {
+    if (calibrationState.literatureRunning) return;
+    calibrationState.literatureRunning = true;
+    calibrationState.literatureError = undefined;
+    renderResults();
+    try {
+      literatureValidation = await runLiteratureValidation(true);
+      toast(`文献交叉验证完成：共享系数 ${literatureValidation.kineticScale.toFixed(2)}×，平均误差 ${literatureValidation.meanAbsDensityGainRelativeErrorPct.toFixed(1)}%`);
+    } catch (err) {
+      calibrationState.literatureError = err instanceof Error ? err.message : '文献交叉验证失败';
+    } finally {
+      calibrationState.literatureRunning = false;
+      renderResults();
+    }
+  });
+
   runBtn?.addEventListener('click', async () => {
     if (calibrationState.running) return;
     activeCalibrationAbort?.abort();
@@ -614,6 +631,22 @@ function bindSweepEvents(): void {
 
   cancelBtn?.addEventListener('click', () => {
     activeSweepAbort?.abort();
+  });
+
+  document.querySelector<HTMLButtonElement>('#run-literature-validation')?.addEventListener('click', async () => {
+    if (calibrationState.literatureRunning) return;
+    calibrationState.literatureRunning = true;
+    calibrationState.literatureError = undefined;
+    renderResults();
+    try {
+      literatureValidation = await runLiteratureValidation(true);
+      toast(`文献交叉验证完成：共享系数 ${literatureValidation.kineticScale.toFixed(2)}×，平均误差 ${literatureValidation.meanAbsDensityGainRelativeErrorPct.toFixed(1)}%`);
+    } catch (err) {
+      calibrationState.literatureError = err instanceof Error ? err.message : '文献交叉验证失败';
+    } finally {
+      calibrationState.literatureRunning = false;
+      renderResults();
+    }
   });
 
   runBtn?.addEventListener('click', async () => {

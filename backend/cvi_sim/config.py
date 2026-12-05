@@ -18,7 +18,7 @@ KineticScaleSource = Literal["nominal", "manual", "calibrated"]
 class Config(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    diameter: float = Field(default=600.0, ge=200.0, le=1400.0)
+    diameter: float = Field(default=600.0, ge=80.0, le=1400.0)
     height: float = Field(default=900.0, ge=300.0, le=2000.0)
     layout: Layout = "stack"
     layers: int = Field(default=6, ge=1, le=12)

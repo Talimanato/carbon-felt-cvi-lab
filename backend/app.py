@@ -18,6 +18,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from .cvi_sim.benchmarks import BenchmarkRunRequest, CONTEXTUAL_PAPER_DATA, QUANTITATIVE_BENCHMARKS, run_quantitative_benchmarks
 from .cvi_sim.calibration import LITERATURE_ENVELOPES, CalibrationRequest, fit_kinetic_scale
 from .cvi_sim.config import SimulationRequest, SweepRequest
 from .cvi_sim.runtime import (
@@ -350,8 +351,33 @@ def literature_benchmarks() -> dict[str, Any]:
     return {
         "status": "ok",
         "benchmarks": LITERATURE_ENVELOPES,
-        "note": "这些是文献包络/趋势基准，不是完整原始数据复现；严格复现必须提供论文几何、工况和增重曲线并进行标定。",
+        "quantitativeCases": QUANTITATIVE_BENCHMARKS,
+        "contextualPapers": CONTEXTUAL_PAPER_DATA,
+        "note": "这些是文献包络/趋势基准和端点代理案例，不是完整原始数据复现；严格复现必须提供论文几何、工况和增重曲线并进行标定。",
     }
+
+
+@app.post("/api/validation/run")
+async def validation_run_endpoint(req: BenchmarkRunRequest) -> dict[str, Any]:
+    rt = get_runtime()
+    if not rt.try_acquire_slot():
+        raise HTTPException(status_code=429, detail="后端验证队列已满，请稍后重试")
+    loop = asyncio.get_running_loop()
+
+    def _run() -> dict[str, Any]:
+        rt.mark_active(1)
+        try:
+            return run_quantitative_benchmarks(req)
+        finally:
+            rt.mark_active(-1)
+            rt.release_slot()
+
+    try:
+        return await loop.run_in_executor(rt.executor, _run)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"文献交叉验证异常: {exc}") from exc
 
 
 @app.post("/api/calibrate")
