@@ -351,6 +351,7 @@ def _thickness_profile_3d(
     rho_g_cm3: np.ndarray,
     thiele: np.ndarray,
     previous_profile: Optional[dict[str, Any]] = None,
+    display_thiele: Optional[np.ndarray] = None,
 ) -> dict[str, Any]:
     all_porous = rho_g_cm3[grid.region == POROUS]
     if all_porous.size == 0:
@@ -434,13 +435,14 @@ def _thickness_profile_3d(
             return {
                 "positions": [round(float(v), 3) for v in xs],
                 "densities": [round(float(d), 4) for d in dens_arr],
-                "thiele": [round(phi, 3) for _ in xs],
+                "thiele": [round(float((display_thiele if display_thiele is not None else thiele)[iz_mid, iy_mid, ix0]), 3) for _ in xs],
                 "crustingRatio": round(crusting_ratio, 4),
                 "model": "thin-shell-subgrid-first-order",
             }
         pos_norm = np.linspace(-1.0, 1.0, len(porous_x)).tolist() if len(porous_x) > 1 else [0.0]
         dens = rho_g_cm3[iz_mid, iy_mid, porous_x].tolist()
-        thi = thiele[iz_mid, iy_mid, porous_x].tolist()
+        thi_source = display_thiele if display_thiele is not None else thiele
+        thi = thi_source[iz_mid, iy_mid, porous_x].tolist()
         core_dens = float(np.percentile(all_porous, 15))
         surface_dens = float(np.percentile(all_porous, 92))
         crusting_ratio = surface_dens / max(core_dens, 1.0e-6)
@@ -770,7 +772,7 @@ def run_simulation(
             thickness_profiles.append(_thickness_profile_2d(config, grid, rho_g_curr, spec_curr.thiele))
         else:
             streamlines_stages.append(_compute_streamlines_3d(config, grid, flow_curr.ux, flow_curr.uy, flow_curr.uz))
-            thickness_profiles.append(_thickness_profile_3d(config, grid, rho_g_curr, profile_thiele if profile_thiele is not None else spec_curr.thiele, thickness_profiles[-1] if thickness_profiles else None))
+            thickness_profiles.append(_thickness_profile_3d(config, grid, rho_g_curr, profile_thiele if profile_thiele is not None else spec_curr.thiele, thickness_profiles[-1] if thickness_profiles else None, spec_curr.thiele))
 
     # Main coupled loop: solve fields at macro step m, integrate densification over dt_macro_s
     allocation_thiele: Optional[np.ndarray] = None
