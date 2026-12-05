@@ -196,9 +196,9 @@ def test_calibration_accepts_high_density_allowed_by_pyrocarbon_density():
     from backend.cvi_sim.calibration import CalibrationPoint, CalibrationRequest
     from backend.cvi_sim.config import Config
 
-    cfg = Config(initialDensity=0.2, fiberDensity=1.8, pyrocarbonDensity=2.2)
-    req = CalibrationRequest(config=cfg, points=[CalibrationPoint(timeHours=10.0, meanDensity=2.15)])
-    assert req.points[0].meanDensity == 2.15
+    cfg = Config(initialDensity=0.1, fiberDensity=2.3, pyrocarbonDensity=2.25)
+    req = CalibrationRequest(config=cfg, points=[CalibrationPoint(timeHours=10.0, meanDensity=2.11)])
+    assert req.points[0].meanDensity == 2.11
 
 
 def test_calibration_rejects_density_above_texture_cap():
@@ -206,5 +206,18 @@ def test_calibration_rejects_density_above_texture_cap():
     from backend.cvi_sim.config import Config
 
     cfg = Config(initialDensity=0.2, fiberDensity=1.8, pyrocarbonDensity=2.1)
-    with pytest.raises(ValueError, match="完全致密化上限"):
+    with pytest.raises(ValueError, match="致密化上限"):
         CalibrationRequest(config=cfg, points=[CalibrationPoint(timeHours=10.0, meanDensity=2.15)])
+
+
+def test_calibration_rejects_density_above_closed_porosity_cap():
+    from backend.cvi_sim.calibration import CalibrationPoint, CalibrationRequest
+    from backend.cvi_sim.config import Config
+    from backend.cvi_sim.materials import EPS_CLOSED
+
+    cfg = Config(initialDensity=0.1, fiberDensity=2.3, pyrocarbonDensity=2.25)
+    eps0 = 1.0 - cfg.initialDensity / cfg.fiberDensity
+    cap = cfg.initialDensity + cfg.pyrocarbonDensity * (eps0 - EPS_CLOSED)
+    CalibrationRequest(config=cfg, points=[CalibrationPoint(timeHours=10.0, meanDensity=cap)])
+    with pytest.raises(ValueError, match="残余孔隙率"):
+        CalibrationRequest(config=cfg, points=[CalibrationPoint(timeHours=10.0, meanDensity=cap + 0.01)])
