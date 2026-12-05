@@ -76,9 +76,9 @@ def tang_arrangement(config: Config) -> list[ArrangementObject]:
     # 36 x 16 x 58 mm, initially 0.12 g/cm3 and 93% porosity. Fig. 1 shows the
     # sample holder inside a small externally heated graphite tube with only a
     # narrow gas channel; the paper does not print the tube diameter/length.
-    # A 45 x 100 mm tube with a 1 mm heated wall is therefore a transparent
-    # minimum-size proxy: it barely clears the 39.4 mm diagonal of the felt
-    # cross-section while preserving the narrow-channel configuration.
+    # A 50 x 100 mm tube with a 1 mm heated wall is therefore a transparent
+    # proxy: it leaves only about 1.4 mm radial clearance around the graphite
+    # sample-holder cup, preserving the reported narrow-channel configuration.
     felt = ArrangementObject(
         id="tang2018-felt",
         kind="felt",
@@ -105,7 +105,32 @@ def tang_arrangement(config: Config) -> list[ArrangementObject]:
         innerDiameter=config.diameter - 2.5,
         height=80.0,
     )
-    return [felt, wall]
+    def holder_box(obj_id: str, x: float, y: float, z: float, width: float, depth: float, height: float) -> ArrangementObject:
+        return ArrangementObject(
+            id=obj_id,
+            kind="baffle",
+            shape="box",
+            role="solid",
+            material="graphite",
+            x=x,
+            y=y,
+            z=z,
+            width=width,
+            depth=depth,
+            height=height,
+        )
+
+    # Graphite holder cup proxy: 2 mm walls around the 36 x 16 x 58 mm felt,
+    # open at the top. The paper states the holder but not its dimensions; these
+    # minimum-clearance dimensions are an explicit inference, not reported data.
+    holder = [
+        holder_box("tang2018-holder-bottom", 0.0, -30.0, 0.0, 40.0, 20.0, 2.0),
+        holder_box("tang2018-holder-xneg", -19.0, 0.0, 0.0, 2.0, 20.0, 60.0),
+        holder_box("tang2018-holder-xpos", 19.0, 0.0, 0.0, 2.0, 20.0, 60.0),
+        holder_box("tang2018-holder-zneg", 0.0, 0.0, -9.0, 40.0, 2.0, 60.0),
+        holder_box("tang2018-holder-zpos", 0.0, 0.0, 9.0, 40.0, 2.0, 60.0),
+    ]
+    return [felt, wall] + holder
 
 
 def _tang_config() -> Config:
@@ -113,7 +138,7 @@ def _tang_config() -> Config:
     # flow=0.5 SLM gives order-0.5 s residence in the narrow hot channel proxy;
     # it remains an inference because the exact graphite-holder passage area is not printed.
     return Config(
-        diameter=45.0,
+        diameter=50.0,
         height=100.0,
         layout="single",
         layers=1,
@@ -199,7 +224,7 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
                 {"timeHours": 120.0, "densityGcm3": 1.66},
             ],
         },
-        "knownGap": "曲线点从论文 Fig. 8 数字化读取，约有图像读数误差；原文给出停留时间但未印出石墨管内径/长度和样品 holder 的精确通道截面；45×100 mm、0.5 SLM 是按 Fig. 1 窄通道结构和停留时间推断的透明代理边界。",
+        "knownGap": "曲线点从论文 Fig. 8 数字化读取，约有图像读数误差；原文给出停留时间但未印出石墨管内径/长度和样品 holder 的精确通道截面；50×100 mm、0.5 SLM 和最小间隙石墨 holder 杯是按 Fig. 1 窄通道结构和停留时间推断的透明代理边界。",
     },
 ]
 
