@@ -128,12 +128,12 @@ def _cost_and_rows(
     target_gain = _target_gains(points, initial_mass, volume, initial_density)
     weights = np.asarray([p.weight for p in points], dtype=np.float64)
 
-    # Mixed absolute/relative normalization: a 1% initial-mass floor prevents a near-zero
-    # early-time point from dominating the inverse problem.
-    denom = np.maximum(np.abs(target_gain), 0.01 * initial_mass)
+    # Positive experimental gains use strict relative residuals; the 1% initial-mass floor is
+    # only a scale for exactly zero-gain observations. Users can down-weight noisy early points
+    # explicitly instead of letting the floor hide a complete miss.
+    denom = np.where(np.abs(target_gain) > 1.0e-12, np.abs(target_gain), 0.01 * initial_mass)
     norm_err = (pred_gain - target_gain) / denom
-    strict_denom = np.where(np.abs(target_gain) > 1.0e-12, np.abs(target_gain), denom)
-    strict_err = (pred_gain - target_gain) / strict_denom
+    strict_err = norm_err
     cost = float(np.sum(weights * norm_err**2) / np.sum(weights))
 
     rows: list[dict[str, Any]] = []
