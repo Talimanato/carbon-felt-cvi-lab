@@ -1,0 +1,88 @@
+import type { ArrangementObject } from '../arrangement.ts';
+import type { Config } from '../model.ts';
+
+export interface ArrangementEditIssue { objectId: string; message: string }
+export interface ArrangementEditResult { objects: ArrangementObject[]; issues: ArrangementEditIssue[] }
+
+export function objectRadius(item: ArrangementObject): number {
+  if (item.shape === 'cylinder' || item.shape === 'annulus' || item.shape === 'grate-disc') return (item.diameter ?? 0) / 2;
+  return Math.hypot(item.width ?? 0, item.depth ?? 0) / 2;
+}
+
+export function verticalSizeOf(item: ArrangementObject): number {
+  return item.thickness ?? item.height ?? 0;
+}
+
+// Validates and clamps immediate free-placement edits. This is a constraint layer, not a destructive
+// projection: invalid pieces are clamped into the furnace and reported so the UI can explain why.
+export function constrainArrangement(objects: ArrangementObject[], config: Config): ArrangementEditResult {
+  const radius = config.diameter / 2;
+  const halfHeight = config.height / 2;
+  const issues: ArrangementEditIssue[] = [];
+  const constrained = objects.map(source => {
+    const item = { ...source };
+    const horizontal = objectRadius(item);
+    const centreRadius = Math.hypot(item.x, item.z);
+    const maxCentre = Math.max(0, radius - horizontal - 2);
+    if (horizontal >= radius) {
+      issues.push({ objectId: item.id, message: '物件水平尺寸超过炉膛' });
+    } else if (centreRadius > maxCentre) {
+      const scale = maxCentre / centreRadius;
+      item.x *= scale; item.z *= scale;
+      issues.push({ objectId: item.id, message: '水平位置已限制在炉膛内' });
+    }
+    const vertical = verticalSizeOf(item);
+    const maxY = Math.max(0, halfHeight - vertical / 2);
+    if (Math.abs(item.y) > maxY) {
+      item.y = Math.sign(item.y) * maxY;
+      issues.push({ objectId: item.id, message: '高度已限制在炉膛内' });
+    }
+    return item;
+  });
+  for (let a = 0; a < constrained.length; a++) for (let b = a + 1; b < constrained.length; b++) {
+    const first = constrained[a]; const second = constrained[b];
+    if (first.role !== 'porous' || second.role !== 'porous') continue;
+    const overlapY = Math.min(first.y + verticalSizeOf(first) / 2, second.y + verticalSizeOf(second) / 2)
+      - Math.max(first.y - verticalSizeOf(first) / 2, second.y - verticalSizeOf(second) / 2);
+    const distance = Math.hypot(first.x - second.x, first.z - second.z);
+    if (overlapY > 0 && distance < objectRadius(first) + objectRadius(second)) {
+      issues.push({ objectId: second.id, message: '碳毡件之间存在重叠，排布可能不可制造' });
+    }
+  }
+  return { objects: constrained, issues };
+}
+
+export function moveArrangementObject(objects: ArrangementObject[], id: string, patch: Partial<ArrangementObject>): ArrangementObject[] {
+  return objects.map(item => item.id === id ? { ...item, ...patch, id: item.id, kind: item.kind, role: item.role, material: item.material } : item);
+}
+
+export function sanitizeArrangement(value: unknown): ArrangementObject[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 240) return null;
+  const kinds = new Set(['felt', 'tray', 'post', 'baffle', 'heater-tube', 'coil', 'electrode']);
+  const shapes = new Set(['cylinder', 'annulus', 'box', 'grate-disc', 'grate-box']);
+  const roles = new Set(['porous', 'solid', 'heater', 'electrode']);
+  const materials = new Set(['carbon-felt', 'graphite', 'metal']);
+  const objects: ArrangementObject[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    const source = entry as Record<string, unknown>;
+    if (typeof source.id !== 'string' || source.id.length > 80 || !kinds.has(String(source.kind))
+      || !shapes.has(String(source.shape)) || !roles.has(String(source.role)) || !materials.has(String(source.material))) return null;
+    const numeric = (key: string, fallback?: number): number | undefined => {
+      const number = source[key];
+      if (number === undefined) return fallback;
+      if (typeof number !== 'number' || !Number.isFinite(number) || Math.abs(number) > 10000) return undefined;
+      return number;
+    };
+    const x = numeric('x'); const y = numeric('y'); const z = numeric('z');
+    if (x === undefined || y === undefined || z === undefined) return null;
+    objects.push({
+      id: source.id, kind: source.kind as ArrangementObject['kind'], shape: source.shape as ArrangementObject['shape'],
+      role: source.role as ArrangementObject['role'], material: source.material as ArrangementObject['material'],
+      x, y, z, rotationY: numeric('rotationY', 0) ?? 0,
+      diameter: numeric('diameter'), innerDiameter: numeric('innerDiameter'), width: numeric('width'), depth: numeric('depth'),
+      thickness: numeric('thickness'), height: numeric('height'), spokes: Math.min(64, numeric('spokes') ?? 0) || undefined, barWidth: numeric('barWidth'),
+    });
+  }
+  return objects;
+}

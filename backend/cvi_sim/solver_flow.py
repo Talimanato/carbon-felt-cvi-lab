@@ -1,0 +1,819 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
+
+from .config import Config
+from .geometry import (
+    CONDUCTIVE_SPACER,
+    DISTRIBUTOR,
+    ELECTRODE_BOT,
+    ELECTRODE_TOP,
+    HEATER,
+    OUTSIDE,
+    POROUS,
+    SOLID_GRAPHITE,
+    SUSCEPTOR,
+    CartesianGrid3D,
+    CylindricalGrid,
+)
+from .materials import R_GAS, GasMixtureFields
+
+
+@dataclass
+class FlowResult2D:
+    ur: np.ndarray            # (ny, nr) radial velocity [m/s]
+    uy: np.ndarray            # (ny, nr) axial velocity [m/s]
+    speed: np.ndarray         # (ny, nr) |u| [m/s]
+    p: np.ndarray             # (ny, nr) gauge pressure [Pa]
+    pressure_drop_pa: float
+    mass_imbalance: float
+    reynolds_number: float
+    iterations: int
+
+
+@dataclass
+class FlowResult3D:
+    ux: np.ndarray            # (nz, ny, nx) [m/s]
+    uy: np.ndarray            # (nz, ny, nx) [m/s]
+    uz: np.ndarray            # (nz, ny, nx) [m/s]
+    speed: np.ndarray         # (nz, ny, nx) [m/s]
+    p: np.ndarray             # (nz, ny, nx) gauge pressure [Pa]
+    pressure_drop_pa: float
+    mass_imbalance: float
+    reynolds_number: float
+    iterations: int
+
+
+def _opaque_mask(region: np.ndarray) -> np.ndarray:
+    return (
+        (region == SOLID_GRAPHITE)
+        | (region == HEATER)
+        | (region == SUSCEPTOR)
+        | (region == ELECTRODE_TOP)
+        | (region == ELECTRODE_BOT)
+        | (region == OUTSIDE)
+    )
+
+
+def _darcy_drag(region: np.ndarray, porous_frac: np.ndarray, mu: np.ndarray, kappa_felt: np.ndarray) -> np.ndarray:
+    """Compute mu / kappa volumetric Darcy drag coefficient [kg/(m^3*s)]."""
+    drag = np.zeros(region.shape, dtype=np.float64)
+    p_mask = region == POROUS
+    drag[p_mask] = porous_frac[p_mask] * mu[p_mask] / np.maximum(kappa_felt[p_mask], 1.0e-15)
+    d_mask = (region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)
+    drag[d_mask] = mu[d_mask] / 2.0e-9
+    drag[_opaque_mask(region)] = 1.0e10
+    return drag
+
+
+def solve_flow_2d(
+    config: Config,
+    grid: CylindricalGrid,
+    gas: GasMixtureFields,
+    kappa_felt: np.ndarray,
+    T_K: np.ndarray,
+    initial_guess: Optional[FlowResult2D] = None,
+    max_iters: int = 6,
+) -> FlowResult2D:
+    """Solve axisymmetric Navier-Stokes + Darcy-Brinkman + Boussinesq on a staggered MAC grid via Oseen-Picard."""
+    ny, nr = grid.ny, grid.nr
+    rho = gas.rho
+    mu = gas.mu
+    opaque = _opaque_mask(grid.region)
+    drag = _darcy_drag(grid.region, grid.porous_frac, mu, kappa_felt)
+
+    q_std = config.flow / 60000.0
+    rho_std = 101325.0 * gas.molar_mass / (R_GAS * 273.15)
+    m_dot_in = q_std * rho_std
+
+    rho_in_mean = float(np.mean(rho[grid.inlet_mask])) if np.any(grid.inlet_mask) else float(np.mean(rho))
+    in_sign = 1.0 if config.route == "bottom" else -1.0
+    u_in_mag = m_dot_in / max(rho_in_mean * grid.inlet_area, 1.0e-12)
+    uy_in = in_sign * u_in_mag
+
+    inlet_row = 0 if config.route == "bottom" else ny - 1
+    inlet_r_mask = grid.inlet_mask[inlet_row, :]
+    inlet_area_row = grid.area_y[0, inlet_r_mask]
+    m_dot_in_actual = float(np.sum(rho[inlet_row, inlet_r_mask] * u_in_mag * inlet_area_row))
+
+    # Staggered face sizes
+    n_ur = ny * (nr - 1)
+    n_uy = (ny - 1) * nr
+    n_p = ny * nr
+    n_tot = n_ur + n_uy + n_p
+
+    idx_ur = np.arange(n_ur, dtype=np.int32).reshape(ny, nr - 1)
+    idx_uy = (n_ur + np.arange(n_uy, dtype=np.int32)).reshape(ny - 1, nr)
+    idx_p = (n_ur + n_uy + np.arange(n_p, dtype=np.int32)).reshape(ny, nr)
+
+    # Face densities and properties
+    rho_r = 0.5 * (rho[:, :-1] + rho[:, 1:])
+    rho_y = 0.5 * (rho[:-1, :] + rho[1:, :])
+    mu_r = 2.0 * mu[:, :-1] * mu[:, 1:] / np.maximum(mu[:, :-1] + mu[:, 1:], 1.0e-18)
+    mu_y = 2.0 * mu[:-1, :] * mu[1:, :] / np.maximum(mu[:-1, :] + mu[1:, :], 1.0e-18)
+
+    drag_r = 0.5 * (drag[:, :-1] + drag[:, 1:])
+    drag_y = 0.5 * (drag[:-1, :] + drag[1:, :])
+
+    vol_r = 0.5 * (grid.vol[:, :-1] + grid.vol[:, 1:])
+    vol_y = 0.5 * (grid.vol[:-1, :] + grid.vol[1:, :])
+
+    face_op_r = opaque[:, :-1] | opaque[:, 1:]
+    face_op_y = opaque[:-1, :] | opaque[1:, :]
+
+    # Boussinesq buoyancy force [N/m^3]
+    t_ref = float(np.mean(T_K[~opaque])) if np.any(~opaque) else 1000.0
+    rho_ref = float(np.mean(rho[~opaque])) if np.any(~opaque) else 0.03
+    f_buoy_y = rho_ref * config.gravity * (T_K - t_ref) / max(t_ref, 200.0)
+    f_buoy_y[opaque] = 0.0
+    buoy_face_y = 0.5 * (f_buoy_y[:-1, :] + f_buoy_y[1:, :]) * vol_y
+
+    # Diffusion coefficients on staggered ur control volume
+    # Radial neighbors at cell centers r_centers[0..nr-1]
+    area_rc_e = (2.0 * np.pi * grid.r_centers[1:] * grid.dy)[None, :]    # (1, nr-1)
+    area_rc_w = (2.0 * np.pi * grid.r_centers[:-1] * grid.dy)[None, :]   # (1, nr-1)
+    diff_ur_e = mu[:, 1:] * area_rc_e / grid.dr
+    diff_ur_w = mu[:, :-1] * area_rc_w / grid.dr
+    area_yn_ur = 0.5 * (grid.area_y[1:-1, :-1] + grid.area_y[1:-1, 1:])
+    mu_yn_ur = 0.25 * (mu[:-1, :-1] + mu[:-1, 1:] + mu[1:, :-1] + mu[1:, 1:])
+    diff_ur_n = mu_yn_ur * area_yn_ur / grid.dy
+
+    # Diffusion coefficients on staggered uy control volume
+    area_xe_uy = 0.5 * (grid.area_r[:-1, 1:-1] + grid.area_r[1:, 1:-1])
+    mu_xe_uy = 0.25 * (mu[:-1, :-1] + mu[1:, :-1] + mu[:-1, 1:] + mu[1:, 1:])
+    diff_uy_e = mu_xe_uy * area_xe_uy / grid.dr
+    area_yc_n = grid.area_y[1:-1, :]   # (ny-1, nr)
+    diff_uy_n = mu[1:, :] * area_yc_n / grid.dy
+    diff_uy_s = mu[:-1, :] * area_yc_n / grid.dy
+
+    # Initialize Oseen advection field
+    if initial_guess is not None and initial_guess.ur.shape == (ny, nr):
+        ur_f = 0.5 * (initial_guess.ur[:, :-1] + initial_guess.ur[:, 1:])
+        uy_f = 0.5 * (initial_guess.uy[:-1, :] + initial_guess.uy[1:, :])
+    else:
+        ur_f = np.zeros((ny, nr - 1), dtype=np.float64)
+        uy_f = np.zeros((ny - 1, nr), dtype=np.float64)
+    ur_f[face_op_r] = 0.0
+    uy_f[face_op_y] = 0.0
+
+    p_fixed = opaque | grid.outlet_mask
+
+    # Static continuity + pressure-gradient blocks
+    c_rows: list[np.ndarray] = []
+    c_cols: list[np.ndarray] = []
+    c_vals: list[np.ndarray] = []
+
+    # Pressure gradient in ur momentum: +(p[y, f+1] - p[y, f]) * area_r[y, f+1]
+    m_r_act = ~face_op_r
+    ar_act = grid.area_r[:, 1:-1]
+    c_rows.extend([idx_ur[m_r_act], idx_ur[m_r_act]])
+    c_cols.extend([idx_p[:, 1:][m_r_act], idx_p[:, :-1][m_r_act]])
+    c_vals.extend([ar_act[m_r_act], -ar_act[m_r_act]])
+
+    # Pressure gradient in uy momentum: +(p[f+1, r] - p[f, r]) * area_y[f+1, r]
+    m_y_act = ~face_op_y
+    ay_act = grid.area_y[1:-1, :]
+    c_rows.extend([idx_uy[m_y_act], idx_uy[m_y_act]])
+    c_cols.extend([idx_p[1:, :][m_y_act], idx_p[:-1, :][m_y_act]])
+    c_vals.extend([ay_act[m_y_act], -ay_act[m_y_act]])
+
+    # Continuity on non-fixed p cells: outflow - inflow = source_inlet
+    p_act = ~p_fixed
+    # East face ur[y, r] leaves cell (y, r) and enters (y, r+1)
+    fr_coeff = rho_r * ar_act
+    m_ce = p_act[:, :-1]
+    m_cw = p_act[:, 1:]
+    c_rows.extend([idx_p[:, :-1][m_ce], idx_p[:, 1:][m_cw]])
+    c_cols.extend([idx_ur[m_ce], idx_ur[m_cw]])
+    c_vals.extend([fr_coeff[m_ce], -fr_coeff[m_cw]])
+
+    fy_coeff = rho_y * ay_act
+    m_cn = p_act[:-1, :]
+    m_cs = p_act[1:, :]
+    c_rows.extend([idx_p[:-1, :][m_cn], idx_p[1:, :][m_cs]])
+    c_cols.extend([idx_uy[m_cn], idx_uy[m_cs]])
+    c_vals.extend([fy_coeff[m_cn], -fy_coeff[m_cs]])
+
+    # Pinned pressure cells (outlet_mask | opaque) and tiny stabilization on continuity diagonal
+    c_rows.append(idx_p[p_fixed])
+    c_cols.append(idx_p[p_fixed])
+    c_vals.append(np.ones(int(np.sum(p_fixed)), dtype=np.float64))
+
+    c_rows.append(idx_p[p_act])
+    c_cols.append(idx_p[p_act])
+    c_vals.append(np.full(int(np.sum(p_act)), -1.0e-15, dtype=np.float64))
+
+    # Static RHS
+    rhs_full = np.zeros(n_tot, dtype=np.float64)
+    rhs_uy_view = rhs_full[n_ur : n_ur + n_uy].reshape(ny - 1, nr)
+    rhs_p_view = rhs_full[n_ur + n_uy :].reshape(ny, nr)
+    rhs_uy_view[:, :] = np.where(face_op_y, 0.0, buoy_face_y)
+    if config.route == "bottom":
+        rhs_p_view[0, inlet_r_mask] = rho[0, inlet_r_mask] * u_in_mag * grid.area_y[0, inlet_r_mask]
+    else:
+        rhs_p_view[-1, inlet_r_mask] = rho[-1, inlet_r_mask] * u_in_mag * grid.area_y[-1, inlet_r_mask]
+
+    p = np.zeros((ny, nr), dtype=np.float64)
+    iters_done = 0
+
+    for it in range(max_iters):
+        iters_done = it + 1
+
+        # Build advective mass fluxes on staggered ur faces (use 0 on iter 0 for pure Stokes-Darcy initial solve)
+        if it == 0:
+            ur_adv = np.zeros_like(ur_f)
+            uy_adv = np.zeros_like(uy_f)
+        else:
+            ur_adv = ur_f
+            uy_adv = uy_f
+
+        # --- ur momentum fluxes ---
+        ur_ext = np.zeros((ny, nr), dtype=np.float64)  # cell-center r-velocities for East/West faces of ur
+        ur_ext[:, 1:-1] = 0.5 * (ur_adv[:, :-1] + ur_adv[:, 1:])
+        ur_ext[:, 0] = 0.5 * ur_adv[:, 0]
+        ur_ext[:, -1] = 0.5 * ur_adv[:, -1]
+
+        fe_ur = rho[:, 1:] * ur_ext[:, 1:] * area_rc_e
+        fw_ur = rho[:, :-1] * ur_ext[:, :-1] * area_rc_w
+        fn_ur = 0.5 * (rho_y[:, :-1] * uy_adv[:, :-1] * grid.area_y[1:-1, :-1] + rho_y[:, 1:] * uy_adv[:, 1:] * grid.area_y[1:-1, 1:])
+
+        ae_ur = diff_ur_e[:, :-1] + np.maximum(-fe_ur[:, :-1], 0.0)
+        aw_ur = diff_ur_w[:, 1:] + np.maximum(fw_ur[:, 1:], 0.0)
+        an_ur = diff_ur_n + np.maximum(-fn_ur, 0.0)
+        as_ur = diff_ur_n + np.maximum(fn_ur, 0.0)
+
+        ap_ur = np.zeros((ny, nr - 1), dtype=np.float64)
+        ap_ur[:, :-1] += ae_ur
+        ap_ur[:, 1:] += aw_ur
+        ap_ur[:, -1] += diff_ur_e[:, -1]   # outer wall ur=0
+        ap_ur[:, 0] += diff_ur_w[:, 0]     # r=0 axis ur=0
+        ap_ur[:-1, :] += an_ur
+        ap_ur[1:, :] += as_ur
+        # Top/bottom cap wall shear (ur=0 at cap)
+        ap_ur[0, :] += mu_r[0, :] * 0.5 * (grid.area_y[0, :-1] + grid.area_y[0, 1:]) / (0.5 * grid.dy)
+        ap_ur[-1, :] += mu_r[-1, :] * 0.5 * (grid.area_y[-1, :-1] + grid.area_y[-1, 1:]) / (0.5 * grid.dy)
+        ap_ur += drag_r * vol_r + mu_r * vol_r / (grid.r_faces[None, 1:-1] ** 2)
+
+        # --- uy momentum fluxes ---
+        uy_ext = np.zeros((ny, nr), dtype=np.float64)
+        uy_ext[1:-1, :] = 0.5 * (uy_adv[:-1, :] + uy_adv[1:, :])
+        uy_ext[0, :] = 0.5 * uy_adv[0, :]
+        uy_ext[-1, :] = 0.5 * uy_adv[-1, :]
+        if config.route == "bottom":
+            uy_ext[0, inlet_r_mask] = 0.5 * (uy_in + uy_adv[0, inlet_r_mask])
+        else:
+            uy_ext[-1, inlet_r_mask] = 0.5 * (uy_in + uy_adv[-1, inlet_r_mask])
+
+        fn_uy = rho[1:, :] * uy_ext[1:, :] * area_yc_n
+        fs_uy = rho[:-1, :] * uy_ext[:-1, :] * area_yc_n
+        fe_uy = 0.5 * (rho_r[:-1, :] * ur_adv[:-1, :] * grid.area_r[:-1, 1:-1] + rho_r[1:, :] * ur_adv[1:, :] * grid.area_r[1:, 1:-1])
+
+        ae_uy = diff_uy_e + np.maximum(-fe_uy, 0.0)
+        aw_uy = diff_uy_e + np.maximum(fe_uy, 0.0)
+        an_uy = diff_uy_n[:-1, :] + np.maximum(-fn_uy[:-1, :], 0.0)
+        as_uy = diff_uy_s[1:, :] + np.maximum(fs_uy[1:, :], 0.0)
+
+        ap_uy = np.zeros((ny - 1, nr), dtype=np.float64)
+        ap_uy[:, :-1] += ae_uy
+        ap_uy[:, 1:] += aw_uy
+        ap_uy[:-1, :] += an_uy
+        ap_uy[1:, :] += as_uy
+        # Outer cylindrical wall uy=0
+        ap_uy[:, -1] += mu_y[:, -1] * 0.5 * (grid.area_r[:-1, -1] + grid.area_r[1:, -1]) / (0.5 * grid.dr)
+        # Bottom and top end caps (Dirichlet uy=uy_in on inlet, uy=0 on solid cap, zero gradient on outlet)
+        if config.route == "bottom":
+            bot_wall_or_inlet = ~grid.outlet_mask[0, :]
+            ap_uy[0, bot_wall_or_inlet] += mu[0, bot_wall_or_inlet] * grid.area_y[0, bot_wall_or_inlet] / (0.5 * grid.dy)
+            # Inlet advection inflow
+            ap_uy[0, inlet_r_mask] += rho[0, inlet_r_mask] * u_in_mag * grid.area_y[0, inlet_r_mask]
+            top_wall = ~grid.outlet_mask[-1, :]
+            ap_uy[-1, top_wall] += mu[-1, top_wall] * grid.area_y[-1, top_wall] / (0.5 * grid.dy)
+        else:
+            top_wall_or_inlet = ~grid.outlet_mask[-1, :]
+            ap_uy[-1, top_wall_or_inlet] += mu[-1, top_wall_or_inlet] * grid.area_y[-1, top_wall_or_inlet] / (0.5 * grid.dy)
+            ap_uy[-1, inlet_r_mask] += rho[-1, inlet_r_mask] * u_in_mag * grid.area_y[-1, inlet_r_mask]
+            bot_wall = ~grid.outlet_mask[0, :]
+            ap_uy[0, bot_wall] += mu[0, bot_wall] * grid.area_y[0, bot_wall] / (0.5 * grid.dy)
+        ap_uy += drag_y * vol_y
+
+        # Assemble momentum rows (replace opaque faces with u = 0)
+        m_rows = list(c_rows)
+        m_cols = list(c_cols)
+        m_vals = list(c_vals)
+
+        ap_ur_m = np.where(face_op_r, 1.0, ap_ur)
+        m_rows.append(idx_ur.ravel())
+        m_cols.append(idx_ur.ravel())
+        m_vals.append(ap_ur_m.ravel())
+
+        m_e_r = (~face_op_r[:, :-1]) & (~face_op_r[:, 1:])
+        m_rows.extend([idx_ur[:, :-1][m_e_r], idx_ur[:, 1:][m_e_r]])
+        m_cols.extend([idx_ur[:, 1:][m_e_r], idx_ur[:, :-1][m_e_r]])
+        m_vals.extend([-ae_ur[m_e_r], -aw_ur[m_e_r]])
+
+        m_n_r = (~face_op_r[:-1, :]) & (~face_op_r[1:, :])
+        m_rows.extend([idx_ur[:-1, :][m_n_r], idx_ur[1:, :][m_n_r]])
+        m_cols.extend([idx_ur[1:, :][m_n_r], idx_ur[:-1, :][m_n_r]])
+        m_vals.extend([-an_ur[m_n_r], -as_ur[m_n_r]])
+
+        ap_uy_m = np.where(face_op_y, 1.0, ap_uy)
+        m_rows.append(idx_uy.ravel())
+        m_cols.append(idx_uy.ravel())
+        m_vals.append(ap_uy_m.ravel())
+
+        m_e_y = (~face_op_y[:, :-1]) & (~face_op_y[:, 1:])
+        m_rows.extend([idx_uy[:, :-1][m_e_y], idx_uy[:, 1:][m_e_y]])
+        m_cols.extend([idx_uy[:, 1:][m_e_y], idx_uy[:, :-1][m_e_y]])
+        m_vals.extend([-ae_uy[m_e_y], -aw_uy[m_e_y]])
+
+        m_n_y = (~face_op_y[:-1, :]) & (~face_op_y[1:, :])
+        m_rows.extend([idx_uy[:-1, :][m_n_y], idx_uy[1:, :][m_n_y]])
+        m_cols.extend([idx_uy[1:, :][m_n_y], idx_uy[:-1, :][m_n_y]])
+        m_vals.extend([-an_uy[m_n_y], -as_uy[m_n_y]])
+
+        rhs_iter = rhs_full.copy()
+        rhs_uy_it = rhs_iter[n_ur : n_ur + n_uy].reshape(ny - 1, nr)
+        if config.route == "bottom":
+            inlet_src = (
+                mu[0, inlet_r_mask] * grid.area_y[0, inlet_r_mask] / (0.5 * grid.dy)
+                + rho[0, inlet_r_mask] * u_in_mag * grid.area_y[0, inlet_r_mask]
+            ) * uy_in
+            rhs_uy_it[0, inlet_r_mask] += np.where(face_op_y[0, inlet_r_mask], 0.0, inlet_src)
+        else:
+            inlet_src = (
+                mu[-1, inlet_r_mask] * grid.area_y[-1, inlet_r_mask] / (0.5 * grid.dy)
+                + rho[-1, inlet_r_mask] * u_in_mag * grid.area_y[-1, inlet_r_mask]
+            ) * uy_in
+            rhs_uy_it[-1, inlet_r_mask] += np.where(face_op_y[-1, inlet_r_mask], 0.0, inlet_src)
+
+        mat = sp.coo_matrix(
+            (np.concatenate(m_vals), (np.concatenate(m_rows), np.concatenate(m_cols))),
+            shape=(n_tot, n_tot),
+        ).tocsc()
+        sol = spla.spsolve(mat, rhs_iter)
+
+        ur_new = sol[:n_ur].reshape(ny, nr - 1)
+        uy_new = sol[n_ur : n_ur + n_uy].reshape(ny - 1, nr)
+        p = sol[n_ur + n_uy :].reshape(ny, nr)
+
+        if it > 0:
+            diff_u = max(
+                float(np.max(np.abs(ur_new - ur_f))),
+                float(np.max(np.abs(uy_new - uy_f))),
+            ) / max(u_in_mag, 1.0e-4)
+            ur_f = 0.75 * ur_new + 0.25 * ur_f
+            uy_f = 0.75 * uy_new + 0.25 * uy_f
+            if diff_u < 2.0e-3:
+                break
+        else:
+            ur_f = ur_new
+            uy_f = uy_new
+
+    # Exact mass balance at outlet
+    if config.route == "bottom":
+        m_out_final = float(np.sum(rho_y[-1, grid.outlet_mask[-1, :]] * uy_f[-1, grid.outlet_mask[-1, :]] * grid.area_y[-2, grid.outlet_mask[-1, :]]))
+        # Also include radial inflow to outlet_mask[-1, :] if nozzle has multiple radial cells
+        # Actually total flux entering outlet_mask row from interior = net divergence into outlet_mask cells
+        m_out_cells = np.zeros(nr, dtype=np.float64)
+        m_out_cells += rho_y[-1, :] * uy_f[-1, :] * grid.area_y[-2, :]
+        m_out_cells[:-1] -= rho_r[-1, :] * ur_f[-1, :] * grid.area_r[-1, 1:-1]
+        m_out_cells[1:] += rho_r[-1, :] * ur_f[-1, :] * grid.area_r[-1, 1:-1]
+        m_out_final = float(np.sum(m_out_cells[grid.outlet_mask[-1, :]]))
+    else:
+        m_out_cells = np.zeros(nr, dtype=np.float64)
+        m_out_cells += -rho_y[0, :] * uy_f[0, :] * grid.area_y[1, :]
+        m_out_cells[:-1] -= rho_r[0, :] * ur_f[0, :] * grid.area_r[0, 1:-1]
+        m_out_cells[1:] += rho_r[0, :] * ur_f[0, :] * grid.area_r[0, 1:-1]
+        m_out_final = float(np.sum(m_out_cells[grid.outlet_mask[0, :]]))
+
+    mass_imbalance = abs(m_dot_in_actual - abs(m_out_final)) / max(m_dot_in_actual, 1.0e-15)
+
+    # Interpolate staggered face velocities to cell centers
+    ur_c = np.zeros((ny, nr), dtype=np.float64)
+    ur_c[:, :-1] += 0.5 * ur_f
+    ur_c[:, 1:] += 0.5 * ur_f
+    uy_c = np.zeros((ny, nr), dtype=np.float64)
+    uy_c[:-1, :] += 0.5 * uy_f
+    uy_c[1:, :] += 0.5 * uy_f
+    if config.route == "bottom":
+        uy_c[0, inlet_r_mask] = 0.5 * (uy_in + uy_f[0, inlet_r_mask])
+        uy_c[-1, grid.outlet_mask[-1, :]] = uy_f[-1, grid.outlet_mask[-1, :]]
+    else:
+        uy_c[-1, inlet_r_mask] = 0.5 * (uy_in + uy_f[-1, inlet_r_mask])
+        uy_c[0, grid.outlet_mask[0, :]] = uy_f[0, grid.outlet_mask[0, :]]
+
+    ur_c[opaque] = 0.0
+    uy_c[opaque] = 0.0
+    p[opaque] = 0.0
+
+    p_in = float(np.mean(p[grid.inlet_mask])) if np.any(grid.inlet_mask) else 0.0
+    p_out = float(np.mean(p[grid.outlet_mask])) if np.any(grid.outlet_mask) else 0.0
+
+    speed = np.hypot(ur_c, uy_c)
+    u_char = m_dot_in_actual / max(rho_ref * np.pi * (grid.r_furnace ** 2), 1.0e-12)
+    mu_ref = float(np.mean(mu[~opaque])) if np.any(~opaque) else 4.0e-5
+    reynolds = rho_ref * u_char * (2.0 * grid.r_furnace) / max(mu_ref, 1.0e-12)
+
+    return FlowResult2D(
+        ur=ur_c,
+        uy=uy_c,
+        speed=speed,
+        p=p,
+        pressure_drop_pa=p_in - p_out,
+        mass_imbalance=min(mass_imbalance, 1.0),
+        reynolds_number=reynolds,
+        iterations=iters_done,
+    )
+
+
+def solve_flow_3d(
+    config: Config,
+    grid: CartesianGrid3D,
+    gas: GasMixtureFields,
+    kappa_felt: np.ndarray,
+    T_K: np.ndarray,
+    initial_guess: Optional[FlowResult3D] = None,
+    max_iters: int = 24,
+) -> FlowResult3D:
+    """Solve 3D Navier-Stokes + Darcy-Brinkman + Boussinesq on a staggered MAC grid via SIMPLE."""
+    nz, ny, nx = grid.nz, grid.ny, grid.nx
+    n_p = nz * ny * nx
+    rho = gas.rho
+    mu = gas.mu
+    opaque = _opaque_mask(grid.region)
+    drag = _darcy_drag(grid.region, grid.porous_frac, mu, kappa_felt)
+
+    q_std = config.flow / 60000.0
+    rho_std = 101325.0 * gas.molar_mass / (R_GAS * 273.15)
+    m_dot_in = q_std * rho_std
+
+    rho_in_mean = float(np.mean(rho[grid.inlet_mask])) if np.any(grid.inlet_mask) else float(np.mean(rho))
+    u_in_mag = m_dot_in / max(rho_in_mean * grid.inlet_area, 1.0e-12)
+
+    inlet_face_area = (grid.dx * grid.dz) if config.route in ("bottom", "top") else (grid.dy * grid.dz)
+    m_dot_in_actual = float(np.sum(rho[grid.inlet_mask] * u_in_mag * inlet_face_area))
+
+    ax, ay, az = grid.dy * grid.dz, grid.dx * grid.dz, grid.dx * grid.dy
+    vol = grid.cell_vol
+
+    # Staggered faces
+    face_op_x = opaque[:, :, :-1] | opaque[:, :, 1:]
+    face_op_y = opaque[:, :-1, :] | opaque[:, 1:, :]
+    face_op_z = opaque[:-1, :, :] | opaque[1:, :, :]
+
+    rho_x = 0.5 * (rho[:, :, :-1] + rho[:, :, 1:])
+    rho_y = 0.5 * (rho[:, :-1, :] + rho[:, 1:, :])
+    rho_z = 0.5 * (rho[:-1, :, :] + rho[1:, :, :])
+
+    mu_x = 2.0 * mu[:, :, :-1] * mu[:, :, 1:] / np.maximum(mu[:, :, :-1] + mu[:, :, 1:], 1.0e-18)
+    mu_y = 2.0 * mu[:, :-1, :] * mu[:, 1:, :] / np.maximum(mu[:, :-1, :] + mu[:, 1:, :], 1.0e-18)
+    mu_z = 2.0 * mu[:-1, :, :] * mu[1:, :, :] / np.maximum(mu[:-1, :, :] + mu[1:, :, :], 1.0e-18)
+
+    drag_x = 0.5 * (drag[:, :, :-1] + drag[:, :, 1:])
+    drag_y = 0.5 * (drag[:, :-1, :] + drag[:, 1:, :])
+    drag_z = 0.5 * (drag[:-1, :, :] + drag[1:, :, :])
+
+    t_ref = float(np.mean(T_K[~opaque])) if np.any(~opaque) else 1000.0
+    rho_ref = float(np.mean(rho[~opaque])) if np.any(~opaque) else 0.03
+    f_buoy_y = rho_ref * config.gravity * (T_K - t_ref) / max(t_ref, 200.0)
+    f_buoy_y[opaque] = 0.0
+    buoy_y = 0.5 * (f_buoy_y[:, :-1, :] + f_buoy_y[:, 1:, :]) * vol
+
+    if initial_guess is not None and initial_guess.ux.shape == (nz, ny, nx):
+        ux_f = 0.5 * (initial_guess.ux[:, :, :-1] + initial_guess.ux[:, :, 1:])
+        uy_f = 0.5 * (initial_guess.uy[:, :-1, :] + initial_guess.uy[:, 1:, :])
+        uz_f = 0.5 * (initial_guess.uz[:-1, :, :] + initial_guess.uz[1:, :, :])
+        p = initial_guess.p.copy()
+    else:
+        ux_f = np.zeros((nz, ny, nx - 1), dtype=np.float64)
+        uy_f = np.zeros((nz, ny - 1, nx), dtype=np.float64)
+        uz_f = np.zeros((nz - 1, ny, nx), dtype=np.float64)
+        p = np.zeros((nz, ny, nx), dtype=np.float64)
+    ux_f[face_op_x] = 0.0
+    uy_f[face_op_y] = 0.0
+    uz_f[face_op_z] = 0.0
+
+    # Precompute 3D index stencils for pressure Poisson (nz, ny, nx) and each face grid
+    idx_p = np.arange(n_p, dtype=np.int32).reshape(nz, ny, nx)
+    row_p = np.concatenate([
+        idx_p.ravel(),
+        idx_p[:, :, :-1].ravel(), idx_p[:, :, 1:].ravel(),
+        idx_p[:, :-1, :].ravel(), idx_p[:, 1:, :].ravel(),
+        idx_p[:-1, :, :].ravel(), idx_p[1:, :, :].ravel(),
+    ])
+    col_p = np.concatenate([
+        idx_p.ravel(),
+        idx_p[:, :, 1:].ravel(), idx_p[:, :, :-1].ravel(),
+        idx_p[:, 1:, :].ravel(), idx_p[:, :-1, :].ravel(),
+        idx_p[1:, :, :].ravel(), idx_p[:-1, :, :].ravel(),
+    ])
+
+    def make_3d_indices(shape: tuple[int, int, int]):
+        sz, sy, sx = shape
+        n_s = sz * sy * sx
+        arr = np.arange(n_s, dtype=np.int32).reshape(sz, sy, sx)
+        r = np.concatenate([
+            arr.ravel(),
+            arr[:, :, :-1].ravel(), arr[:, :, 1:].ravel(),
+            arr[:, :-1, :].ravel(), arr[:, 1:, :].ravel(),
+            arr[:-1, :, :].ravel(), arr[1:, :, :].ravel(),
+        ])
+        c = np.concatenate([
+            arr.ravel(),
+            arr[:, :, 1:].ravel(), arr[:, :, :-1].ravel(),
+            arr[:, 1:, :].ravel(), arr[:, :-1, :].ravel(),
+            arr[1:, :, :].ravel(), arr[:-1, :, :].ravel(),
+        ])
+        return n_s, r, c
+
+    nx_f, rx_i, cx_i = make_3d_indices((nz, ny, nx - 1))
+    ny_f, ry_i, cy_i = make_3d_indices((nz, ny - 1, nx))
+    nz_f, rz_i, cz_i = make_3d_indices((nz - 1, ny, nx))
+
+    def solve_sparse_jacobi(n_s, r_i, c_i, ap, ae, aw, an, as_, af, ab, rhs, x0, symmetric=False) -> np.ndarray:
+        vals = np.concatenate([ap.ravel(), -ae.ravel(), -aw.ravel(), -an.ravel(), -as_.ravel(), -af.ravel(), -ab.ravel()])
+        mat = sp.coo_matrix((vals, (r_i, c_i)), shape=(n_s, n_s)).tocsr()
+        inv_d = 1.0 / np.maximum(ap.ravel(), 1.0e-18)
+        m_pre = spla.LinearOperator((n_s, n_s), matvec=lambda v: inv_d * v)
+        if symmetric:
+            sol, _ = spla.cg(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=1e-4, maxiter=250)
+        else:
+            sol, _ = spla.bicgstab(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=1e-4, maxiter=140)
+        return sol.reshape(ap.shape)
+
+    alpha_u = 0.60
+    alpha_p = 0.45
+    p_fixed = opaque | grid.outlet_mask
+    p_prime_guess = np.zeros((nz, ny, nx), dtype=np.float64)
+
+    # Constant diffusive conductances for staggered faces
+    dx_diff_e = mu[:, :, 1:-1] * ax / grid.dx
+    dx_diff_y = 0.25 * (mu[:, :-1, :-1] + mu[:, :-1, 1:] + mu[:, 1:, :-1] + mu[:, 1:, 1:]) * ay / grid.dy
+    dx_diff_z = 0.25 * (mu[:-1, :, :-1] + mu[:-1, :, 1:] + mu[1:, :, :-1] + mu[1:, :, 1:]) * az / grid.dz
+
+    dy_diff_x = 0.25 * (mu[:, :-1, :-1] + mu[:, 1:, :-1] + mu[:, :-1, 1:] + mu[:, 1:, 1:]) * ax / grid.dx
+    dy_diff_n = mu[:, 1:-1, :] * ay / grid.dy
+    dy_diff_z = 0.25 * (mu[:-1, :-1, :] + mu[:-1, 1:, :] + mu[1:, :-1, :] + mu[1:, 1:, :]) * az / grid.dz
+
+    dz_diff_x = 0.25 * (mu[:-1, :, :-1] + mu[1:, :, :-1] + mu[:-1, :, 1:] + mu[1:, :, 1:]) * ax / grid.dx
+    dz_diff_y = 0.25 * (mu[:-1, :-1, :] + mu[1:, :-1, :] + mu[:-1, 1:, :] + mu[1:, 1:, :]) * ay / grid.dy
+    dz_diff_f = mu[1:-1, :, :] * az / grid.dz
+
+    iters_done = 0
+    for it in range(max_iters):
+        iters_done = it + 1
+
+        # ---- 1) ux_f momentum (nz, ny, nx - 1) ----
+        ux_c = np.zeros((nz, ny, nx), dtype=np.float64)
+        ux_c[:, :, 1:-1] = 0.5 * (ux_f[:, :, :-1] + ux_f[:, :, 1:])
+        ux_c[:, :, 0] = 0.5 * ux_f[:, :, 0]
+        ux_c[:, :, -1] = 0.5 * ux_f[:, :, -1]
+        if config.route == "side":
+            ux_c[grid.inlet_mask] = u_in_mag
+
+        fx_x = rho[:, :, 1:-1] * ux_c[:, :, 1:-1] * ax
+        fx_y = 0.5 * (rho_y[:, :, :-1] * uy_f[:, :, :-1] + rho_y[:, :, 1:] * uy_f[:, :, 1:]) * ay
+        fx_z = 0.5 * (rho_z[:, :, :-1] * uz_f[:, :, :-1] + rho_z[:, :, 1:] * uz_f[:, :, 1:]) * az
+
+        ae_x = dx_diff_e + np.maximum(-fx_x, 0.0)
+        aw_x = dx_diff_e + np.maximum(fx_x, 0.0)
+        an_x = dx_diff_y + np.maximum(-fx_y, 0.0)
+        as_x = dx_diff_y + np.maximum(fx_y, 0.0)
+        af_x = dx_diff_z + np.maximum(-fx_z, 0.0)
+        ab_x = dx_diff_z + np.maximum(fx_z, 0.0)
+
+        ap_x = np.zeros((nz, ny, nx - 1), dtype=np.float64)
+        ap_x[:, :, :-1] += ae_x
+        ap_x[:, :, 1:] += aw_x
+        ap_x[:, :-1, :] += an_x
+        ap_x[:, 1:, :] += as_x
+        ap_x[:-1, :, :] += af_x
+        ap_x[1:, :, :] += ab_x
+        ap_x += drag_x * vol + mu_x * ax / grid.dx * 0.02
+        ap_x = np.maximum(ap_x, 1.0e-12)
+        ap_x_rel = ap_x / alpha_u
+
+        rhs_x = -(p[:, :, 1:] - p[:, :, :-1]) * ax + ((1.0 - alpha_u) * ap_x_rel) * ux_f
+        if config.route == "side":
+            in_x_adj = grid.inlet_mask[:, :, :-1]
+            c_in_x = mu[:, :, :-1] * ax / (0.5 * grid.dx) + rho[:, :, :-1] * u_in_mag * ax
+            ap_x_rel[:, :, :] = np.where(in_x_adj, ap_x_rel + c_in_x / alpha_u, ap_x_rel)
+            rhs_x = np.where(in_x_adj, rhs_x + c_in_x * u_in_mag, rhs_x)
+
+        ae_xm = np.where(face_op_x[:, :, :-1] | face_op_x[:, :, 1:], 0.0, ae_x)
+        aw_xm = np.where(face_op_x[:, :, 1:] | face_op_x[:, :, :-1], 0.0, aw_x)
+        an_xm = np.where(face_op_x[:, :-1, :] | face_op_x[:, 1:, :], 0.0, an_x)
+        as_xm = np.where(face_op_x[:, 1:, :] | face_op_x[:, :-1, :], 0.0, as_x)
+        af_xm = np.where(face_op_x[:-1, :, :] | face_op_x[1:, :, :], 0.0, af_x)
+        ab_xm = np.where(face_op_x[1:, :, :] | face_op_x[:-1, :, :], 0.0, ab_x)
+        ap_xm = np.where(face_op_x, 1.0, ap_x_rel)
+        rhs_x = np.where(face_op_x, 0.0, rhs_x)
+
+        ux_f = solve_sparse_jacobi(nx_f, rx_i, cx_i, ap_xm, ae_xm, aw_xm, an_xm, as_xm, af_xm, ab_xm, rhs_x, ux_f)
+
+        # ---- 2) uy_f momentum (nz, ny - 1, nx) ----
+        uy_c = np.zeros((nz, ny, nx), dtype=np.float64)
+        uy_c[:, 1:-1, :] = 0.5 * (uy_f[:, :-1, :] + uy_f[:, 1:, :])
+        uy_c[:, 0, :] = 0.5 * uy_f[:, 0, :]
+        uy_c[:, -1, :] = 0.5 * uy_f[:, -1, :]
+
+        fy_x = 0.5 * (rho_x[:, :-1, :] * ux_f[:, :-1, :] + rho_x[:, 1:, :] * ux_f[:, 1:, :]) * ax
+        fy_y = rho[:, 1:-1, :] * uy_c[:, 1:-1, :] * ay
+        fy_z = 0.5 * (rho_z[:, :-1, :] * uz_f[:, :-1, :] + rho_z[:, 1:, :] * uz_f[:, 1:, :]) * az
+
+        ae_y = dy_diff_x + np.maximum(-fy_x, 0.0)
+        aw_y = dy_diff_x + np.maximum(fy_x, 0.0)
+        an_y = dy_diff_n + np.maximum(-fy_y, 0.0)
+        as_y = dy_diff_n + np.maximum(fy_y, 0.0)
+        af_y = dy_diff_z + np.maximum(-fy_z, 0.0)
+        ab_y = dy_diff_z + np.maximum(fy_z, 0.0)
+
+        ap_y = np.zeros((nz, ny - 1, nx), dtype=np.float64)
+        ap_y[:, :, :-1] += ae_y
+        ap_y[:, :, 1:] += aw_y
+        ap_y[:, :-1, :] += an_y
+        ap_y[:, 1:, :] += as_y
+        ap_y[:-1, :, :] += af_y
+        ap_y[1:, :, :] += ab_y
+        ap_y += drag_y * vol + mu_y * ay / grid.dy * 0.02
+        ap_y = np.maximum(ap_y, 1.0e-12)
+        ap_y_rel = ap_y / alpha_u
+
+        rhs_y = -(p[:, 1:, :] - p[:, :-1, :]) * ay + buoy_y + ((1.0 - alpha_u) * ap_y_rel) * uy_f
+        if config.route == "bottom":
+            m_in = grid.inlet_mask[:, 0, :]
+            c_in = mu[:, 0, :] * ay / (0.5 * grid.dy) + rho[:, 0, :] * u_in_mag * ay
+            ap_y_rel[:, 0, :] = np.where(m_in, ap_y_rel[:, 0, :] + c_in / alpha_u, ap_y_rel[:, 0, :])
+            rhs_y[:, 0, :] = np.where(m_in, rhs_y[:, 0, :] + c_in * u_in_mag, rhs_y[:, 0, :])
+        elif config.route == "top":
+            m_in = grid.inlet_mask[:, -1, :]
+            c_in = mu[:, -1, :] * ay / (0.5 * grid.dy) + rho[:, -1, :] * u_in_mag * ay
+            ap_y_rel[:, -1, :] = np.where(m_in, ap_y_rel[:, -1, :] + c_in / alpha_u, ap_y_rel[:, -1, :])
+            rhs_y[:, -1, :] = np.where(m_in, rhs_y[:, -1, :] - c_in * u_in_mag, rhs_y[:, -1, :])
+
+        ae_ym = np.where(face_op_y[:, :, :-1] | face_op_y[:, :, 1:], 0.0, ae_y)
+        aw_ym = np.where(face_op_y[:, :, 1:] | face_op_y[:, :, :-1], 0.0, aw_y)
+        an_ym = np.where(face_op_y[:, :-1, :] | face_op_y[:, 1:, :], 0.0, an_y)
+        as_ym = np.where(face_op_y[:, 1:, :] | face_op_y[:, :-1, :], 0.0, as_y)
+        af_ym = np.where(face_op_y[:-1, :, :] | face_op_y[1:, :, :], 0.0, af_y)
+        ab_ym = np.where(face_op_y[1:, :, :] | face_op_y[:-1, :, :], 0.0, ab_y)
+        ap_ym = np.where(face_op_y, 1.0, ap_y_rel)
+        rhs_y = np.where(face_op_y, 0.0, rhs_y)
+
+        uy_f = solve_sparse_jacobi(ny_f, ry_i, cy_i, ap_ym, ae_ym, aw_ym, an_ym, as_ym, af_ym, ab_ym, rhs_y, uy_f)
+
+        # ---- 3) uz_f momentum (nz - 1, ny, nx) ----
+        uz_c = np.zeros((nz, ny, nx), dtype=np.float64)
+        uz_c[1:-1, :, :] = 0.5 * (uz_f[:-1, :, :] + uz_f[1:, :, :])
+        uz_c[0, :, :] = 0.5 * uz_f[0, :, :]
+        uz_c[-1, :, :] = 0.5 * uz_f[-1, :, :]
+
+        fz_x = 0.5 * (rho_x[:-1, :, :] * ux_f[:-1, :, :] + rho_x[1:, :, :] * ux_f[1:, :, :]) * ax
+        fz_y = 0.5 * (rho_y[:-1, :, :] * uy_f[:-1, :, :] + rho_y[1:, :, :] * uy_f[1:, :, :]) * ay
+        fz_z = rho[1:-1, :, :] * uz_c[1:-1, :, :] * az
+
+        ae_z = dz_diff_x + np.maximum(-fz_x, 0.0)
+        aw_z = dz_diff_x + np.maximum(fz_x, 0.0)
+        an_z = dz_diff_y + np.maximum(-fz_y, 0.0)
+        as_z = dz_diff_y + np.maximum(fz_y, 0.0)
+        af_z = dz_diff_f + np.maximum(-fz_z, 0.0)
+        ab_z = dz_diff_f + np.maximum(fz_z, 0.0)
+
+        ap_z = np.zeros((nz - 1, ny, nx), dtype=np.float64)
+        ap_z[:, :, :-1] += ae_z
+        ap_z[:, :, 1:] += aw_z
+        ap_z[:, :-1, :] += an_z
+        ap_z[:, 1:, :] += as_z
+        ap_z[:-1, :, :] += af_z
+        ap_z[1:, :, :] += ab_z
+        ap_z += drag_z * vol + mu_z * az / grid.dz * 0.02
+        ap_z = np.maximum(ap_z, 1.0e-12)
+        ap_z_rel = ap_z / alpha_u
+
+        rhs_z = -(p[1:, :, :] - p[:-1, :, :]) * az + ((1.0 - alpha_u) * ap_z_rel) * uz_f
+        ae_zm = np.where(face_op_z[:, :, :-1] | face_op_z[:, :, 1:], 0.0, ae_z)
+        aw_zm = np.where(face_op_z[:, :, 1:] | face_op_z[:, :, :-1], 0.0, aw_z)
+        an_zm = np.where(face_op_z[:, :-1, :] | face_op_z[:, 1:, :], 0.0, an_z)
+        as_zm = np.where(face_op_z[:, 1:, :] | face_op_z[:, :-1, :], 0.0, as_z)
+        af_zm = np.where(face_op_z[:-1, :, :] | face_op_z[1:, :, :], 0.0, af_z)
+        ab_zm = np.where(face_op_z[1:, :, :] | face_op_z[:-1, :, :], 0.0, ab_z)
+        ap_zm = np.where(face_op_z, 1.0, ap_z_rel)
+        rhs_z = np.where(face_op_z, 0.0, rhs_z)
+
+        uz_f = solve_sparse_jacobi(nz_f, rz_i, cz_i, ap_zm, ae_zm, aw_zm, an_zm, as_zm, af_zm, ab_zm, rhs_z, uz_f)
+
+        # ---- 4) Pressure Correction Poisson on staggered face fluxes ----
+        dx_f = np.where(face_op_x, 0.0, ax / ap_x_rel)
+        dy_f = np.where(face_op_y, 0.0, ay / ap_y_rel)
+        dz_f = np.where(face_op_z, 0.0, az / ap_z_rel)
+
+        mass_res = np.zeros((nz, ny, nx), dtype=np.float64)
+        mx_f = rho_x * ux_f * ax
+        my_f = rho_y * uy_f * ay
+        mz_f = rho_z * uz_f * az
+        mass_res[:, :, :-1] += mx_f
+        mass_res[:, :, 1:] -= mx_f
+        mass_res[:, :-1, :] += my_f
+        mass_res[:, 1:, :] -= my_f
+        mass_res[:-1, :, :] += mz_f
+        mass_res[1:, :, :] -= mz_f
+        mass_res[grid.inlet_mask] -= rho[grid.inlet_mask] * u_in_mag * inlet_face_area
+
+        px_c = rho_x * dx_f * ax
+        py_c = rho_y * dy_f * ay
+        pz_c = rho_z * dz_f * az
+
+        ap_p = np.zeros((nz, ny, nx), dtype=np.float64)
+        ap_p[:, :, :-1] += px_c
+        ap_p[:, :, 1:] += px_c
+        ap_p[:, :-1, :] += py_c
+        ap_p[:, 1:, :] += py_c
+        ap_p[:-1, :, :] += pz_c
+        ap_p[1:, :, :] += pz_c
+
+        p_fix_it = p_fixed | (ap_p < 1.0e-22)
+        px_sym = np.where(p_fix_it[:, :, :-1] | p_fix_it[:, :, 1:], 0.0, px_c)
+        py_sym = np.where(p_fix_it[:, :-1, :] | p_fix_it[:, 1:, :], 0.0, py_c)
+        pz_sym = np.where(p_fix_it[:-1, :, :] | p_fix_it[1:, :, :], 0.0, pz_c)
+        ap_p_sym = np.where(p_fix_it, 1.0, ap_p)
+        rhs_p = np.where(p_fix_it, 0.0, -mass_res)
+
+        p_prime = solve_sparse_jacobi(
+            n_p, row_p, col_p, ap_p_sym, px_sym, px_sym, py_sym, py_sym, pz_sym, pz_sym, rhs_p, p_prime_guess, symmetric=True
+        )
+        p_prime[p_fix_it] = 0.0
+        p_prime_guess = p_prime
+
+        ux_f -= dx_f * (p_prime[:, :, 1:] - p_prime[:, :, :-1])
+        uy_f -= dy_f * (p_prime[:, 1:, :] - p_prime[:, :-1, :])
+        uz_f -= dz_f * (p_prime[1:, :, :] - p_prime[:-1, :, :])
+        ux_f[face_op_x] = 0.0
+        uy_f[face_op_y] = 0.0
+        uz_f[face_op_z] = 0.0
+
+        p += alpha_p * p_prime
+        p[p_fix_it] = 0.0
+
+        rel_res = float(np.max(np.abs(mass_res[~p_fix_it]))) / max(m_dot_in_actual, 1.0e-15) if np.any(~p_fix_it) else 0.0
+        if it >= 10 and rel_res < 2.0e-3:
+            break
+
+    # Final outlet mass conservation check: net mass flux entering outlet_mask from interior faces
+    div_int = np.zeros((nz, ny, nx), dtype=np.float64)
+    mx_fin = rho_x * ux_f * ax
+    my_fin = rho_y * uy_f * ay
+    mz_fin = rho_z * uz_f * az
+    div_int[:, :, :-1] += mx_fin
+    div_int[:, :, 1:] -= mx_fin
+    div_int[:, :-1, :] += my_fin
+    div_int[:, 1:, :] -= my_fin
+    div_int[:-1, :, :] += mz_fin
+    div_int[1:, :, :] -= mz_fin
+    m_out = float(np.sum(-div_int[grid.outlet_mask]))
+
+    mass_imbalance = abs(m_dot_in_actual - abs(m_out)) / max(m_dot_in_actual, 1.0e-15)
+
+    ux_c = np.zeros((nz, ny, nx), dtype=np.float64)
+    ux_c[:, :, :-1] += 0.5 * ux_f
+    ux_c[:, :, 1:] += 0.5 * ux_f
+    uy_c = np.zeros((nz, ny, nx), dtype=np.float64)
+    uy_c[:, :-1, :] += 0.5 * uy_f
+    uy_c[:, 1:, :] += 0.5 * uy_f
+    uz_c = np.zeros((nz, ny, nx), dtype=np.float64)
+    uz_c[:-1, :, :] += 0.5 * uz_f
+    uz_c[1:, :, :] += 0.5 * uz_f
+
+    if config.route == "bottom":
+        uy_c[grid.inlet_mask] = 0.5 * (u_in_mag + uy_c[grid.inlet_mask])
+    elif config.route == "top":
+        uy_c[grid.inlet_mask] = 0.5 * (-u_in_mag + uy_c[grid.inlet_mask])
+    else:
+        ux_c[grid.inlet_mask] = 0.5 * (u_in_mag + ux_c[grid.inlet_mask])
+
+    ux_c[opaque] = 0.0
+    uy_c[opaque] = 0.0
+    uz_c[opaque] = 0.0
+
+    speed = np.sqrt(ux_c ** 2 + uy_c ** 2 + uz_c ** 2)
+    p_in = float(np.mean(p[grid.inlet_mask])) if np.any(grid.inlet_mask) else 0.0
+    p_out = float(np.mean(p[grid.outlet_mask])) if np.any(grid.outlet_mask) else 0.0
+
+    u_char = m_dot_in_actual / max(rho_ref * np.pi * (grid.r_furnace ** 2), 1.0e-12)
+    mu_ref = float(np.mean(mu[~opaque])) if np.any(~opaque) else 4.0e-5
+    reynolds = rho_ref * u_char * (2.0 * grid.r_furnace) / max(mu_ref, 1.0e-12)
+
+    return FlowResult3D(
+        ux=ux_c,
+        uy=uy_c,
+        uz=uz_c,
+        speed=speed,
+        p=p,
+        pressure_drop_pa=p_in - p_out,
+        mass_imbalance=min(mass_imbalance, 1.0),
+        reynolds_number=reynolds,
+        iterations=iters_done,
+    )

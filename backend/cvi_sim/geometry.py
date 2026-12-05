@@ -1,0 +1,512 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Optional
+import numpy as np
+
+from .config import ArrangementObject, Config, generate_arrangement, layer_count, loading_height
+
+# Region labels
+OUTSIDE = 0
+GAS = 1
+POROUS = 2
+SOLID_GRAPHITE = 3
+HEATER = 4
+SUSCEPTOR = 5
+ELECTRODE_TOP = 6
+ELECTRODE_BOT = 7
+DISTRIBUTOR = 8
+CONDUCTIVE_SPACER = 9
+
+
+def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -> bool:
+    if config.solverMode == "axisymmetric":
+        return config.route != "side"
+    if config.solverMode == "3d":
+        return False
+    if config.route == "side":
+        return False
+    if config.layout in ("rack", "staggered"):
+        return False
+    porous_items = [item for item in arrangement if item.role == "porous"]
+    if not porous_items:
+        return False
+    for item in porous_items:
+        if item.shape not in ("cylinder", "annulus"):
+            return False
+        if math.hypot(item.x, item.z) > 1.0:
+            return False
+    return True
+
+
+@dataclass
+class CylindricalGrid:
+    """2D-RZ axisymmetric FVM grid in SI units (meters).
+
+    Array convention is (ny, nr) where:
+      - axis 0 (iy) is vertical y in [-H/2, +H/2]
+      - axis 1 (ir) is radial r in [0, R_furnace]
+    """
+
+    nr: int
+    ny: int
+    r_furnace: float
+    height: float
+    dr: float
+    dy: float
+    r_centers: np.ndarray     # (nr,)
+    r_faces: np.ndarray       # (nr + 1,)
+    y_centers: np.ndarray     # (ny,)
+    y_faces: np.ndarray       # (ny + 1,)
+    vol: np.ndarray           # (ny, nr) cell volume [m^3]
+    area_r: np.ndarray        # (ny, nr + 1) radial face area [m^2]
+    area_y: np.ndarray        # (ny + 1, nr) axial face area [m^2]
+    region: np.ndarray        # (ny, nr) int32
+    porous_frac: np.ndarray   # (ny, nr) float64 in [0, 1]
+    solid_frac: np.ndarray    # (ny, nr) float64 in [0, 1]
+    owner_layer: np.ndarray   # (ny, nr) int32 (-1 if not porous)
+    inlet_mask: np.ndarray    # (ny, nr) bool
+    outlet_mask: np.ndarray   # (ny, nr) bool
+    inlet_area: float         # m^2
+    layer_centers_m: list[float]
+    layer_thickness_m: float
+    r_load_m: float
+
+
+@dataclass
+class CartesianGrid3D:
+    """3D Cartesian FVM grid in SI units (meters).
+
+    Array convention is (nz, ny, nx) where:
+      - y is vertical [-H/2, +H/2]
+      - x, z in [-R_furnace, +R_furnace]
+    """
+
+    nx: int
+    ny: int
+    nz: int
+    r_furnace: float
+    height: float
+    dx: float
+    dy: float
+    dz: float
+    x_centers: np.ndarray
+    y_centers: np.ndarray
+    z_centers: np.ndarray
+    cell_vol: float
+    region: np.ndarray        # (nz, ny, nx) int32
+    porous_frac: np.ndarray   # (nz, ny, nx) float64
+    solid_frac: np.ndarray    # (nz, ny, nx) float64
+    owner_layer: np.ndarray   # (nz, ny, nx) int32
+    inlet_mask: np.ndarray    # (nz, ny, nx) bool
+    outlet_mask: np.ndarray   # (nz, ny, nx) bool
+    inlet_area: float
+    layer_centers_m: list[float]
+    layer_thickness_m: float
+    r_load_m: float
+
+
+def _rz_dimensions(resolution: str) -> tuple[int, int]:
+    if resolution == "fast":
+        return 30, 64
+    if resolution == "fine":
+        return 52, 108
+    return 40, 84
+
+
+def _3d_dimensions(resolution: str) -> tuple[int, int, int]:
+    if resolution == "fast":
+        return 18, 28, 18
+    if resolution == "fine":
+        return 28, 42, 28
+    return 22, 34, 22
+
+
+def build_axisymmetric_grid(
+    config: Config,
+    arrangement: Optional[list[ArrangementObject]] = None,
+) -> CylindricalGrid:
+    objects = arrangement if arrangement is not None else generate_arrangement(config)
+    nr, ny = _rz_dimensions(config.gridResolution)
+    r_furnace = config.diameter / 2000.0
+    height = config.height / 1000.0
+    dr = r_furnace / nr
+    dy = height / ny
+
+    r_faces = np.arange(nr + 1, dtype=np.float64) * dr
+    r_centers = (np.arange(nr, dtype=np.float64) + 0.5) * dr
+    y_faces = -height / 2.0 + np.arange(ny + 1, dtype=np.float64) * dy
+    y_centers = -height / 2.0 + (np.arange(ny, dtype=np.float64) + 0.5) * dy
+
+    area_y_row = math.pi * (r_faces[1:] ** 2 - r_faces[:-1] ** 2)  # (nr,)
+    vol = np.broadcast_to(area_y_row[None, :] * dy, (ny, nr)).copy()
+    area_r = np.broadcast_to((2.0 * math.pi * r_faces * dy)[None, :], (ny, nr + 1)).copy()
+    area_y = np.broadcast_to(area_y_row[None, :], (ny + 1, nr)).copy()
+
+    region = np.full((ny, nr), GAS, dtype=np.int32)
+    porous_frac = np.zeros((ny, nr), dtype=np.float64)
+    solid_frac = np.zeros((ny, nr), dtype=np.float64)
+    owner_layer = np.full((ny, nr), -1, dtype=np.int32)
+
+    porous_items = [item for item in objects if item.role == "porous"]
+    layer_ys = sorted({round(item.y, 3) for item in porous_items})
+    if not layer_ys:
+        layer_ys = [0.0]
+
+    r_load_m = config.diameter * config.loadingDiameter / 200000.0
+
+    for item in porous_items:
+        r_out = (item.diameter or 0.0) / 2000.0
+        r_in = (item.innerDiameter or 0.0) / 2000.0 if item.shape == "annulus" else 0.0
+        if item.shape == "box":
+            r_out = math.hypot(item.width or 0.0, item.depth or 0.0) / 2000.0
+        y0 = item.y / 1000.0
+        t_m = (item.thickness or config.thickness) / 1000.0
+        y_lo_item, y_hi_item = y0 - t_m / 2.0, y0 + t_m / 2.0
+
+        # Exact vertical and radial-area overlap fractions
+        y_overlap = np.maximum(
+            0.0,
+            np.minimum(y_faces[1:], y_hi_item) - np.maximum(y_faces[:-1], y_lo_item),
+        ) / dy
+        r2_lo = r_faces[:-1] ** 2
+        r2_hi = r_faces[1:] ** 2
+        r2_overlap = np.maximum(
+            0.0,
+            np.minimum(r2_hi, r_out ** 2) - np.maximum(r2_lo, r_in ** 2),
+        ) / np.maximum(r2_hi - r2_lo, 1e-18)
+
+        frac = y_overlap[:, None] * r2_overlap[None, :]
+        mask = frac > 0.05
+        layer_idx = min(range(len(layer_ys)), key=lambda idx: abs(layer_ys[idx] - item.y))
+        porous_frac[mask] = np.minimum(1.0, porous_frac[mask] + frac[mask])
+        region[mask] = POROUS
+        owner_layer[mask] = layer_idx
+
+    # Mode-specific furnace hardware
+    load_h_m = loading_height(config) / 1000.0
+    if config.heatingMode == "resistance":
+        heaters = [item for item in objects if item.role == "heater"]
+        if heaters:
+            r_h = float(np.mean([math.hypot(h.x, h.z) for h in heaters])) / 1000.0
+            h_half = float(np.mean([(h.height or config.height * 0.78) for h in heaters])) / 2000.0
+            y_h_center = float(np.mean([h.y for h in heaters])) / 1000.0
+        else:
+            r_h = min(r_furnace - dr * 1.5, r_load_m + max(dr, (r_furnace - r_load_m) * 0.5))
+            h_half = height * 0.39
+            y_h_center = 0.0
+        ir_h = int(np.clip(np.argmin(np.abs(r_centers - r_h)), 1, nr - 2))
+        y_mask = np.abs(y_centers - y_h_center) <= h_half
+        # Keep heater clear of porous region
+        heater_mask = y_mask[:, None] & (np.arange(nr)[None, :] == ir_h) & (region != POROUS)
+        region[heater_mask] = HEATER
+        solid_frac[heater_mask] = 1.0
+    elif config.heatingMode == "induction":
+        # Graphite susceptor sleeve near inner wall, outside the load
+        r_sus_in = max(r_load_m + max(dr, 0.008), r_furnace - max(3.0 * dr, 0.026))
+        r_sus_out = min(r_furnace - dr * 0.4, r_sus_in + max(dr * 1.5, 0.014))
+        sus_r_mask = (r_centers >= r_sus_in) & (r_centers <= r_sus_out)
+        if not np.any(sus_r_mask):
+            ir_s = max(1, nr - 2)
+            sus_r_mask = np.arange(nr) == ir_s
+        sus_y_mask = np.abs(y_centers) <= height * 0.42
+        sus_mask = sus_y_mask[:, None] & sus_r_mask[None, :] & (region != POROUS)
+        region[sus_mask] = SUSCEPTOR
+        solid_frac[sus_mask] = 1.0
+    elif config.heatingMode == "ecvi":
+        # Top and bottom graphite contact electrodes clamping the felt stack cleanly outside porous rows
+        porous_rows = np.where(np.any(region == POROUS, axis=1))[0]
+        if len(porous_rows) > 0:
+            iy_bot = int(max(1, porous_rows[0] - 1))
+            iy_top = int(min(ny - 2, porous_rows[-1] + 1))
+        else:
+            iy_bot, iy_top = ny // 4, 3 * ny // 4
+        r_elec = min(r_load_m - 0.5 * dr, r_furnace - 2.0 * dr)
+        r_elec = max(r_elec, 2.0 * dr)
+        elec_r_mask = r_centers <= r_elec
+        region[iy_bot, elec_r_mask] = ELECTRODE_BOT
+        solid_frac[iy_bot, elec_r_mask] = 1.0
+        region[iy_top, elec_r_mask] = ELECTRODE_TOP
+        solid_frac[iy_top, elec_r_mask] = 1.0
+        # Perforated conductive graphite contact spacers only on inter-layer gap rows (never in annular channels)
+        if len(layer_ys) > 1:
+            gap_y_mask = ~np.any(region == POROUS, axis=1)
+            porous_r_cols = np.any(region == POROUS, axis=0)
+            spacer_mask = (
+                (np.arange(ny)[:, None] > iy_bot)
+                & (np.arange(ny)[:, None] < iy_top)
+                & gap_y_mask[:, None]
+                & (region == GAS)
+                & (elec_r_mask & porous_r_cols)[None, :]
+            )
+            region[spacer_mask] = CONDUCTIVE_SPACER
+
+    # Perforated gas distributor plate in inlet plenum (spreads inlet jet radially)
+    inlet_mask = np.zeros((ny, nr), dtype=bool)
+    outlet_mask = np.zeros((ny, nr), dtype=bool)
+    r_nozzle = max(2.0 * dr, 0.24 * r_furnace)
+    nozzle_r = r_centers <= r_nozzle
+    if not np.any(nozzle_r):
+        nozzle_r[0] = True
+
+    if config.route == "bottom":
+        inlet_mask[0, nozzle_r] = True
+        outlet_mask[-1, nozzle_r] = True
+        y_dist = max(-height / 2.0 + 2.5 * dy, -load_h_m / 2.0 - config.thickness / 2000.0 - 0.04 * height)
+        iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
+        dist_mask = (np.arange(nr) < int(0.86 * nr)) & (region[iy_dist] == GAS)
+        region[iy_dist, dist_mask] = DISTRIBUTOR
+    else:  # 'top'
+        inlet_mask[-1, nozzle_r] = True
+        outlet_mask[0, nozzle_r] = True
+        y_dist = min(height / 2.0 - 2.5 * dy, load_h_m / 2.0 + config.thickness / 2000.0 + 0.04 * height)
+        iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
+        dist_mask = (np.arange(nr) < int(0.86 * nr)) & (region[iy_dist] == GAS)
+        region[iy_dist, dist_mask] = DISTRIBUTOR
+
+    inlet_area = float(np.sum(area_y[0, nozzle_r]))
+
+    return CylindricalGrid(
+        nr=nr,
+        ny=ny,
+        r_furnace=r_furnace,
+        height=height,
+        dr=dr,
+        dy=dy,
+        r_centers=r_centers,
+        r_faces=r_faces,
+        y_centers=y_centers,
+        y_faces=y_faces,
+        vol=vol,
+        area_r=area_r,
+        area_y=area_y,
+        region=region,
+        porous_frac=porous_frac,
+        solid_frac=solid_frac,
+        owner_layer=owner_layer,
+        inlet_mask=inlet_mask,
+        outlet_mask=outlet_mask,
+        inlet_area=max(inlet_area, 1e-6),
+        layer_centers_m=[y / 1000.0 for y in layer_ys],
+        layer_thickness_m=config.thickness / 1000.0,
+        r_load_m=r_load_m,
+    )
+
+
+def _horizontal_mask_3d(
+    item: ArrangementObject,
+    px: np.ndarray,
+    pz: np.ndarray,
+    config: Config,
+    cell_dx: float,
+) -> np.ndarray:
+    """Evaluate 2D horizontal footprint fraction [0..1] over (nz, nx) coordinates in mm."""
+    dx = px - item.x
+    dz = pz - item.z
+    angle = -item.rotationY * math.pi / 180.0
+    ca, sa = math.cos(angle), math.sin(angle)
+    lx = dx * ca - dz * sa
+    lz = dx * sa + dz * ca
+    radial = np.hypot(dx, dz)
+
+    if item.shape in ("cylinder", "annulus"):
+        outer = (item.diameter or 0.0) / 2.0
+        inner = (item.innerDiameter or 0.0) / 2.0 if item.shape == "annulus" else 0.0
+        return np.where((radial >= inner) & (radial <= outer), 1.0, 0.0)
+    if item.shape == "box":
+        hw = (item.width or 0.0) / 2.0
+        hd = (item.depth or 0.0) / 2.0
+        return np.where((np.abs(lx) <= hw) & (np.abs(lz) <= hd), 1.0, 0.0)
+    if item.shape == "grate-disc":
+        outer = (item.diameter or 0.0) / 2.0
+        inner = (item.innerDiameter or 0.0) / 2.0
+        bar = max((item.barWidth or 9.0) / 2.0, cell_dx * 0.35)
+        ring_hit = (np.abs(radial - outer) <= bar) | ((inner > 0.0) & (np.abs(radial - inner) <= bar))
+        return np.where(ring_hit & (radial <= outer + bar), 0.75, 0.0)
+    # grate-box perimeter frame
+    hw = (item.width or 0.0) / 2.0
+    hd = (item.depth or 0.0) / 2.0
+    bar = max((item.barWidth or 10.0) / 2.0, cell_dx * 0.35)
+    in_bounds = (np.abs(lx) <= hw + bar) & (np.abs(lz) <= hd + bar)
+    edge_hit = (np.abs(np.abs(lx) - hw) <= bar) | (np.abs(np.abs(lz) - hd) <= bar)
+    return np.where(in_bounds & edge_hit, 0.75, 0.0)
+
+
+def build_3d_grid(
+    config: Config,
+    arrangement: Optional[list[ArrangementObject]] = None,
+) -> CartesianGrid3D:
+    objects = arrangement if arrangement is not None else generate_arrangement(config)
+    nx, ny, nz = _3d_dimensions(config.gridResolution)
+    r_furnace = config.diameter / 2000.0
+    height = config.height / 1000.0
+    dx = (2.0 * r_furnace) / nx
+    dy = height / ny
+    dz = (2.0 * r_furnace) / nz
+    dx_mm = config.diameter / nx
+    dy_mm = config.height / ny
+
+    x_centers = -r_furnace + (np.arange(nx, dtype=np.float64) + 0.5) * dx
+    y_centers = -height / 2.0 + (np.arange(ny, dtype=np.float64) + 0.5) * dy
+    z_centers = -r_furnace + (np.arange(nz, dtype=np.float64) + 0.5) * dz
+
+    x_mm = x_centers * 1000.0
+    z_mm = z_centers * 1000.0
+    pz_2d, px_2d = np.meshgrid(z_mm, x_mm, indexing="ij")  # (nz, nx)
+    radial_2d = np.hypot(px_2d, pz_2d)
+
+    region = np.full((nz, ny, nx), GAS, dtype=np.int32)
+    outside_2d = radial_2d > (config.diameter / 2.0)
+    region[:, :, :] = np.where(outside_2d[:, None, :], OUTSIDE, GAS)
+
+    porous_frac = np.zeros((nz, ny, nx), dtype=np.float64)
+    solid_frac = np.zeros((nz, ny, nx), dtype=np.float64)
+    owner_layer = np.full((nz, ny, nx), -1, dtype=np.int32)
+
+    porous_items = [item for item in objects if item.role == "porous"]
+    layer_ys = sorted({round(item.y, 3) for item in porous_items})
+    if not layer_ys:
+        layer_ys = [0.0]
+
+    y_faces_mm = -config.height / 2.0 + np.arange(ny + 1, dtype=np.float64) * dy_mm
+
+    # 2x2 subsampling in xz for smooth porous fractional occupancy
+    sub_offsets = [-0.25 * dx_mm, 0.25 * dx_mm]
+
+    for item in objects:
+        v_size = item.thickness if item.thickness is not None else (item.height or 0.0)
+        if v_size <= 0.0:
+            continue
+        y_overlap = np.maximum(
+            0.0,
+            np.minimum(y_faces_mm[1:], item.y + v_size / 2.0)
+            - np.maximum(y_faces_mm[:-1], item.y - v_size / 2.0),
+        ) / dy_mm
+        if not np.any(y_overlap > 1e-6):
+            continue
+
+        if item.role == "porous":
+            cov = np.zeros((nz, nx), dtype=np.float64)
+            for ox in sub_offsets:
+                for oz in sub_offsets:
+                    cov += _horizontal_mask_3d(item, px_2d + ox, pz_2d + oz, config, dx_mm)
+            cov *= 0.25
+            frac_3d = cov[:, None, :] * y_overlap[None, :, None]
+            p_mask = (frac_3d > 0.05) & (region != OUTSIDE)
+            layer_idx = min(range(len(layer_ys)), key=lambda idx: abs(layer_ys[idx] - item.y))
+            porous_frac[p_mask] = np.minimum(1.0, porous_frac[p_mask] + frac_3d[p_mask])
+            region[p_mask] = POROUS
+            owner_layer[p_mask] = layer_idx
+        elif item.role == "heater" and config.heatingMode == "resistance":
+            rad_h = max((item.diameter or 18.0) / 2.0, dx_mm * 0.65)
+            h_cov = np.hypot(px_2d - item.x, pz_2d - item.z) <= rad_h
+            if not np.any(h_cov & (~outside_2d)):
+                dist_2d = np.where(~outside_2d, np.hypot(px_2d - item.x, pz_2d - item.z), 1e9)
+                iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)
+                h_cov[iz_b, ix_b] = True
+            h_mask = h_cov[:, None, :] & (y_overlap[None, :, None] > 0.2) & (region == GAS)
+            region[h_mask] = HEATER
+            solid_frac[h_mask] = 1.0
+        elif item.kind == "post":
+            rad_p = max((item.diameter or 10.8) / 2.0, dx_mm * 0.55)
+            p_cov = np.hypot(px_2d - item.x, pz_2d - item.z) <= rad_p
+            if not np.any(p_cov & (~outside_2d)):
+                dist_2d = np.where(~outside_2d, np.hypot(px_2d - item.x, pz_2d - item.z), 1e9)
+                iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)
+                p_cov[iz_b, ix_b] = True
+            p_mask = p_cov[:, None, :] & (y_overlap[None, :, None] > 0.2) & (region == GAS)
+            region[p_mask] = SOLID_GRAPHITE
+            solid_frac[p_mask] = 1.0
+
+    r_load_m = config.diameter * config.loadingDiameter / 200000.0
+    if config.heatingMode == "induction":
+        r_sus_in = max(r_load_m + max(dx, 0.008), r_furnace - max(2.2 * dx, 0.026))
+        r_sus_out = min(r_furnace - dx * 0.3, r_sus_in + max(dx * 1.2, 0.015))
+        sus_xz = (radial_2d / 1000.0 >= r_sus_in) & (radial_2d / 1000.0 <= r_sus_out)
+        sus_y = np.abs(y_centers) <= height * 0.42
+        sus_mask = sus_xz[:, None, :] & sus_y[None, :, None] & (region == GAS)
+        region[sus_mask] = SUSCEPTOR
+        solid_frac[sus_mask] = 1.0
+    elif config.heatingMode == "ecvi":
+        porous_y = np.where(np.any(region == POROUS, axis=(0, 2)))[0]
+        if len(porous_y) > 0:
+            iy_bot = int(max(1, porous_y[0] - 1))
+            iy_top = int(min(ny - 2, porous_y[-1] + 1))
+        else:
+            iy_bot, iy_top = ny // 4, 3 * ny // 4
+        r_elec = min(r_load_m - 0.5 * dx, r_furnace - dx)
+        r_elec = max(r_elec, 1.5 * dx)
+        elec_xz = (radial_2d / 1000.0) <= r_elec
+        region[:, iy_bot, :] = np.where(elec_xz & (region[:, iy_bot, :] != OUTSIDE), ELECTRODE_BOT, region[:, iy_bot, :])
+        region[:, iy_top, :] = np.where(elec_xz & (region[:, iy_top, :] != OUTSIDE), ELECTRODE_TOP, region[:, iy_top, :])
+        if len(layer_ys) > 1:
+            gap_y_mask = ~np.any(region == POROUS, axis=(0, 2))
+            porous_xz_cols = np.any(region == POROUS, axis=1)
+            spacer_mask = (
+                (np.arange(ny)[None, :, None] > iy_bot)
+                & (np.arange(ny)[None, :, None] < iy_top)
+                & gap_y_mask[None, :, None]
+                & (region == GAS)
+                & (elec_xz & porous_xz_cols)[:, None, :]
+            )
+            region[spacer_mask] = CONDUCTIVE_SPACER
+
+    inlet_mask = np.zeros((nz, ny, nx), dtype=bool)
+    outlet_mask = np.zeros((nz, ny, nx), dtype=bool)
+    load_h_m = loading_height(config) / 1000.0
+
+    if config.route in ("bottom", "top"):
+        r_nozzle = max(1.5 * dx, 0.24 * r_furnace)
+        noz_xz = (radial_2d / 1000.0 <= r_nozzle) & (~outside_2d)
+        if not np.any(noz_xz):
+            noz_xz[nz // 2, nx // 2] = True
+        if config.route == "bottom":
+            inlet_mask[:, 0, :] = noz_xz & (region[:, 0, :] == GAS)
+            outlet_mask[:, -1, :] = noz_xz & (region[:, -1, :] == GAS)
+            y_dist = max(-height / 2.0 + 2.0 * dy, -load_h_m / 2.0 - config.thickness / 2000.0 - 0.04 * height)
+            iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
+        else:
+            inlet_mask[:, -1, :] = noz_xz & (region[:, -1, :] == GAS)
+            outlet_mask[:, 0, :] = noz_xz & (region[:, 0, :] == GAS)
+            y_dist = min(height / 2.0 - 2.0 * dy, load_h_m / 2.0 + config.thickness / 2000.0 + 0.04 * height)
+            iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
+        dist_xz = (radial_2d / 1000.0 <= 0.86 * r_furnace) & (~outside_2d)
+        region[:, iy_dist, :] = np.where(dist_xz & (region[:, iy_dist, :] == GAS), DISTRIBUTOR, region[:, iy_dist, :])
+        inlet_area = float(np.sum(inlet_mask)) * dx * dz
+    else:  # 'side' inlet on -x wall -> outlet on +x wall
+        in_z = np.abs(z_centers) <= max(1.5 * dz, 0.26 * r_furnace)
+        in_y = np.abs(y_centers) <= max(2.0 * dy, 0.30 * height)
+        # Find leftmost gas cell along x for each (z, y) in the port window
+        for iz in np.where(in_z)[0]:
+            for iy in np.where(in_y)[0]:
+                gas_xs = np.where(region[iz, iy, :] == GAS)[0]
+                if len(gas_xs) >= 2:
+                    inlet_mask[iz, iy, gas_xs[0]] = True
+                    outlet_mask[iz, iy, gas_xs[-1]] = True
+        inlet_area = float(np.sum(inlet_mask)) * dy * dz
+
+    return CartesianGrid3D(
+        nx=nx,
+        ny=ny,
+        nz=nz,
+        r_furnace=r_furnace,
+        height=height,
+        dx=dx,
+        dy=dy,
+        dz=dz,
+        x_centers=x_centers,
+        y_centers=y_centers,
+        z_centers=z_centers,
+        cell_vol=dx * dy * dz,
+        region=region,
+        porous_frac=porous_frac,
+        solid_frac=solid_frac,
+        owner_layer=owner_layer,
+        inlet_mask=inlet_mask,
+        outlet_mask=outlet_mask,
+        inlet_area=max(inlet_area, 1e-6),
+        layer_centers_m=[y / 1000.0 for y in layer_ys],
+        layer_thickness_m=config.thickness / 1000.0,
+        r_load_m=r_load_m,
+    )

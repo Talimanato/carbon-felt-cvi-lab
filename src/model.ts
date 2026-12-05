@@ -1,0 +1,576 @@
+export const LAYOUT_NAMES = {
+  stack: '实心叠层', channel: '中心气道', single: '单件装填',
+  annular: '同心环装填', rack: '分块料架', staggered: '错列装填',
+} as const;
+export type Layout = keyof typeof LAYOUT_NAMES;
+export type Route = 'bottom' | 'top' | 'side';
+export type Gas = 'methane' | 'propane' | 'argon';
+export type HeatingMode = 'resistance' | 'induction' | 'ecvi';
+export type SensorLayout = 'none' | 'wall' | 'load' | 'distributed';
+export type SolverMode = 'auto' | 'axisymmetric' | '3d';
+export type GridResolution = 'fast' | 'standard' | 'fine';
+export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4';
+
+export interface Config {
+  diameter: number;
+  height: number;
+  layout: Layout;
+  layers: number;
+  thickness: number;
+  gap: number;
+  loadingDiameter: number;
+  channels: number;
+  rings: number;
+  bore: number;
+  rows: number;
+  columns: number;
+  stagger: number;
+  initialDensity: number;
+  route: Route;
+  gas: Gas;
+  carrier: 'nitrogen' | 'hydrogen' | 'argon';
+  fraction: number;
+  flow: number;
+  temperature: number;
+  pressure: number;
+  hours: number;
+  gravity: number;
+  humidityPpm: number;
+  heatingMode: HeatingMode;
+  coilCurrent: number;
+  coilFrequency: number;
+  electrodeCurrent: number;
+  sensorLayout: SensorLayout;
+  sensorAccuracy: number;
+  solverMode: SolverMode;
+  macroSteps: number;
+  gridResolution: GridResolution;
+}
+
+export interface Cell {
+  layer: number;
+  ring: number;
+  sector: number;
+  x: number;
+  y: number;
+  z: number;
+  shape: { kind: 'wedge'; inner: number; outer: number } | { kind: 'block'; width: number; depth: number };
+  volume: number;
+}
+
+export interface LayerStats {
+  volume: number;
+  mass: number;
+  mean: number;
+  min: number;
+  max: number;
+  tempMean?: number;
+  kappaRetention?: number;
+  thieleMean?: number;
+}
+
+export interface FrameDiagnostics {
+  pressureDropPa: number;
+  massImbalance: number;
+  reynolds: number;
+  carbonEfficiency: number;
+  meanThiele: number;
+  maxThiele: number;
+  feltMeanTempC: number;
+  feltDeltaTempC: number;
+  thermalPowerKw: number;
+  emPowerKw: number;
+}
+
+export interface Frame {
+  time: number;
+  densities: number[];
+  concentrations: number[];
+  speeds: number[];
+  mean: number;
+  uniformity: number;
+  gain: number;
+  porosity: number;
+  consumedCarbon: number;
+  suppliedCarbon: number;
+  layerStats?: LayerStats[];
+  diagnostics?: FrameDiagnostics;
+}
+
+export interface FlowField {
+  nx: number;
+  ny: number;
+  nz: number;
+  velocity: number[] | Float32Array;
+  iterations: number;
+  massImbalance: number;
+  pressureDropPa?: number;
+  reynolds?: number;
+}
+
+export interface VoxelFields {
+  nx: number;
+  ny: number;
+  nz: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  densityFrames: Float32Array[];
+  concentration: Float32Array;
+  temperature: Float32Array;
+  magnetic?: Float32Array;
+  maxMagnetic?: number;
+  maxEmPower?: number;
+  stageTimes?: number[];
+  porosityStages?: Float32Array[];
+  temperatureStages?: Float32Array[];
+  c1Stages?: Float32Array[];
+  c2Stages?: Float32Array[];
+  c3Stages?: Float32Array[];
+  c4Stages?: Float32Array[];
+  thieleStages?: Float32Array[];
+  speedStages?: Float32Array[];
+  pressureStages?: Float32Array[];
+  emPowerStages?: Float32Array[];
+  jMagStages?: Float32Array[];
+  bMagStages?: Float32Array[];
+  velocityStages?: Float32Array[];
+}
+
+export interface Slice2DFieldSet {
+  density: Float32Array;
+  porosity: Float32Array;
+  temperature: Float32Array;
+  c1: Float32Array;
+  c2: Float32Array;
+  c3: Float32Array;
+  c4: Float32Array;
+  thiele: Float32Array;
+  speed: Float32Array;
+  pressure: Float32Array;
+  magnetic: Float32Array;
+  emPower: Float32Array;
+  currentDensity: Float32Array;
+}
+
+export interface Slice2DData {
+  nx: number;
+  ny: number;
+  widthMm: number;
+  heightMm: number;
+  stageTimes: number[];
+  stages: Slice2DFieldSet[];
+}
+
+export interface ThicknessProfile {
+  positions: number[];
+  densities: number[];
+  thiele: number[];
+  crustingRatio: number;
+}
+
+export interface SimulationDiagnostics {
+  pressureDropPa: number;
+  massImbalancePct: number;
+  reynolds: number;
+  carbonEfficiencyPct: number;
+  meanThiele: number;
+  maxThiele: number;
+  crustingRatio: number;
+  feltMeanTempC: number;
+  feltDeltaTempC: number;
+  thermalPowerKw: number;
+  emPowerKw: number;
+  ecviVoltageV: number;
+  ecviResistanceOhm: number;
+  emApplicable: boolean;
+  finalMeanDensity: number;
+  finalUniformity: number;
+  finalGainG: number;
+  finalPorosityPct: number;
+  gridShape?: number[];
+  converged?: boolean;
+  flowIterations?: number;
+  thermalIterations?: number;
+  cacheHit?: boolean;
+}
+
+export interface SensorReading {
+  id: string;
+  label: string;
+  quantity: 'temperature' | 'concentration' | 'speed' | 'pressure';
+  x: number;
+  y: number;
+  z: number;
+  truth: number;
+  measured: number;
+  uncertainty: number;
+  unit: string;
+}
+
+export interface Simulation {
+  engine?: 'python-fvm-coupled' | 'worker-reduced';
+  solverModeUsed?: 'axisymmetric' | '3d';
+  elapsedMs?: number;
+  config: Config;
+  cells: Cell[];
+  frames: Frame[];
+  volume: number;
+  initialMass: number;
+  flow?: FlowField;
+  voxel?: VoxelFields;
+  slice2d?: Slice2DData;
+  streamlinesStages?: number[][][][];
+  thicknessProfiles?: ThicknessProfile[];
+  sensors?: SensorReading[];
+  diagnostics?: SimulationDiagnostics;
+}
+
+export interface SweepPoint {
+  value: number;
+  meanDensity: number;
+  uniformity: number;
+  gainG: number;
+  porosityPct: number;
+  crustingRatio: number;
+  meanThiele: number;
+  maxThiele: number;
+  carbonEfficiencyPct: number;
+  feltMeanTempC: number;
+  feltDeltaTempC: number;
+  pressureDropPa: number;
+  thermalPowerKw: number;
+  emPowerKw: number;
+  config: Config;
+}
+
+export interface SweepProgress {
+  completed: number;
+  total: number;
+  value: number;
+  point: SweepPoint;
+}
+
+export interface SweepResult {
+  parameter: string;
+  minValue: number;
+  maxValue: number;
+  steps: number;
+  recommendedIndex: number;
+  points: SweepPoint[];
+}
+
+export interface SimulationProgress {
+  step: number;
+  totalSteps: number;
+  timeHours: number;
+  meanDensity: number;
+  uniformity: number;
+  crustingRatio: number;
+  pressureDropPa: number;
+  feltMeanTempC: number;
+}
+
+export const DEFAULT: Config = {
+  diameter: 600, height: 900, layout: 'stack', layers: 6,
+  loadingDiameter: 78, channels: 18, rings: 3, bore: 26, rows: 3, columns: 3, stagger: 40,
+  thickness: 35, gap: 35, initialDensity: 0.2, route: 'bottom',
+  gas: 'methane', carrier: 'nitrogen', fraction: 35, flow: 5,
+  temperature: 1050, pressure: 10, hours: 60,
+  gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance',
+  coilCurrent: 350, coilFrequency: 20, electrodeCurrent: 80,
+  sensorLayout: 'wall', sensorAccuracy: 2,
+  solverMode: 'auto', macroSteps: 8, gridResolution: 'standard',
+};
+
+export interface ProcessRecipe {
+  id: string;
+  name: string;
+  description: string;
+  config: Config;
+}
+
+export const PROCESS_RECIPES: ProcessRecipe[] = [
+  {
+    id: 'standard-ch4',
+    name: '标准甲烷等温 (电阻 · 1050°C)',
+    description: '经典工业均温等压 ICVI 基准配方（电阻加热管 · CH₄/N₂ · 10 kPa）',
+    config: { ...DEFAULT },
+  },
+  {
+    id: 'induction-hotwall',
+    name: '高频感应热壁 (感应 · 350A)',
+    description: '电磁感应线圈外耦合发热（20 kHz / 350 A · 石墨坩埚趋肤发热）',
+    config: {
+      ...DEFAULT,
+      heatingMode: 'induction',
+      coilCurrent: 350,
+      coilFrequency: 20,
+      temperature: 1080,
+      flow: 8,
+    },
+  },
+  {
+    id: 'ecvi-inverted',
+    name: '直接通电反梯度 (E-CVI · 120A)',
+    description: '直流电极纵穿碳毡直接焦耳加热，内热外冷抑制表层过早结壳',
+    config: {
+      ...DEFAULT,
+      heatingMode: 'ecvi',
+      electrodeCurrent: 120,
+      temperature: 950,
+      pressure: 10,
+      flow: 5,
+    },
+  },
+  {
+    id: 'propane-channel',
+    name: '低结壳丙烷 (中心气道 · H₂)',
+    description: '中心盲孔气道 + H₂ 载气稀释抑焦 + 5 kPa 低压高渗配方',
+    config: {
+      ...DEFAULT,
+      layout: 'channel',
+      bore: 28,
+      gas: 'propane',
+      carrier: 'hydrogen',
+      fraction: 22,
+      temperature: 980,
+      pressure: 5,
+      flow: 12,
+    },
+  },
+  {
+    id: 'rack-3d-side',
+    name: '三维料架侧向流 (全3D FVM)',
+    description: '2×2 分块料架横向侧吹与全三维 Navier–Stokes–Brinkman 耦合求解',
+    config: {
+      ...DEFAULT,
+      layout: 'rack',
+      rows: 2,
+      columns: 2,
+      layers: 4,
+      route: 'side',
+      solverMode: '3d',
+      gridResolution: 'fast',
+      macroSteps: 4,
+      flow: 10,
+      hours: 40,
+    },
+  },
+];
+
+export const SOLID_DENSITY = 2.1;
+export const RINGS = 3;
+export const SECTORS = 12;
+export const MAX_FRAMES = 61;
+
+const ranges: Partial<Record<keyof Config, [number, number]>> = {
+  diameter: [200, 1400], height: [300, 2000], layers: [1, 12],
+  thickness: [10, 80], gap: [5, 100], initialDensity: [0.1, 0.6],
+  loadingDiameter: [55, 92], rings: [2, 5], bore: [10, 60],
+  channels: [5, 40], rows: [2, 4], columns: [2, 4], stagger: [0, 50],
+  fraction: [0, 100], flow: [0.5, 20], temperature: [800, 1300],
+  pressure: [1, 100], hours: [0, 200], gravity: [0, 20], humidityPpm: [0, 5000],
+  coilCurrent: [0, 1200], coilFrequency: [1, 100], electrodeCurrent: [0, 500], sensorAccuracy: [0.1, 10],
+  macroSteps: [2, 16],
+};
+
+export function validateConfig(value: unknown): Config {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('工况数据格式无效');
+  const supplied = value as Record<string, unknown>;
+  const config = Object.fromEntries(Object.entries(DEFAULT).map(([key, fallback]) =>
+    [key, Object.hasOwn(supplied, key) ? supplied[key] : fallback])) as unknown as Config;
+  for (const [key, bounds] of Object.entries(ranges)) {
+    const number = config[key as keyof Config];
+    if (typeof number !== 'number' || !Number.isFinite(number) || number < bounds[0] || number > bounds[1]) {
+      throw new Error(`参数 ${key} 必须在 ${bounds[0]}–${bounds[1]} 范围内`);
+    }
+  }
+  if (![config.layers, config.rings, config.rows, config.columns, config.macroSteps].every(Number.isInteger)) {
+    throw new Error('层数、环数、行数、列数和耦合步数必须为整数');
+  }
+  if (typeof config.layout !== 'string' || !Object.hasOwn(LAYOUT_NAMES, config.layout)
+    || !['bottom', 'top', 'side'].includes(config.route)
+    || !['methane', 'propane', 'argon'].includes(config.gas)
+    || !['nitrogen', 'hydrogen', 'argon'].includes(config.carrier)
+    || !['resistance', 'induction', 'ecvi'].includes(config.heatingMode)
+    || !['none', 'wall', 'load', 'distributed'].includes(config.sensorLayout)
+    || !['auto', 'axisymmetric', '3d'].includes(config.solverMode)
+    || !['fast', 'standard', 'fine'].includes(config.gridResolution)) {
+    throw new Error('工况中含有不支持的选项');
+  }
+  if (loadingHeight(config) * 100 > config.height * 82) {
+    throw new Error('装填高度超出炉膛有效区域，请减少层数、厚度或层间距');
+  }
+  return config;
+}
+
+export function layerCount(config: Config): number {
+  return config.layout === 'single' ? 1 : config.layers;
+}
+
+export function loadingHeight(config: Config): number {
+  const count = layerCount(config);
+  return count * config.thickness + (count - 1) * config.gap;
+}
+
+export function isRack(config: Config): boolean {
+  return config.layout === 'rack' || config.layout === 'staggered';
+}
+
+function radialBands(config: Config): number {
+  return config.layout === 'annular' ? config.rings : RINGS;
+}
+
+export function createCells(config: Config): Cell[] {
+  if (isRack(config)) return createRackCells(config);
+  const cells: Cell[] = [];
+  const count = layerCount(config);
+  const radius = config.diameter * config.loadingDiameter / 200;
+  const hole = config.layout === 'channel' ? radius * config.bore / 100 : 0;
+  const bands = radialBands(config);
+  const pitch = (radius - hole) / bands;
+  const channel = config.layout === 'annular' ? pitch * config.channels / 100 : 0;
+  for (let layer = 0; layer < count; layer++) {
+    for (let ring = 0; ring < bands; ring++) {
+      const inner = hole + pitch * ring + channel / 2;
+      const outer = hole + pitch * (ring + 1) - (ring < bands - 1 ? channel / 2 : 0);
+      for (let sector = 0; sector < SECTORS; sector++) {
+        const angle = (sector + 0.5) * Math.PI * 2 / SECTORS;
+        cells.push({
+          layer, ring, sector, shape: { kind: 'wedge', inner, outer },
+          x: (inner + outer) / 2 * Math.cos(angle),
+          y: layerCenter(config, layer),
+          z: (inner + outer) / 2 * Math.sin(angle),
+          volume: Math.PI * (outer ** 2 - inner ** 2) / SECTORS * config.thickness / 1000,
+        });
+      }
+    }
+  }
+  return cells;
+}
+
+export function layerCenter(config: Config, layer: number): number {
+  return (-loadingHeight(config) + config.thickness) / 2 + layer * (config.thickness + config.gap);
+}
+
+function createRackCells(config: Config): Cell[] {
+  const cells: Cell[] = [];
+  const span = config.diameter * config.loadingDiameter / (100 * Math.SQRT2);
+  const offset = config.layout === 'staggered' && layerCount(config) > 1 ? config.stagger / 100 : 0;
+  const xPitch = span / (config.columns + offset);
+  const zPitch = span / config.rows;
+  const width = xPitch * (1 - config.channels / 100) / 2;
+  const depth = zPitch * (1 - config.channels / 100) / 2;
+  for (let layer = 0; layer < layerCount(config); layer++) {
+    const xShift = (layer % 2 === 0 ? -1 : 1) * offset * xPitch / 2;
+    for (let row = 0; row < config.rows * 2; row++) {
+      for (let column = 0; column < config.columns * 2; column++) {
+        const x = (Math.floor(column / 2) + 0.5 - config.columns / 2) * xPitch
+          + (column % 2 ? width : -width) / 2 + xShift;
+        const z = (Math.floor(row / 2) + 0.5 - config.rows / 2) * zPitch
+          + (row % 2 ? depth : -depth) / 2;
+        cells.push({
+          layer, ring: row, sector: column, x, y: layerCenter(config, layer), z,
+          shape: { kind: 'block', width, depth }, volume: width * depth * config.thickness / 1000,
+        });
+      }
+    }
+  }
+  return cells;
+}
+
+// Each path receives a disjoint part of the inlet carbon budget.
+// Axial flow traverses layers. Side flow traverses cells ordered along x.
+function makePaths(cells: Cell[], config: Config): number[][] {
+  if (config.route === 'side') {
+    // The two halves of each ring receive independent, mirrored flow paths.
+    const rack = isRack(config);
+    const perLayer = rack ? config.rows * 2 : radialBands(config) * 2;
+    const paths: number[][] = Array.from({ length: layerCount(config) * perLayer }, () => []);
+    cells.forEach((cell, index) => {
+      const side = cell.sector >= SECTORS / 2 ? 1 : 0;
+      const slot = rack ? cell.ring : cell.ring * 2 + side;
+      paths[cell.layer * perLayer + slot].push(index);
+    });
+    return paths.map(path => path.sort((a, b) => cells[a].x - cells[b].x));
+  }
+  const perLayer = cells.length / layerCount(config);
+  const paths: number[][] = Array.from({ length: perLayer }, () => []);
+  cells.forEach((_, index) => paths[index % perLayer].push(index));
+  return config.route === 'top' ? paths.map(path => path.reverse()) : paths;
+}
+
+export function simulate(input: Config): Simulation {
+  const config = validateConfig(input);
+  const cells = createCells(config);
+  const volume = cells.reduce((sum, cell) => sum + cell.volume, 0);
+  const initialMass = volume * config.initialDensity;
+  const paths = makePaths(cells, config);
+  const masses = cells.map(() => 0);
+  const inletFraction = config.gas === 'argon' ? 0 : config.fraction / 100;
+  const concentrations = cells.map(() => inletFraction);
+  const speeds = cells.map(() => 0);
+  const frames: Frame[] = [];
+  const temperatureK = config.temperature + 273.15;
+  // Illustrative coefficients, deliberately exposed here for future calibration.
+  const gasActivity = { methane: 1, propane: 1.6, argon: 0 }[config.gas];
+  const carbonAtoms = config.gas === 'propane' ? 3 : 1;
+  const carbonPerHour = config.flow * 60 * config.fraction / 100 * carbonAtoms * 12.011 / 22.414
+    * (config.gas === 'argon' ? 0 : 1);
+  const activation = Math.exp(-125000 / 8.314 * (1 / temperatureK - 1 / 1323.15));
+  const carrierActivity = { nitrogen: 1, hydrogen: 0.76, argon: 0.94 }[config.carrier];
+  const carrierFactor = 1 + (carrierActivity - 1) * (1 - inletFraction);
+  const residenceFactor = (config.diameter / 600) ** 2 * (config.height / 900)
+    * (5 / config.flow) * (config.pressure / 10) * (1323.15 / temperatureK);
+  const actualFlow = config.flow / 60000 * temperatureK / 273.15 * 101.325 / config.pressure;
+  const openArea = Math.PI * (config.diameter / 2000) ** 2;
+  const spacing = layerCount(config) === 1 ? 1 : 0.7 + 0.3 * config.gap / (config.gap + config.thickness);
+  const radius = config.diameter * config.loadingDiameter / 200;
+  const bands = radialBands(config);
+  const access = config.layout === 'channel' ? 1 + 0.2 * config.bore / DEFAULT.bore
+    : config.layout === 'annular' || isRack(config) ? 1 + config.channels / 100 : 1;
+  const dt = config.hours / 600;
+  const pathVolumes = paths.map(path => path.reduce((sum, index) => sum + cells[index].volume, 0));
+  const pathWeights = pathVolumes.map(value => value / volume);
+  let suppliedCarbon = 0;
+  const snapshot = (time: number): void => {
+    const densities = cells.map((cell, index) => config.initialDensity + masses[index] / cell.volume);
+    cells.forEach((cell, index) => {
+      const relativePores = (SOLID_DENSITY - densities[index]) / (SOLID_DENSITY - config.initialDensity);
+      const radialFraction = Math.hypot(cell.x, cell.z) / (config.diameter / 2);
+      speeds[index] = actualFlow / openArea * (1 + 0.4 * radialFraction) / Math.max(0.12, relativePores);
+    });
+    const gain = masses.reduce((sum, mass) => sum + mass, 0);
+    const mean = config.initialDensity + gain / volume;
+    const variance = cells.reduce((sum, cell, index) => sum + (densities[index] - mean) ** 2 * cell.volume, 0) / volume;
+    frames.push({ time, densities, concentrations: [...concentrations], speeds: [...speeds], mean,
+      uniformity: Math.max(0, 100 * (1 - Math.sqrt(variance) / mean)), gain,
+      porosity: 100 * (1 - mean / SOLID_DENSITY), consumedCarbon: gain, suppliedCarbon });
+  };
+  snapshot(0);
+  for (let step = 1; step <= 600; step++) {
+    suppliedCarbon += carbonPerHour * dt;
+    paths.forEach((path, pathIndex) => {
+      let available = carbonPerHour * dt * pathWeights[pathIndex];
+      const inlet = available;
+      path.forEach(index => {
+        const cell = cells[index];
+        const density = config.initialDensity + masses[index] / cell.volume;
+        const relativePores = Math.max(0, (SOLID_DENSITY - density) / (SOLID_DENSITY - config.initialDensity));
+        const edgeAccess = cell.shape.kind === 'block' ? 0.82 + 0.18 * Math.hypot(cell.x, cell.z) / radius
+          : 0.62 + 0.38 * (cell.ring + 1) / bands;
+        const exposure = cell.volume / pathVolumes[pathIndex];
+        const reaction = 0.48 * activation * gasActivity * carrierFactor * residenceFactor
+          * edgeAccess * access * spacing * relativePores ** 2 * exposure;
+        concentrations[index] = inlet > 0 ? Math.min(inletFraction, inletFraction * (available / inlet)) : inletFraction;
+        const capacity = Math.max(0, (SOLID_DENSITY - density) * cell.volume);
+        const deposited = Math.min(available * (1 - Math.exp(-reaction)), capacity);
+        masses[index] += deposited;
+        available -= deposited;
+      });
+    });
+    if (step % 10 === 0) snapshot(step * dt);
+  }
+  return { config, cells, frames, volume, initialMass };
+}

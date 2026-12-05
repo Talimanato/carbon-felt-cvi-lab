@@ -1,0 +1,11 @@
+.git
+.github
+node_modules
+dist
+dist-offline
+__pycache__
+*/__pycache__
+.pytest_cache
+tests
+*.log
+.DS_Store

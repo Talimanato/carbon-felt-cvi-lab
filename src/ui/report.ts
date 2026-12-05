@@ -1,0 +1,234 @@
+import { LAYOUT_NAMES, layerCount, type Simulation } from '../model.ts';
+import { escapeHtml } from './dom.ts';
+
+const ROUTE_LABELS: Record<string, string> = {
+  bottom: '底部进气 → 顶部抽排',
+  top: '顶部进气 → 底部抽排',
+  side: '左侧法兰进气 → 右侧抽排',
+};
+
+const HEATING_LABELS: Record<string, string> = {
+  resistance: '电阻加热管',
+  induction: '感应耦合线圈',
+  ecvi: '直接通电 E-CVI',
+};
+
+const GAS_LABELS: Record<string, string> = {
+  methane: '甲烷 CH₄',
+  propane: '丙烷 C₃H₈',
+  argon: '氩气 Ar（惰性）',
+};
+
+const CARRIER_LABELS: Record<string, string> = {
+  nitrogen: '氮气 N₂',
+  hydrogen: '氢气 H₂',
+  argon: '氩气 Ar',
+};
+
+const SENSOR_QTY_LABELS: Record<string, string> = {
+  temperature: '温度',
+  concentration: '碳源浓度',
+  speed: '表观流速',
+  pressure: '相对表压',
+};
+
+export function generateEngineeringReportHtml(
+  result: Simulation,
+  frameIndex: number,
+  snapshotDataUrl?: string,
+): string {
+  const cfg = result.config;
+  const idx = Math.min(Math.max(0, frameIndex), Math.max(0, result.frames.length - 1));
+  const frame = result.frames[idx] ?? result.frames[0];
+  const diag = result.diagnostics;
+  const fd = frame?.diagnostics;
+
+  const engineLabel =
+    result.solverModeUsed === '3d'
+      ? 'Python 全三维 FVM'
+      : result.solverModeUsed === 'axisymmetric'
+        ? 'Python 2D-RZ 轴对称 FVM'
+        : '离线 WebWorker 精简核';
+
+  const converged = diag?.converged ?? true;
+  const convLabel = converged ? '收敛 (残差达标)' : '未完全收敛';
+  const gridStr = diag?.gridShape?.length ? diag.gridShape.join(' × ') : '—';
+  const elapsedStr = result.elapsedMs != null ? `${result.elapsedMs.toFixed(1)} ms` : '—';
+
+  const dp = fd?.pressureDropPa ?? diag?.pressureDropPa;
+  const eff = fd?.carbonEfficiency ?? diag?.carbonEfficiencyPct;
+  const crust = diag?.crustingRatio;
+  const thiele = fd?.meanThiele ?? diag?.meanThiele;
+  const dt = fd?.feltDeltaTempC ?? diag?.feltDeltaTempC;
+  const emPw = fd?.emPowerKw ?? diag?.emPowerKw ?? 0;
+  const thPw = fd?.thermalPowerKw ?? diag?.thermalPowerKw;
+  const powerKw = emPw > 0.001 ? emPw : thPw;
+
+  const safeSnapshot =
+    snapshotDataUrl && snapshotDataUrl.startsWith('data:image/')
+      ? `<section class="card">
+          <h2>三维物理场视口快照</h2>
+          <div class="snapshot-wrap"><img src="${escapeHtml(snapshotDataUrl)}" alt="CVI 三维物理场仿真截图" /></div>
+        </section>`
+      : '';
+
+  const ecviMetric =
+    cfg.heatingMode === 'ecvi' && diag
+      ? `<div class="kpi"><span>E-CVI 端电压 / 等效内阻</span><strong>${diag.ecviVoltageV.toFixed(2)} V · ${diag.ecviResistanceOhm.toFixed(4)} Ω</strong></div>`
+      : '';
+
+  const layers = Math.max(layerCount(cfg), frame?.layerStats?.length ?? 0);
+  const layerRows = Array.from({ length: layers }, (_, layerIdx) => {
+    const st = frame?.layerStats?.[layerIdx];
+    if (st) {
+      return `<tr>
+        <td>层 ${layerIdx + 1}</td>
+        <td>${st.mean.toFixed(4)}</td>
+        <td>${st.min.toFixed(3)} – ${st.max.toFixed(3)}</td>
+        <td>${st.kappaRetention != null ? `${st.kappaRetention.toFixed(1)}%` : '—'}</td>
+        <td>${st.thieleMean != null ? st.thieleMean.toFixed(3) : '—'}</td>
+        <td>${st.tempMean != null ? `${st.tempMean.toFixed(1)} °C` : `${cfg.temperature.toFixed(1)} °C`}</td>
+      </tr>`;
+    }
+    const indices = result.cells.flatMap((c, ci) => (c.layer === layerIdx ? [ci] : []));
+    const vals = indices.map(ci => frame?.densities[ci] ?? cfg.initialDensity);
+    const meanV = vals.length ? vals.reduce((s, v) => s + v, 0) / vals.length : cfg.initialDensity;
+    const minV = vals.length ? Math.min(...vals) : meanV;
+    const maxV = vals.length ? Math.max(...vals) : meanV;
+    return `<tr>
+      <td>层 ${layerIdx + 1}</td>
+      <td>${meanV.toFixed(4)}</td>
+      <td>${minV.toFixed(3)} – ${maxV.toFixed(3)}</td>
+      <td>—</td>
+      <td>—</td>
+      <td>${cfg.temperature.toFixed(1)} °C</td>
+    </tr>`;
+  }).join('');
+
+  const sensors = result.sensors ?? [];
+  const sensorSection = sensors.length
+    ? `<section class="card">
+        <h2>虚拟传感器探针测量结果 (不确定度 ±${cfg.sensorAccuracy.toFixed(1)}%)</h2>
+        <table>
+          <thead><tr><th>探针位置</th><th>物理量</th><th>坐标 (mm)</th><th>真值</th><th>测量值</th><th>±不确定度</th></tr></thead>
+          <tbody>
+            ${sensors
+              .map(s => {
+                const decimals = s.quantity === 'speed' ? 4 : 2;
+                return `<tr>
+                  <td>${escapeHtml(s.label)}</td>
+                  <td>${escapeHtml(SENSOR_QTY_LABELS[s.quantity] ?? s.quantity)}</td>
+                  <td>(${s.x.toFixed(0)}, ${s.y.toFixed(0)}, ${s.z.toFixed(0)})</td>
+                  <td>${s.truth.toFixed(decimals)} ${escapeHtml(s.unit)}</td>
+                  <td>${s.measured.toFixed(decimals)} ${escapeHtml(s.unit)}</td>
+                  <td>±${s.uncertainty.toFixed(decimals)} ${escapeHtml(s.unit)}</td>
+                </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </section>`
+    : '';
+
+  const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const titleText = `CVI 多物理场仿真工程报告 · ${cfg.temperature}°C · ${GAS_LABELS[cfg.gas] ?? cfg.gas}`;
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(titleText)}</title>
+  <style>
+    :root { color-scheme: light; --ink: #0f172a; --muted: #475569; --line: #cbd5e1; --bg: #f8fafc; --card: #ffffff; --accent: #0284c7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 28px 20px; font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; color: var(--ink); background: var(--bg); line-height: 1.55; font-size: 13px; }
+    .container { max-width: 980px; margin: 0 auto; display: grid; gap: 18px; }
+    header.report-header { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px 24px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    header h1 { margin: 0 0 6px; font-size: 20px; color: var(--ink); }
+    .meta { color: var(--muted); font-size: 12px; display: flex; flex-wrap: wrap; gap: 12px; }
+    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; background: ${converged ? '#dcfce7' : '#fee2e2'}; color: ${converged ? '#166534' : '#991b1b'}; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 22px; }
+    h2 { margin: 0 0 12px; font-size: 15px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
+    .kpi { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafc; }
+    .kpi span { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .kpi strong { font-size: 15px; font-variant-numeric: tabular-nums; color: var(--ink); }
+    .cfg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 18px; }
+    .cfg-row { display: flex; justify-content: space-between; border-bottom: 1px dashed var(--line); padding: 5px 0; }
+    .cfg-row span { color: var(--muted); }
+    .snapshot-wrap img { display: block; max-width: 100%; border-radius: 8px; border: 1px solid var(--line); }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right; }
+    th { background: #f1f5f9; font-weight: 600; color: var(--muted); }
+    th:first-child, td:first-child { text-align: left; }
+    footer { text-align: center; color: var(--muted); font-size: 11px; padding: 8px 0 16px; }
+    @media print { body { background: #fff; padding: 0; } .card, header.report-header { break-inside: avoid; box-shadow: none; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="report-header">
+      <div>
+        <h1>${escapeHtml(titleText)}</h1>
+        <div class="meta">
+          <span>生成时间: ${escapeHtml(timestamp)} UTC</span>
+          <span>求解器: ${escapeHtml(engineLabel)}</span>
+          <span>网格尺度: ${escapeHtml(gridStr)}</span>
+          <span>计算耗时: ${escapeHtml(elapsedStr)}</span>
+          <span>时刻: ${frame ? frame.time.toFixed(1) : cfg.hours} h / ${cfg.hours} h</span>
+        </div>
+      </div>
+      <span class="badge">${escapeHtml(convLabel)}</span>
+    </header>
+
+    ${safeSnapshot}
+
+    <section class="card">
+      <h2>关键致密化与多物理场指标</h2>
+      <div class="kpi-grid">
+        <div class="kpi"><span>平均体积密度</span><strong>${frame ? frame.mean.toFixed(4) : cfg.initialDensity.toFixed(4)} g/cm³</strong></div>
+        <div class="kpi"><span>致密均匀性</span><strong>${frame ? frame.uniformity.toFixed(1) : '—'} %</strong></div>
+        <div class="kpi"><span>累计沉积碳 / 初始质量</span><strong>${frame ? frame.gain.toFixed(1) : '0'} g / ${result.initialMass.toFixed(1)} g</strong></div>
+        <div class="kpi"><span>剩余开孔率</span><strong>${frame ? frame.porosity.toFixed(1) : '—'} %</strong></div>
+        <div class="kpi"><span>床层总压降 ΔP</span><strong>${dp != null ? `${dp.toFixed(3)} Pa` : '—'}</strong></div>
+        <div class="kpi"><span>碳源利用率</span><strong>${eff != null ? `${eff.toFixed(1)} %` : '—'}</strong></div>
+        <div class="kpi"><span>结壳比 / 均值 Φ</span><strong>${crust != null ? `${crust.toFixed(2)}×` : '—'} · Φ=${thiele != null ? thiele.toFixed(2) : '—'}</strong></div>
+        <div class="kpi"><span>碳毡温差 ΔT / 功率</span><strong>${dt != null ? `${dt.toFixed(1)} °C` : '—'} · ${powerKw != null ? `${powerKw.toFixed(2)} kW` : '—'}</strong></div>
+        ${ecviMetric}
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>炉体装填与工艺边界参数</h2>
+      <div class="cfg-grid">
+        <div class="cfg-row"><span>炉体尺寸</span><strong>Ø ${cfg.diameter} × ${cfg.height} mm</strong></div>
+        <div class="cfg-row"><span>装填排布</span><strong>${escapeHtml(LAYOUT_NAMES[cfg.layout] ?? cfg.layout)} (${layers} 层)</strong></div>
+        <div class="cfg-row"><span>厚度 / 层间距</span><strong>${cfg.thickness} mm / ${cfg.gap} mm</strong></div>
+        <div class="cfg-row"><span>初始密度</span><strong>${cfg.initialDensity.toFixed(2)} g/cm³</strong></div>
+        <div class="cfg-row"><span>进气方式</span><strong>${escapeHtml(ROUTE_LABELS[cfg.route] ?? cfg.route)}</strong></div>
+        <div class="cfg-row"><span>气氛组成</span><strong>${cfg.fraction}% ${escapeHtml(GAS_LABELS[cfg.gas] ?? cfg.gas)} / ${escapeHtml(CARRIER_LABELS[cfg.carrier] ?? cfg.carrier)}</strong></div>
+        <div class="cfg-row"><span>总流量 / 压力</span><strong>${cfg.flow} SLM · ${cfg.pressure} kPa</strong></div>
+        <div class="cfg-row"><span>水分含量 / 重力</span><strong>${cfg.humidityPpm} ppm · ${cfg.gravity} m/s²</strong></div>
+        <div class="cfg-row"><span>加热方式</span><strong>${escapeHtml(HEATING_LABELS[cfg.heatingMode] ?? cfg.heatingMode)}</strong></div>
+        <div class="cfg-row"><span>炉温 / 时长</span><strong>${cfg.temperature} °C · ${cfg.hours} h</strong></div>
+        <div class="cfg-row"><span>感应参数</span><strong>${cfg.coilCurrent} A @ ${cfg.coilFrequency} kHz</strong></div>
+        <div class="cfg-row"><span>电极电流</span><strong>${cfg.electrodeCurrent} A</strong></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>分层致密化定量统计</h2>
+      <table>
+        <thead><tr><th>层位</th><th>均值 (g/cm³)</th><th>极差 (g/cm³)</th><th>渗透保留</th><th>平均 Thiele Φ</th><th>平均温度</th></tr></thead>
+        <tbody>${layerRows}</tbody>
+      </table>
+    </section>
+
+    ${sensorSection}
+
+    <footer>Carbon Felt CVI Lab v2.0.0 · SI Multi-Physics Coupled Simulation Report</footer>
+  </div>
+</body>
+</html>`;
+}

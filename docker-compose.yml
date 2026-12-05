@@ -1,0 +1,19 @@
+services:
+  cvi-lab:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      CVI_MAX_CONCURRENT_JOBS: "2"
+      CVI_MAX_PENDING_JOBS: "4"
+      CVI_CACHE_SIZE: "24"
+      CVI_LOG_LEVEL: "INFO"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

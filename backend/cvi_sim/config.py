@@ -1,0 +1,367 @@
+from __future__ import annotations
+
+import math
+from typing import Literal, Optional
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+Layout = Literal["stack", "channel", "single", "annular", "rack", "staggered"]
+Route = Literal["bottom", "top", "side"]
+Gas = Literal["methane", "propane", "argon"]
+Carrier = Literal["nitrogen", "hydrogen", "argon"]
+HeatingMode = Literal["resistance", "induction", "ecvi"]
+SensorLayout = Literal["none", "wall", "load", "distributed"]
+SolverMode = Literal["auto", "axisymmetric", "3d"]
+GridResolution = Literal["fast", "standard", "fine"]
+
+
+class Config(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    diameter: float = Field(default=600.0, ge=200.0, le=1400.0)
+    height: float = Field(default=900.0, ge=300.0, le=2000.0)
+    layout: Layout = "stack"
+    layers: int = Field(default=6, ge=1, le=12)
+    thickness: float = Field(default=35.0, ge=10.0, le=80.0)
+    gap: float = Field(default=35.0, ge=5.0, le=100.0)
+    loadingDiameter: float = Field(default=78.0, ge=55.0, le=92.0)
+    channels: float = Field(default=18.0, ge=5.0, le=40.0)
+    rings: int = Field(default=3, ge=2, le=5)
+    bore: float = Field(default=26.0, ge=10.0, le=60.0)
+    rows: int = Field(default=3, ge=2, le=4)
+    columns: int = Field(default=3, ge=2, le=4)
+    stagger: float = Field(default=40.0, ge=0.0, le=50.0)
+    initialDensity: float = Field(default=0.20, ge=0.10, le=0.60)
+    route: Route = "bottom"
+    gas: Gas = "methane"
+    carrier: Carrier = "nitrogen"
+    fraction: float = Field(default=35.0, ge=0.0, le=100.0)
+    flow: float = Field(default=5.0, ge=0.5, le=20.0)
+    temperature: float = Field(default=1050.0, ge=800.0, le=1300.0)
+    pressure: float = Field(default=10.0, ge=1.0, le=100.0)
+    hours: float = Field(default=60.0, ge=0.0, le=200.0)
+    gravity: float = Field(default=9.81, ge=0.0, le=20.0)
+    humidityPpm: float = Field(default=20.0, ge=0.0, le=5000.0)
+    heatingMode: HeatingMode = "resistance"
+    coilCurrent: float = Field(default=350.0, ge=0.0, le=1200.0)
+    coilFrequency: float = Field(default=20.0, ge=1.0, le=100.0)
+    electrodeCurrent: float = Field(default=80.0, ge=0.0, le=500.0)
+    sensorLayout: SensorLayout = "wall"
+    sensorAccuracy: float = Field(default=2.0, ge=0.1, le=10.0)
+
+    # New multiphysics backend controls
+    solverMode: SolverMode = "auto"
+    macroSteps: int = Field(default=8, ge=2, le=16)
+    gridResolution: GridResolution = "standard"
+
+    @model_validator(mode="after")
+    def validate_loading_height(self) -> "Config":
+        if loading_height(self) * 100.0 > self.height * 82.0:
+            raise ValueError("装填高度超出炉膛有效区域，请减少层数、厚度或层间距")
+        return self
+
+
+class ArrangementObject(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    kind: Literal["felt", "tray", "post", "baffle", "heater-tube", "coil", "electrode"]
+    shape: Literal["cylinder", "annulus", "box", "grate-disc", "grate-box"]
+    role: Literal["porous", "solid", "heater", "electrode"]
+    x: float
+    y: float
+    z: float
+    rotationY: float = 0.0
+    diameter: Optional[float] = None
+    innerDiameter: Optional[float] = None
+    width: Optional[float] = None
+    depth: Optional[float] = None
+    thickness: Optional[float] = None
+    height: Optional[float] = None
+    spokes: Optional[int] = None
+    barWidth: Optional[float] = None
+    material: Literal["carbon-felt", "graphite", "metal"] = "graphite"
+
+
+    @model_validator(mode="after")
+    def check_finite_floats(self) -> "ArrangementObject":
+        for field_name in (
+            "x",
+            "y",
+            "z",
+            "rotationY",
+            "diameter",
+            "innerDiameter",
+            "width",
+            "depth",
+            "thickness",
+            "height",
+            "barWidth",
+        ):
+            val = getattr(self, field_name)
+            if val is not None and not math.isfinite(val):
+                raise ValueError(f"装配对象字段 {field_name} 必须为有限数值")
+        return self
+
+
+class SimulationRequest(BaseModel):
+    config: Config
+    arrangement: Optional[list[ArrangementObject]] = Field(default=None, max_length=128)
+
+
+SWEEPABLE_PARAMETERS = Literal[
+    "temperature",
+    "pressure",
+    "flow",
+    "fraction",
+    "hours",
+    "initialDensity",
+    "thickness",
+    "gap",
+    "coilCurrent",
+    "coilFrequency",
+    "electrodeCurrent",
+    "humidityPpm",
+    "gravity",
+]
+
+PARAM_BOUNDS: dict[str, tuple[float, float]] = {
+    "temperature": (800.0, 1300.0),
+    "pressure": (1.0, 100.0),
+    "flow": (0.5, 20.0),
+    "fraction": (0.0, 100.0),
+    "hours": (0.0, 200.0),
+    "initialDensity": (0.10, 0.60),
+    "thickness": (10.0, 80.0),
+    "gap": (5.0, 100.0),
+    "coilCurrent": (0.0, 1200.0),
+    "coilFrequency": (1.0, 100.0),
+    "electrodeCurrent": (0.0, 500.0),
+    "humidityPpm": (0.0, 5000.0),
+    "gravity": (0.0, 20.0),
+}
+
+
+class SweepRequest(BaseModel):
+    config: Config
+    arrangement: Optional[list[ArrangementObject]] = Field(default=None, max_length=128)
+    parameter: SWEEPABLE_PARAMETERS
+    minValue: float
+    maxValue: float
+    steps: int = Field(default=6, ge=3, le=11)
+
+    @model_validator(mode="after")
+    def validate_sweep_bounds(self) -> "SweepRequest":
+        if not math.isfinite(self.minValue) or not math.isfinite(self.maxValue):
+            raise ValueError("扫描区间端点必须为有限数值")
+        if self.minValue >= self.maxValue:
+            raise ValueError("扫描最小值必须严格小于最大值")
+        lo, hi = PARAM_BOUNDS[self.parameter]
+        if self.minValue < lo or self.maxValue > hi:
+            raise ValueError(f"参数 {self.parameter} 扫描范围必须在 [{lo}, {hi}] 内")
+        base_data = self.config.model_dump()
+        for boundary in (self.minValue, self.maxValue):
+            Config(**{**base_data, self.parameter: float(boundary)})
+        return self
+
+
+def layer_count(config: Config) -> int:
+    return 1 if config.layout == "single" else config.layers
+
+
+def loading_height(config: Config) -> float:
+    count = layer_count(config)
+    return count * config.thickness + (count - 1) * config.gap
+
+
+def layer_center(config: Config, layer: int) -> float:
+    return (-loading_height(config) + config.thickness) / 2.0 + layer * (config.thickness + config.gap)
+
+
+def is_rack(config: Config) -> bool:
+    return config.layout in ("rack", "staggered")
+
+
+def support_radius(config: Config) -> float:
+    furnace_radius = config.diameter / 2.0
+    loading_radius = config.diameter * config.loadingDiameter / 200.0
+    return min(furnace_radius * 0.86, loading_radius * 1.08 + 15.0)
+
+
+def tray_thickness(config: Config) -> float:
+    effective_gap = config.gap if layer_count(config) > 1 else 35.0
+    return min(7.2, max(1.8, effective_gap * 0.45))
+
+
+def generate_felt_objects(config: Config) -> list[ArrangementObject]:
+    objects: list[ArrangementObject] = []
+    layers = layer_count(config)
+    loading_radius = config.diameter * config.loadingDiameter / 200.0
+    for layer in range(layers):
+        y = layer_center(config, layer)
+        if is_rack(config):
+            span = config.diameter * config.loadingDiameter / (100.0 * math.SQRT2 if hasattr(math, "SQRT2") else 100.0 * math.sqrt(2.0))
+            offset = config.stagger / 100.0 if (config.layout == "staggered" and layers > 1) else 0.0
+            x_pitch = span / (config.columns + offset)
+            z_pitch = span / config.rows
+            width = x_pitch * (1.0 - config.channels / 100.0)
+            depth = z_pitch * (1.0 - config.channels / 100.0)
+            for row in range(config.rows):
+                for col in range(config.columns):
+                    x_shift = (-1.0 if layer % 2 == 0 else 1.0) * offset * x_pitch / 2.0
+                    objects.append(
+                        ArrangementObject(
+                            id=f"felt-{layer}-{row}-{col}",
+                            kind="felt",
+                            shape="box",
+                            role="porous",
+                            material="carbon-felt",
+                            x=(col + 0.5 - config.columns / 2.0) * x_pitch + x_shift,
+                            y=y,
+                            z=(row + 0.5 - config.rows / 2.0) * z_pitch,
+                            width=width,
+                            depth=depth,
+                            thickness=config.thickness,
+                        )
+                    )
+        elif config.layout == "annular":
+            pitch = loading_radius / config.rings
+            channel = pitch * config.channels / 100.0
+            for ring in range(config.rings):
+                inner = pitch * ring + channel / 2.0
+                outer = pitch * (ring + 1) - (channel / 2.0 if ring < config.rings - 1 else 0.0)
+                objects.append(
+                    ArrangementObject(
+                        id=f"felt-{layer}-{ring}",
+                        kind="felt",
+                        shape="annulus",
+                        role="porous",
+                        material="carbon-felt",
+                        x=0.0,
+                        y=y,
+                        z=0.0,
+                        diameter=outer * 2.0,
+                        innerDiameter=inner * 2.0,
+                        thickness=config.thickness,
+                    )
+                )
+        else:
+            inner_diameter = loading_radius * config.bore / 50.0 if config.layout == "channel" else 0.0
+            objects.append(
+                ArrangementObject(
+                    id=f"felt-{layer}",
+                    kind="felt",
+                    shape="annulus" if inner_diameter > 0.0 else "cylinder",
+                    role="porous",
+                    material="carbon-felt",
+                    x=0.0,
+                    y=y,
+                    z=0.0,
+                    diameter=loading_radius * 2.0,
+                    innerDiameter=inner_diameter,
+                    thickness=config.thickness,
+                )
+            )
+    return objects
+
+
+def generate_support_objects(
+    config: Config, felt_objects: Optional[list[ArrangementObject]] = None
+) -> list[ArrangementObject]:
+    if felt_objects is None:
+        felt_objects = generate_felt_objects(config)
+    objects: list[ArrangementObject] = []
+    tray_t = tray_thickness(config)
+    radius = support_radius(config)
+    layer_ys = sorted({item.y for item in felt_objects})
+    loading_radius = config.diameter * config.loadingDiameter / 200.0
+    for layer, y in enumerate(layer_ys):
+        tray_y = y - config.thickness / 2.0 - tray_t / 2.0
+        if is_rack(config):
+            pieces = [item for item in felt_objects if abs(item.y - y) < 1e-6]
+            min_x = min(item.x - (item.width or 0.0) / 2.0 for item in pieces)
+            max_x = max(item.x + (item.width or 0.0) / 2.0 for item in pieces)
+            min_z = min(item.z - (item.depth or 0.0) / 2.0 for item in pieces)
+            max_z = max(item.z + (item.depth or 0.0) / 2.0 for item in pieces)
+            objects.append(
+                ArrangementObject(
+                    id=f"tray-{layer}",
+                    kind="tray",
+                    shape="grate-box",
+                    role="solid",
+                    material="graphite",
+                    x=(min_x + max_x) / 2.0,
+                    y=tray_y,
+                    z=(min_z + max_z) / 2.0,
+                    width=max_x - min_x + 21.0,
+                    depth=max_z - min_z + 21.0,
+                    thickness=tray_t,
+                    barWidth=10.8,
+                )
+            )
+        else:
+            objects.append(
+                ArrangementObject(
+                    id=f"tray-{layer}",
+                    kind="tray",
+                    shape="grate-disc",
+                    role="solid",
+                    material="graphite",
+                    x=0.0,
+                    y=tray_y,
+                    z=0.0,
+                    diameter=radius * 2.0,
+                    innerDiameter=loading_radius * config.bore / 50.0 if config.layout == "channel" else 0.0,
+                    thickness=tray_t,
+                    spokes=6,
+                    barWidth=9.0,
+                )
+            )
+    bottom_y = -config.height / 2.0 + 16.8
+    top_tray = max([y - config.thickness / 2.0 - tray_t / 2.0 for y in layer_ys] + [bottom_y + 24.0])
+    for post in range(3):
+        angle = post * math.pi * 2.0 / 3.0 + math.pi / 6.0
+        objects.append(
+            ArrangementObject(
+                id=f"post-{post}",
+                kind="post",
+                shape="cylinder",
+                role="solid",
+                material="graphite",
+                x=math.cos(angle) * radius,
+                y=(bottom_y + top_tray) / 2.0,
+                z=math.sin(angle) * radius,
+                diameter=10.8,
+                height=max(24.0, top_tray - bottom_y),
+            )
+        )
+    return objects
+
+
+def generate_heater_objects(config: Config, count: int = 6) -> list[ArrangementObject]:
+    if config.heatingMode != "resistance":
+        return []
+    furnace_radius = config.diameter / 2.0
+    loading_radius = config.diameter * config.loadingDiameter / 200.0
+    annular_gap = max(0.0, furnace_radius - loading_radius)
+    diameter = max(4.0, min(18.0, annular_gap * 0.75))
+    radius = loading_radius + annular_gap / 2.0
+    return [
+        ArrangementObject(
+            id=f"heater-{idx}",
+            kind="heater-tube",
+            shape="cylinder",
+            role="heater",
+            material="graphite",
+            x=math.cos(idx * math.pi * 2.0 / count) * radius,
+            y=0.0,
+            z=math.sin(idx * math.pi * 2.0 / count) * radius,
+            diameter=diameter,
+            height=config.height * 0.78,
+        )
+        for idx in range(count)
+    ]
+
+
+def generate_arrangement(config: Config) -> list[ArrangementObject]:
+    felt = generate_felt_objects(config)
+    return felt + generate_support_objects(config, felt) + generate_heater_objects(config)

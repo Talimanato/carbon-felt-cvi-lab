@@ -1,0 +1,456 @@
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import logging
+from pathlib import Path
+import queue
+import threading
+import time
+from typing import Any, Optional
+import uuid
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .cvi_sim.config import SimulationRequest, SweepRequest
+from .cvi_sim.runtime import (
+    RuntimeSettings,
+    SimulationCancelledError,
+    SimulationRuntime,
+)
+from .cvi_sim.sweep import run_parameter_sweep
+
+logger = logging.getLogger("cvi_sim.api")
+
+_SSE_PATHS = ("/api/simulate/stream", "/api/sweep/stream")
+_settings = RuntimeSettings()
+_runtime: Optional[SimulationRuntime] = None
+_runtime_lock = threading.Lock()
+
+
+def get_runtime() -> SimulationRuntime:
+    global _runtime
+    with _runtime_lock:
+        if _runtime is None:
+            _runtime = SimulationRuntime(_settings)
+        return _runtime
+
+
+def _configure_logging(level_name: str) -> None:
+    level = getattr(logging, level_name.upper(), logging.INFO)
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=level,
+            format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        )
+    logger.setLevel(level)
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    _configure_logging(_settings.log_level)
+    rt = get_runtime()
+    application.state.runtime = rt
+    logger.info(
+        "CVI runtime ready version=2.0.0 max_concurrent=%d cache_size=%d",
+        rt.settings.max_concurrent_jobs,
+        rt.settings.cache_size,
+    )
+    try:
+        yield
+    finally:
+        rt.shutdown()
+        logger.info("CVI runtime shut down cleanly")
+
+
+class SelectiveGZipMiddleware:
+    """Apply GZip compression to regular responses while bypassing SSE endpoints."""
+
+    def __init__(self, app: Any, minimum_size: int = 1024) -> None:
+        self.app = app
+        self.gzip_app = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http" and scope.get("path") not in _SSE_PATHS:
+            await self.gzip_app(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+class RequestTracingSecurityMiddleware:
+    """Assign X-Request-ID, add security headers, and log /api/* latencies without buffering SSE."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        req_headers = dict(scope.get("headers") or [])
+        raw_id = req_headers.get(b"x-request-id")
+        req_id = raw_id.decode("latin-1").strip()[:48] if raw_id else uuid.uuid4().hex[:12]
+        if not req_id:
+            req_id = uuid.uuid4().hex[:12]
+        scope.setdefault("state", {})["request_id"] = req_id
+
+        status_code = 500
+        start = time.perf_counter()
+
+        async def send_wrapper(message: dict[str, Any]) -> None:
+            nonlocal status_code
+            if message.get("type") == "http.response.start":
+                status_code = int(message.get("status", 200))
+                headers = list(message.get("headers") or [])
+                existing = {k.lower() for k, _ in headers}
+                extra: list[tuple[bytes, bytes]] = [
+                    (b"x-request-id", req_id.encode("latin-1")),
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+                    (b"x-frame-options", b"SAMEORIGIN"),
+                ]
+                for k, v in extra:
+                    if k not in existing:
+                        headers.append((k, v))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        finally:
+            path = str(scope.get("path") or "")
+            if path.startswith("/api/"):
+                elapsed_ms = (time.perf_counter() - start) * 1000.0
+                logger.info(
+                    "method=%s path=%s status=%d duration_ms=%.1f request_id=%s",
+                    scope.get("method", "GET"),
+                    path,
+                    status_code,
+                    elapsed_ms,
+                    req_id,
+                )
+
+
+app = FastAPI(
+    title="Carbon Felt CVI Multiphysics Simulator API",
+    version="2.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+app.add_middleware(RequestTracingSecurityMiddleware)
+app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
+
+
+def _request_id(request: Request) -> str:
+    return str(getattr(request.state, "request_id", None) or uuid.uuid4().hex[:12])
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    req_id = _request_id(request)
+    code = f"HTTP_{exc.status_code}"
+    if exc.status_code == 429:
+        code = "CAPACITY_EXCEEDED"
+    elif exc.status_code == 400:
+        code = "BAD_REQUEST"
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": str(exc.detail), "code": code, "requestId": req_id},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    req_id = _request_id(request)
+    errors = exc.errors()
+    first_msg = str(errors[0].get("msg", "请求参数校验失败")) if errors else "请求参数校验失败"
+    return JSONResponse(
+        status_code=422,
+        content={"detail": first_msg, "code": "VALIDATION_ERROR", "requestId": req_id},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    req_id = _request_id(request)
+    logger.exception("Unhandled error request_id=%s: %s", req_id, exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"服务器内部异常: {exc}", "code": "INTERNAL_ERROR", "requestId": req_id},
+    )
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return get_runtime().health_payload()
+
+
+@app.get("/api/metrics")
+def metrics() -> dict[str, Any]:
+    return get_runtime().metrics_payload()
+
+
+@app.post("/api/simulate")
+async def simulate_endpoint(req: SimulationRequest) -> JSONResponse:
+    rt = get_runtime()
+    _, cached = rt.check_cache(req.config, req.arrangement)
+    if cached is not None:
+        return JSONResponse(content=cached, headers={"X-Cache": "HIT"})
+
+    if not rt.try_acquire_slot():
+        raise HTTPException(status_code=429, detail="后端仿真队列已满，请稍后重试或减少并发请求")
+
+    loop = asyncio.get_running_loop()
+
+    def _run() -> dict[str, Any]:
+        rt.mark_active(1)
+        try:
+            sim, _ = rt.run_cached_simulation(req.config, req.arrangement, skip_lookup=True)
+            return sim
+        except ValueError:
+            rt.record_outcome(failed=True)
+            raise
+        except Exception:
+            rt.record_outcome(failed=True)
+            raise
+        finally:
+            rt.mark_active(-1)
+            rt.release_slot()
+
+    try:
+        result = await loop.run_in_executor(rt.executor, _run)
+        return JSONResponse(content=result, headers={"X-Cache": "MISS"})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"仿真计算异常: {exc}") from exc
+
+
+@app.post("/api/simulate/stream")
+async def simulate_stream_endpoint(request: Request, req: SimulationRequest) -> StreamingResponse:
+    rt = get_runtime()
+    _, cached = rt.check_cache(req.config, req.arrangement)
+    if cached is not None:
+        frames = cached.get("frames") or []
+        last_frame = frames[-1] if frames else {}
+        diag = cached.get("diagnostics") or {}
+        total_steps = req.config.macroSteps if req.config.hours > 0.0 else 1
+        prog_payload = {
+            "step": total_steps,
+            "totalSteps": total_steps,
+            "timeHours": round(float(last_frame.get("time", req.config.hours)), 2),
+            "meanDensity": round(float(last_frame.get("mean", req.config.initialDensity)), 4),
+            "uniformity": round(float(last_frame.get("uniformity", 100.0)), 2),
+            "crustingRatio": float(diag.get("crustingRatio", 1.0)),
+            "pressureDropPa": round(float(diag.get("pressureDropPa", 0.0)), 2),
+            "feltMeanTempC": round(float(diag.get("feltMeanTempC", req.config.temperature)), 1),
+        }
+
+        async def cached_events():
+            yield f"event: progress\ndata: {json.dumps(prog_payload, ensure_ascii=False)}\n\n"
+            yield f"event: result\ndata: {json.dumps(cached, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            cached_events(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                "X-Cache": "HIT",
+            },
+        )
+
+    if not rt.try_acquire_slot():
+        raise HTTPException(status_code=429, detail="后端仿真队列已满，请稍后重试或减少并发请求")
+
+    q: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue()
+    cancel_event = threading.Event()
+
+    def worker() -> None:
+        rt.mark_active(1)
+        try:
+            def on_progress(info: dict[str, Any]) -> None:
+                q.put(("progress", info))
+
+            result, _ = rt.run_cached_simulation(
+                req.config,
+                req.arrangement,
+                progress_cb=on_progress,
+                cancel_event=cancel_event,
+                skip_lookup=True,
+            )
+            q.put(("result", result))
+        except SimulationCancelledError as exc:
+            rt.record_outcome(cancelled=True)
+            q.put(("cancelled", {"message": str(exc)}))
+        except Exception as exc:
+            rt.record_outcome(failed=True)
+            q.put(("error", {"message": str(exc)}))
+        finally:
+            rt.mark_active(-1)
+            rt.release_slot()
+            q.put(("done", {}))
+
+    rt.executor.submit(worker)
+
+    async def event_generator():
+        last_keepalive = time.monotonic()
+        try:
+            while True:
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    break
+                try:
+                    kind, payload = q.get_nowait()
+                except queue.Empty:
+                    now = time.monotonic()
+                    if now - last_keepalive >= 5.0:
+                        last_keepalive = now
+                        yield ": keepalive\n\n"
+                    await asyncio.sleep(0.03)
+                    continue
+                if kind == "done":
+                    break
+                yield f"event: {kind}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                if kind in ("result", "error", "cancelled"):
+                    break
+        finally:
+            cancel_event.set()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "X-Cache": "MISS",
+        },
+    )
+
+
+@app.post("/api/sweep")
+async def sweep_endpoint(req: SweepRequest) -> dict[str, Any]:
+    rt = get_runtime()
+    if not rt.try_acquire_slot():
+        raise HTTPException(status_code=429, detail="后端仿真队列已满，请稍后重试")
+
+    loop = asyncio.get_running_loop()
+
+    def _run() -> dict[str, Any]:
+        rt.mark_active(1)
+        try:
+            res = run_parameter_sweep(
+                req,
+                sim_runner=lambda cfg, arr, ce: rt.run_cached_simulation(cfg, arr, cancel_event=ce)[0],
+            )
+            rt.record_outcome(sweep=True)
+            return res
+        except ValueError:
+            rt.record_outcome(failed=True)
+            raise
+        except Exception:
+            rt.record_outcome(failed=True)
+            raise
+        finally:
+            rt.mark_active(-1)
+            rt.release_slot()
+
+    try:
+        return await loop.run_in_executor(rt.executor, _run)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"参数扫描计算异常: {exc}") from exc
+
+
+@app.post("/api/sweep/stream")
+async def sweep_stream_endpoint(request: Request, req: SweepRequest) -> StreamingResponse:
+    rt = get_runtime()
+    if not rt.try_acquire_slot():
+        raise HTTPException(status_code=429, detail="后端仿真队列已满，请稍后重试")
+
+    q: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue()
+    cancel_event = threading.Event()
+
+    def worker() -> None:
+        rt.mark_active(1)
+        try:
+            def on_progress(info: dict[str, Any]) -> None:
+                q.put(("progress", info))
+
+            result = run_parameter_sweep(
+                req,
+                progress_cb=on_progress,
+                cancel_event=cancel_event,
+                sim_runner=lambda cfg, arr, ce: rt.run_cached_simulation(cfg, arr, cancel_event=ce)[0],
+            )
+            rt.record_outcome(sweep=True)
+            q.put(("result", result))
+        except SimulationCancelledError as exc:
+            rt.record_outcome(cancelled=True)
+            q.put(("cancelled", {"message": str(exc)}))
+        except Exception as exc:
+            rt.record_outcome(failed=True)
+            q.put(("error", {"message": str(exc)}))
+        finally:
+            rt.mark_active(-1)
+            rt.release_slot()
+            q.put(("done", {}))
+
+    rt.executor.submit(worker)
+
+    async def event_generator():
+        last_keepalive = time.monotonic()
+        try:
+            while True:
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    break
+                try:
+                    kind, payload = q.get_nowait()
+                except queue.Empty:
+                    now = time.monotonic()
+                    if now - last_keepalive >= 5.0:
+                        last_keepalive = now
+                        yield ": keepalive\n\n"
+                    await asyncio.sleep(0.03)
+                    continue
+                if kind == "done":
+                    break
+                yield f"event: {kind}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                if kind in ("result", "error", "cancelled"):
+                    break
+        finally:
+            cancel_event.set()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+_DIST_DIR = Path(__file__).resolve().parent.parent / "dist"
+if _DIST_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=str(_DIST_DIR), html=True), name="frontend")

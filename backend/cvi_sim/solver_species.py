@@ -1,0 +1,518 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
+
+from .config import Config
+from .geometry import (
+    CONDUCTIVE_SPACER,
+    DISTRIBUTOR,
+    ELECTRODE_BOT,
+    ELECTRODE_TOP,
+    GAS,
+    HEATER,
+    OUTSIDE,
+    POROUS,
+    SOLID_GRAPHITE,
+    SUSCEPTOR,
+    CartesianGrid3D,
+    CylindricalGrid,
+)
+from .materials import R_GAS, FeltMicrostructure, GasMixtureFields
+
+M_CARBON = 0.012011  # kg/mol
+
+
+@dataclass
+class SpeciesResult:
+    c1: np.ndarray              # precursor [mol/m^3]
+    c2: np.ndarray              # C2 intermediate [mol/m^3]
+    c3: np.ndarray              # PAH [mol/m^3]
+    c4: np.ndarray              # H2 [mol/m^3]
+    r_c: np.ndarray             # volumetric carbon deposition rate [mol C/(m^3*s)]
+    thiele: np.ndarray          # local Thiele modulus [-]
+    weisz_prater: np.ndarray    # local Weisz-Prater criterion [-]
+    inlet_c_flux: float         # mol C/s entering reactor
+    total_c_rate: float         # mol C/s depositing in reactor
+    carbon_efficiency: float    # fraction of supplied carbon deposited [0..1]
+
+
+def _gas_void_fraction(region: np.ndarray, porous_frac: np.ndarray, eps_felt: np.ndarray) -> np.ndarray:
+    opaque = (
+        (region == SOLID_GRAPHITE)
+        | (region == HEATER)
+        | (region == SUSCEPTOR)
+        | (region == ELECTRODE_TOP)
+        | (region == ELECTRODE_BOT)
+        | (region == OUTSIDE)
+    )
+    void = np.where(opaque, 0.0, 1.0)
+    p_mask = region == POROUS
+    void[p_mask] = porous_frac[p_mask] * eps_felt[p_mask] + (1.0 - porous_frac[p_mask])
+    void[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)] = 0.45
+    return void
+
+
+def _species_effective_diff(
+    region: np.ndarray,
+    porous_frac: np.ndarray,
+    d_mol_i: np.ndarray,
+    d_eff_i: np.ndarray,
+) -> np.ndarray:
+    opaque = (
+        (region == SOLID_GRAPHITE)
+        | (region == HEATER)
+        | (region == SUSCEPTOR)
+        | (region == ELECTRODE_TOP)
+        | (region == ELECTRODE_BOT)
+        | (region == OUTSIDE)
+    )
+    d = np.where(opaque, 1.0e-12, d_mol_i)
+    p_mask = region == POROUS
+    d[p_mask] = porous_frac[p_mask] * d_eff_i[p_mask] + (1.0 - porous_frac[p_mask]) * d_mol_i[p_mask]
+    d[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)] = 0.35 * d_mol_i[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)]
+    return np.maximum(d, 1.0e-12)
+
+
+def _reaction_rates(
+    config: Config,
+    T_K: np.ndarray,
+    micro: FeltMicrostructure,
+    j_mag: np.ndarray,
+) -> dict[str, np.ndarray | float]:
+    T = np.clip(T_K, 280.0, 2600.0)
+    rt = R_GAS * T
+
+    if config.gas == "propane":
+        k_g1 = 5.5e9 * np.exp(-225000.0 / rt)
+        n_c1 = 3.0
+        nu_c2_from_1 = 1.5
+        nu_h2_from_1 = 2.5
+        nu_h2_surf1 = 4.0
+    else:
+        k_g1 = 1.43e10 * np.exp(-285000.0 / rt)
+        n_c1 = 1.0
+        nu_c2_from_1 = 0.5
+        nu_h2_from_1 = 1.5
+        nu_h2_surf1 = 2.0
+
+    k_g2 = 9.7e5 * np.exp(-175000.0 / rt)
+
+    # Heterogeneous rate velocities [m/s]
+    k_s1 = 4.5e2 * np.exp(-195000.0 / rt)
+    k_s2 = 1.6e2 * np.exp(-152000.0 / rt)
+    k_s3 = 2.8e2 * np.exp(-138000.0 / rt)
+
+    k_h2_ads = 1.6 * np.exp(15000.0 / rt)
+    i_h2o = 1.0 / (1.0 + config.humidityPpm / 600.0)
+
+    # E-CVI electric-field enhancement ONLY in ecvi mode (Hu et al. 2017/2022)
+    if config.heatingMode == "ecvi" and config.electrodeCurrent > 0.0:
+        f_ecvi = 1.0 + 0.85 * np.minimum(1.0, j_mag / 1.5e4)
+    else:
+        f_ecvi = np.ones_like(T)
+
+    return {
+        "k_g1": k_g1,
+        "k_g2": k_g2,
+        "n_c1": n_c1,
+        "nu_c2_from_1": nu_c2_from_1,
+        "nu_h2_from_1": nu_h2_from_1,
+        "nu_h2_surf1": nu_h2_surf1,
+        "k_s1": k_s1,
+        "k_s2": k_s2,
+        "k_s3": k_s3,
+        "k_h2_ads": k_h2_ads,
+        "i_h2o": i_h2o,
+        "f_ecvi": f_ecvi,
+    }
+
+
+def solve_species_2d(
+    config: Config,
+    grid: CylindricalGrid,
+    gas: GasMixtureFields,
+    micro: FeltMicrostructure,
+    T_K: np.ndarray,
+    ur: np.ndarray,
+    uy: np.ndarray,
+    j_mag: np.ndarray,
+    picard_iters: int = 5,
+) -> SpeciesResult:
+    ny, nr = grid.ny, grid.nr
+    n_tot = ny * nr
+    idx = np.arange(n_tot, dtype=np.int32).reshape(ny, nr)
+
+    p_pa = config.pressure * 1000.0
+    t_in_k = float(np.mean(T_K[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
+    c_tot_in = p_pa / (R_GAS * t_in_k)
+    x_prec_in = 0.0 if config.gas == "argon" else config.fraction / 100.0
+    x_h2_in = (1.0 - x_prec_in) if config.carrier == "hydrogen" else 0.0
+
+    c1_in = c_tot_in * x_prec_in
+    c4_in = c_tot_in * x_h2_in
+
+    # Physical inlet carbon molar flow rate [mol C/s] from SLM
+    n_c1 = 3.0 if config.gas == "propane" else 1.0
+    mol_tot_s = (config.flow / 60000.0) * (101325.0 / (R_GAS * 273.15))
+    inlet_c_flux = mol_tot_s * x_prec_in * n_c1
+
+    if config.gas == "argon" or config.fraction <= 0.0:
+        zeros = np.zeros((ny, nr), dtype=np.float64)
+        c4_only = np.full((ny, nr), c4_in, dtype=np.float64)
+        return SpeciesResult(zeros, zeros, zeros, c4_only, zeros, zeros, zeros, 0.0, 0.0, 0.0)
+
+    opaque = (
+        (grid.region == SOLID_GRAPHITE)
+        | (grid.region == HEATER)
+        | (grid.region == SUSCEPTOR)
+        | (grid.region == ELECTRODE_TOP)
+        | (grid.region == ELECTRODE_BOT)
+        | (grid.region == OUTSIDE)
+    )
+    void = _gas_void_fraction(grid.region, grid.porous_frac, micro.eps)
+    kin = _reaction_rates(config, T_K, micro, j_mag)
+
+    # Advective volume fluxes [m^3/s] on faces
+    u_e = 0.5 * (ur[:, :-1] + ur[:, 1:])
+    u_n = 0.5 * (uy[:-1, :] + uy[1:, :])
+    q_e = u_e * grid.area_r[:, 1:-1]
+    q_n = u_n * grid.area_y[1:-1, :]
+    face_opaque_r = opaque[:, :-1] | opaque[:, 1:]
+    face_opaque_y = opaque[:-1, :] | opaque[1:, :]
+    q_e[face_opaque_r] = 0.0
+    q_n[face_opaque_y] = 0.0
+
+    # Physical inlet volume flux into domain for Robin/Dirichlet inlet
+    q_in_total = (config.flow / 60000.0) * (101325.0 / p_pa) * (t_in_k / 273.15)
+    inlet_row = 0 if config.route == "bottom" else ny - 1
+    outlet_row = ny - 1 if config.route == "bottom" else 0
+    inlet_r_mask = grid.inlet_mask[inlet_row, :]
+    outlet_r_mask = grid.outlet_mask[outlet_row, :]
+
+    # Outlet advection outflow [m^3/s]
+    u_out_mag = np.abs(uy[outlet_row, outlet_r_mask])
+    q_out_cells = u_out_mag * grid.area_y[outlet_row, outlet_r_mask]
+
+    rows = [idx.ravel(), idx[:, :-1].ravel(), idx[:, 1:].ravel(), idx[:-1, :].ravel(), idx[1:, :].ravel()]
+    cols = [idx.ravel(), idx[:, 1:].ravel(), idx[:, :-1].ravel(), idx[1:, :].ravel(), idx[:-1, :].ravel()]
+
+    d_eff_fields = [
+        _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], micro.d_eff[i])
+        for i in range(4)
+    ]
+
+    def solve_scalar_2d(sp_idx: int, source: np.ndarray, sink_coeff: np.ndarray, c_in_val: float) -> np.ndarray:
+        d = d_eff_fields[sp_idx]
+        d_e = 2.0 * d[:, :-1] * d[:, 1:] / np.maximum(d[:, :-1] + d[:, 1:], 1.0e-18)
+        d_n = 2.0 * d[:-1, :] * d[1:, :] / np.maximum(d[:-1, :] + d[1:, :], 1.0e-18)
+        diff_e = np.where(face_opaque_r, 0.0, d_e * grid.area_r[:, 1:-1] / grid.dr)
+        diff_n = np.where(face_opaque_y, 0.0, d_n * grid.area_y[1:-1, :] / grid.dy)
+
+        ae = diff_e + np.maximum(-q_e, 0.0)
+        aw = diff_e + np.maximum(q_e, 0.0)
+        an = diff_n + np.maximum(-q_n, 0.0)
+        as_ = diff_n + np.maximum(q_n, 0.0)
+
+        # Conservative divergence adjustment for thermal expansion: div(u) > 0
+        div_q = np.zeros((ny, nr), dtype=np.float64)
+        div_q[:, :-1] += q_e
+        div_q[:, 1:] -= q_e
+        div_q[:-1, :] += q_n
+        div_q[1:, :] -= q_n
+
+        ap = np.zeros((ny, nr), dtype=np.float64)
+        ap[:, :-1] += ae
+        ap[:, 1:] += aw
+        ap[:-1, :] += an
+        ap[1:, :] += as_
+        # Note: in steady continuity div(rho u) = 0, div(c u) = c div(u) + u.grad(c)
+        # Subtracting div_q ensures exact flux conservation sum(q_out c_out - q_in c_in) = sum(source - sink*c)
+        # Wait: when div_q > 0 (thermal expansion), keeping exact FVM face balance puts (-div_q) on LHS or RHS;
+        # actually exact FVM integral of div(u c) is sum(q_out_face * c_upwind) - sum(q_in_face * c_upwind),
+        # which already equals ae_row * c_P - sum(a_nb c_nb) + div_q * c_P!
+        ap += div_q + np.maximum(sink_coeff, 0.0) * grid.vol
+        ap[outlet_row, outlet_r_mask] += q_out_cells
+        ap = np.maximum(ap, 1.0e-18)
+
+        rhs = source * grid.vol
+        fixed = opaque | grid.inlet_mask
+        ae_m = np.where(fixed[:, :-1], 0.0, ae)
+        aw_m = np.where(fixed[:, 1:], 0.0, aw)
+        an_m = np.where(fixed[:-1, :], 0.0, an)
+        as_m = np.where(fixed[1:, :], 0.0, as_)
+        ap_m = np.where(fixed, 1.0, ap)
+        rhs = np.where(opaque, 0.0, rhs)
+        rhs[grid.inlet_mask] = c_in_val
+
+        mat = sp.coo_matrix(
+            (np.concatenate([ap_m.ravel(), -ae_m.ravel(), -aw_m.ravel(), -an_m.ravel(), -as_m.ravel()]),
+             (np.concatenate(rows), np.concatenate(cols))),
+            shape=(n_tot, n_tot),
+        ).tocsc()
+        sol = spla.spsolve(mat, rhs.ravel()).reshape(ny, nr)
+        return np.maximum(sol, 0.0)
+
+    c1 = np.full((ny, nr), c1_in, dtype=np.float64)
+    c2 = np.zeros((ny, nr), dtype=np.float64)
+    c3 = np.zeros((ny, nr), dtype=np.float64)
+    c4 = np.full((ny, nr), c4_in, dtype=np.float64)
+    c1[opaque] = 0.0
+    c4[opaque] = 0.0
+
+    p_porous = np.where(grid.region == POROUS, grid.porous_frac * micro.s_v * kin["i_h2o"] * kin["f_ecvi"], 0.0)
+
+    for _ in range(picard_iters):
+        i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
+        i_h2_gas = 1.0 / (1.0 + 2.2 * c4)
+        surf_factor = p_porous * i_h2
+
+        sink_1 = void * kin["k_g1"] * i_h2_gas + surf_factor * kin["k_s1"]
+        c1 = solve_scalar_2d(0, np.zeros((ny, nr)), sink_1, c1_in)
+
+        src_2 = void * kin["nu_c2_from_1"] * kin["k_g1"] * i_h2_gas * c1
+        sink_2 = void * kin["k_g2"] + surf_factor * kin["k_s2"]
+        c2 = solve_scalar_2d(1, src_2, sink_2, 0.0)
+
+        src_3 = void * (1.0 / 3.0) * kin["k_g2"] * c2
+        sink_3 = surf_factor * kin["k_s3"]
+        c3 = solve_scalar_2d(2, src_3, sink_3, 0.0)
+
+        src_4 = (
+            void * kin["nu_h2_from_1"] * kin["k_g1"] * i_h2_gas * c1
+            + surf_factor * (kin["nu_h2_surf1"] * kin["k_s1"] * c1 + kin["k_s2"] * c2 + 3.0 * kin["k_s3"] * c3)
+        )
+        c4 = solve_scalar_2d(3, src_4, np.zeros((ny, nr)), c4_in)
+
+    i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
+    surf_factor = p_porous * i_h2
+    r_c = surf_factor * (n_c1 * kin["k_s1"] * c1 + 2.0 * kin["k_s2"] * c2 + 6.0 * kin["k_s3"] * c3)
+
+    # Thiele modulus & Weisz-Prater inside porous region
+    half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
+    k_app = np.where(
+        grid.region == POROUS,
+        micro.s_v * i_h2 * kin["i_h2o"] * kin["f_ecvi"] * kin["k_s2"],
+        0.0,
+    )
+    thiele = np.where(grid.region == POROUS, half_thick * np.sqrt(k_app / np.maximum(micro.d_eff[1], 1.0e-10)), 0.0)
+    c_ref_wp = np.maximum(c1 + 2.0 * c2 + 6.0 * c3, 1.0e-9)
+    weisz_prater = np.where(
+        grid.region == POROUS,
+        (half_thick ** 2) * r_c / np.maximum(micro.d_eff[1] * c_ref_wp, 1.0e-12),
+        0.0,
+    )
+
+    total_c_rate = float(np.sum(r_c * grid.vol))
+    efficiency = min(1.0, total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
+
+    return SpeciesResult(
+        c1=c1,
+        c2=c2,
+        c3=c3,
+        c4=c4,
+        r_c=r_c,
+        thiele=thiele,
+        weisz_prater=weisz_prater,
+        inlet_c_flux=inlet_c_flux,
+        total_c_rate=total_c_rate,
+        carbon_efficiency=efficiency,
+    )
+
+
+def solve_species_3d(
+    config: Config,
+    grid: CartesianGrid3D,
+    gas: GasMixtureFields,
+    micro: FeltMicrostructure,
+    T_K: np.ndarray,
+    ux: np.ndarray,
+    uy: np.ndarray,
+    uz: np.ndarray,
+    j_mag: np.ndarray,
+    picard_iters: int = 4,
+) -> SpeciesResult:
+    nz, ny, nx = grid.nz, grid.ny, grid.nx
+    n_tot = nz * ny * nx
+    idx = np.arange(n_tot, dtype=np.int32).reshape(nz, ny, nx)
+
+    p_pa = config.pressure * 1000.0
+    t_in_k = float(np.mean(T_K[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
+    c_tot_in = p_pa / (R_GAS * t_in_k)
+    x_prec_in = 0.0 if config.gas == "argon" else config.fraction / 100.0
+    x_h2_in = (1.0 - x_prec_in) if config.carrier == "hydrogen" else 0.0
+
+    c1_in = c_tot_in * x_prec_in
+    c4_in = c_tot_in * x_h2_in
+
+    n_c1 = 3.0 if config.gas == "propane" else 1.0
+    mol_tot_s = (config.flow / 60000.0) * (101325.0 / (R_GAS * 273.15))
+    inlet_c_flux = mol_tot_s * x_prec_in * n_c1
+
+    if config.gas == "argon" or config.fraction <= 0.0:
+        zeros = np.zeros((nz, ny, nx), dtype=np.float64)
+        c4_only = np.where(grid.region == OUTSIDE, 0.0, c4_in)
+        return SpeciesResult(zeros, zeros, zeros, c4_only, zeros, zeros, zeros, 0.0, 0.0, 0.0)
+
+    opaque = (
+        (grid.region == SOLID_GRAPHITE)
+        | (grid.region == HEATER)
+        | (grid.region == SUSCEPTOR)
+        | (grid.region == ELECTRODE_TOP)
+        | (grid.region == ELECTRODE_BOT)
+        | (grid.region == OUTSIDE)
+    )
+    void = _gas_void_fraction(grid.region, grid.porous_frac, micro.eps)
+    kin = _reaction_rates(config, T_K, micro, j_mag)
+
+    ax, ay, az = grid.dy * grid.dz, grid.dx * grid.dz, grid.dx * grid.dy
+    fx_o = opaque[:, :, :-1] | opaque[:, :, 1:]
+    fy_o = opaque[:, :-1, :] | opaque[:, 1:, :]
+    fz_o = opaque[:-1, :, :] | opaque[1:, :, :]
+
+    q_x = np.where(fx_o, 0.0, 0.5 * (ux[:, :, :-1] + ux[:, :, 1:]) * ax)
+    q_y = np.where(fy_o, 0.0, 0.5 * (uy[:, :-1, :] + uy[:, 1:, :]) * ay)
+    q_z = np.where(fz_o, 0.0, 0.5 * (uz[:-1, :, :] + uz[1:, :, :]) * az)
+
+    out_face_area = ay if config.route in ("bottom", "top") else ax
+    u_out_mag = np.sqrt(ux ** 2 + uy ** 2 + uz ** 2)
+    q_out_field = np.where(grid.outlet_mask, u_out_mag * out_face_area, 0.0)
+
+    row_cat = np.concatenate([
+        idx.ravel(),
+        idx[:, :, :-1].ravel(), idx[:, :, 1:].ravel(),
+        idx[:, :-1, :].ravel(), idx[:, 1:, :].ravel(),
+        idx[:-1, :, :].ravel(), idx[1:, :, :].ravel(),
+    ])
+    col_cat = np.concatenate([
+        idx.ravel(),
+        idx[:, :, 1:].ravel(), idx[:, :, :-1].ravel(),
+        idx[:, 1:, :].ravel(), idx[:, :-1, :].ravel(),
+        idx[1:, :, :].ravel(), idx[:-1, :, :].ravel(),
+    ])
+
+    d_eff_fields = [
+        _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], micro.d_eff[i])
+        for i in range(4)
+    ]
+
+    div_q = np.zeros((nz, ny, nx), dtype=np.float64)
+    div_q[:, :, :-1] += q_x
+    div_q[:, :, 1:] -= q_x
+    div_q[:, :-1, :] += q_y
+    div_q[:, 1:, :] -= q_y
+    div_q[:-1, :, :] += q_z
+    div_q[1:, :, :] -= q_z
+
+    fixed = opaque | grid.inlet_mask
+
+    def solve_scalar_3d(sp_idx: int, source: np.ndarray, sink_coeff: np.ndarray, c_in_val: float, x0: np.ndarray) -> np.ndarray:
+        d = d_eff_fields[sp_idx]
+        dx_f = 2.0 * d[:, :, :-1] * d[:, :, 1:] / np.maximum(d[:, :, :-1] + d[:, :, 1:], 1.0e-18)
+        dy_f = 2.0 * d[:, :-1, :] * d[:, 1:, :] / np.maximum(d[:, :-1, :] + d[:, 1:, :], 1.0e-18)
+        dz_f = 2.0 * d[:-1, :, :] * d[1:, :, :] / np.maximum(d[:-1, :, :] + d[1:, :, :], 1.0e-18)
+
+        diff_x = np.where(fx_o, 0.0, dx_f * ax / grid.dx)
+        diff_y = np.where(fy_o, 0.0, dy_f * ay / grid.dy)
+        diff_z = np.where(fz_o, 0.0, dz_f * az / grid.dz)
+
+        ae = diff_x + np.maximum(-q_x, 0.0)
+        aw = diff_x + np.maximum(q_x, 0.0)
+        an = diff_y + np.maximum(-q_y, 0.0)
+        as_ = diff_y + np.maximum(q_y, 0.0)
+        af = diff_z + np.maximum(-q_z, 0.0)
+        ab = diff_z + np.maximum(q_z, 0.0)
+
+        ap = np.zeros((nz, ny, nx), dtype=np.float64)
+        ap[:, :, :-1] += ae
+        ap[:, :, 1:] += aw
+        ap[:, :-1, :] += an
+        ap[:, 1:, :] += as_
+        ap[:-1, :, :] += af
+        ap[1:, :, :] += ab
+        ap += div_q + np.maximum(sink_coeff, 0.0) * grid.cell_vol + q_out_field
+        ap = np.maximum(ap, 1.0e-18)
+
+        rhs = source * grid.cell_vol
+        ae_m = np.where(fixed[:, :, :-1], 0.0, ae)
+        aw_m = np.where(fixed[:, :, 1:], 0.0, aw)
+        an_m = np.where(fixed[:, :-1, :], 0.0, an)
+        as_m = np.where(fixed[:, 1:, :], 0.0, as_)
+        af_m = np.where(fixed[:-1, :, :], 0.0, af)
+        ab_m = np.where(fixed[1:, :, :], 0.0, ab)
+        ap_m = np.where(fixed, 1.0, ap)
+        rhs = np.where(opaque, 0.0, rhs)
+        rhs[grid.inlet_mask] = c_in_val
+
+        vals = np.concatenate([ap_m.ravel(), -ae_m.ravel(), -aw_m.ravel(), -an_m.ravel(), -as_m.ravel(), -af_m.ravel(), -ab_m.ravel()])
+        mat = sp.coo_matrix((vals, (row_cat, col_cat)), shape=(n_tot, n_tot)).tocsr()
+        inv_d = 1.0 / np.maximum(ap_m.ravel(), 1.0e-18)
+        m_pre = spla.LinearOperator((n_tot, n_tot), matvec=lambda v: inv_d * v)
+        sol, _ = spla.bicgstab(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=1e-5, maxiter=220)
+        return np.maximum(sol.reshape(nz, ny, nx), 0.0)
+
+    c1 = np.where(opaque, 0.0, c1_in)
+    c2 = np.zeros((nz, ny, nx), dtype=np.float64)
+    c3 = np.zeros((nz, ny, nx), dtype=np.float64)
+    c4 = np.where(opaque, 0.0, c4_in)
+
+    p_porous = np.where(grid.region == POROUS, grid.porous_frac * micro.s_v * kin["i_h2o"] * kin["f_ecvi"], 0.0)
+
+    for _ in range(picard_iters):
+        i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
+        i_h2_gas = 1.0 / (1.0 + 2.2 * c4)
+        surf_factor = p_porous * i_h2
+
+        sink_1 = void * kin["k_g1"] * i_h2_gas + surf_factor * kin["k_s1"]
+        c1 = solve_scalar_3d(0, np.zeros((nz, ny, nx)), sink_1, c1_in, c1)
+
+        src_2 = void * kin["nu_c2_from_1"] * kin["k_g1"] * i_h2_gas * c1
+        sink_2 = void * kin["k_g2"] + surf_factor * kin["k_s2"]
+        c2 = solve_scalar_3d(1, src_2, sink_2, 0.0, c2)
+
+        src_3 = void * (1.0 / 3.0) * kin["k_g2"] * c2
+        sink_3 = surf_factor * kin["k_s3"]
+        c3 = solve_scalar_3d(2, src_3, sink_3, 0.0, c3)
+
+        src_4 = (
+            void * kin["nu_h2_from_1"] * kin["k_g1"] * i_h2_gas * c1
+            + surf_factor * (kin["nu_h2_surf1"] * kin["k_s1"] * c1 + kin["k_s2"] * c2 + 3.0 * kin["k_s3"] * c3)
+        )
+        c4 = solve_scalar_3d(3, src_4, np.zeros((nz, ny, nx)), c4_in, c4)
+
+    i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
+    surf_factor = p_porous * i_h2
+    r_c = surf_factor * (n_c1 * kin["k_s1"] * c1 + 2.0 * kin["k_s2"] * c2 + 6.0 * kin["k_s3"] * c3)
+
+    half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
+    k_app = np.where(
+        grid.region == POROUS,
+        micro.s_v * i_h2 * kin["i_h2o"] * kin["f_ecvi"] * kin["k_s2"],
+        0.0,
+    )
+    thiele = np.where(grid.region == POROUS, half_thick * np.sqrt(k_app / np.maximum(micro.d_eff[1], 1.0e-10)), 0.0)
+    c_ref_wp = np.maximum(c1 + 2.0 * c2 + 6.0 * c3, 1.0e-9)
+    weisz_prater = np.where(
+        grid.region == POROUS,
+        (half_thick ** 2) * r_c / np.maximum(micro.d_eff[1] * c_ref_wp, 1.0e-12),
+        0.0,
+    )
+
+    total_c_rate = float(np.sum(r_c) * grid.cell_vol)
+    efficiency = min(1.0, total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
+
+    return SpeciesResult(
+        c1=c1,
+        c2=c2,
+        c3=c3,
+        c4=c4,
+        r_c=r_c,
+        thiele=thiele,
+        weisz_prater=weisz_prater,
+        inlet_c_flux=inlet_c_flux,
+        total_c_rate=total_c_rate,
+        carbon_efficiency=efficiency,
+    )

@@ -1,0 +1,86 @@
+# CVI Lab · 碳毡多物理场增密实验室
+
+面向 C/C 复合材料碳毡化学气相渗透（Chemical Vapor Infiltration, CVI）工艺探索与机理仿真的生产级三维实验工作台，集成了 Python SciPy 有限体积法（FVM）多物理场双向耦合后端、Three.js 交互式三维物理场视口以及单文件离线降级模式。
+
+## 核心能力
+
+- **全物理场双向强耦合求解后端 (`backend/cvi_sim`)**
+  - **流场 (`solver_flow.py`)**：2D 轴对称或全三维交错网格（MAC FVM）求解变物性 Navier–Stokes–Brinkman + Boussinesq 自然对流，结合 Kozeny–Carman 渗透率演化。
+  - **热场 (`solver_thermal.py`)**：全隐式 $2N\times 2N$ Newton 耦合求解能量方程与 P1 辐射传输方程，覆盖电阻加热管、感应耦合外热壁与 E-CVI 内热外冷反梯度。
+  - **电磁场 (`solver_em.py`)**：复矢量磁位 Helmholtz 方程求解高频感应线圈涡流与趋肤效应；三维/轴对称直流电势 $\nabla\cdot(\sigma_{\mathrm{eff}}\nabla\varphi)=0$ 求解 E-CVI 电流密度与焦耳热。
+  - **4 组分沉积与微结构 (`solver_species.py`, `materials.py`)**：求解前驱体（$\mathrm{CH_4}/\mathrm{C_3H_8}$）、$\mathrm{C_2}$ 中间体、PAH 芳烃及副产 $\mathrm{H_2}$ 抑制，结合重叠圆柱比表面积 $S_v(\varepsilon)$、Thiele 模数 $\Phi$ 与闭孔阈值 $\varepsilon_c=0.06$。
+- **三维可视化与工程工具 (`src/scene.ts`, `src/workbench.ts`)**
+  - **7 大物理场视图**：密度、孔隙率、热场、相对表压 $\Delta P$、组分 / Thiele $\Phi$、电磁（$|B|$ / $|J|$ / $Q_{\mathrm{em}}$）与流场 $|u|$。
+  - **实时三维点探针**：悬停任意切片平面或碳毡表面即可读取三维坐标 $(x,y,z)$ 与多物理场局部数值；支持等轴/正视/俯视/侧视预设视角、`XY`/`ZY`/`XZ` 自由切片、剖切模式、气动羽流颗粒与热电偶探针显示。
+  - **5 套工业工艺配方模板**：一键切换标准甲烷电阻炉、高频感应、直接通电 E-CVI、低结壳丙烷中心气道与三维料架侧向流。
+  - **流式参数扫描与 Pareto 寻优**：SSE 实时推送扫描进度与可随时中止的耦合任务，自动标出兼顾高密度、高均匀性与低结壳比的推荐工艺点。
+  - **工程报告与数据导出**：支持独立可打印 HTML 工程仿真报告（含 3D 截图、KPI、分层与探针表）、CSV 时序表、JSON 工况导入导出与高清 PNG 截图。
+- **生产级后端特性 (`backend/app.py`, `backend/cvi_sim/runtime.py`)**
+  - 有界线程池并发限流、客户端断开/AbortSignal 协同取消、SHA-256 内容寻址线程安全 LRU 缓存、SSE 旁路选择性 GZip 压缩、`X-Request-ID` 链路日志与安全响应头、`/api/health` 与 `/api/metrics` 遥测接口。
+
+---
+
+## 快速启动
+
+### 1. 本地开发 / 单源部署（推荐）
+
+需要 Node.js 22+ 与 Python 3.11+。
+
+```bash
+# 安装依赖并构建静态前端
+npm ci
+npm run build
+
+# 安装后端依赖并启动单源 FastAPI 服务
+pip install -r backend/requirements.txt
+uvicorn backend.app:app --host 0.0.0.0 --port 8000
+```
+
+打开 `http://localhost:8000/` 即可使用完整前后端多物理场工作台；开发前端热更新时可并行运行 `npm run dev`（`vite.config.ts` 已自动将 `/api` 代理至 `127.0.0.1:8000`）。
+
+### 2. Docker Compose 生产部署
+
+```bash
+docker compose up --build -d
+```
+
+服务监听端口 `8000`，内置非 root 容器用户与 `/api/health` 健康检查。
+
+### 3. 离线单文件版本
+
+```bash
+npm run build:offline
+```
+
+生成的 `dist-offline/index.html` 内嵌 Three.js、样式、字体与 WebWorker 精简核，可在无后端环境下直接用现代浏览器打开运行。
+
+---
+
+## 环境变量配置
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `CVI_MAX_CONCURRENT_JOBS` | `2` | 后端最大并行 FVM 求解线程数（范围 `1..8`） |
+| `CVI_MAX_PENDING_JOBS` | `4` | 允许排队等待的额外请求容量（范围 `1..16`） |
+| `CVI_CACHE_SIZE` | `24` | 仿真结果 LRU 缓存条目上限（范围 `0..128`） |
+| `CVI_LOG_LEVEL` | `INFO` | Python 日志级别 |
+| `CVI_CORS_ORIGINS` | 本地 Vite/FastAPI 源列表 | 逗号分隔的允许跨域来源（可显式配置 `*`） |
+
+## 后端 API 端点
+
+- `GET /api/health`：返回服务版本、运行时长、活跃任务数、LRU 缓存统计及引擎能力声明。
+- `GET /api/metrics`：返回累计仿真/扫描次数、取消/失败计数、平均求解耗时及缓存命中指标。
+- `POST /api/simulate` & `POST /api/simulate/stream`：同步 JSON（带 `X-Cache: HIT|MISS`）或 SSE 流式耦合求解（支持断连协同中止）。
+- `POST /api/sweep` & `POST /api/sweep/stream`：同步或 SSE 逐点流式参数扫描与 Pareto 评分推荐。
+
+---
+
+## 自动化测试
+
+```bash
+# 前端类型检查 + 单元测试 + 标准与离线构建
+npx tsc --noEmit && npm test && npm run build && npm run build:offline
+
+# 后端物理场与生产 API 单元测试
+pytest -v
+```

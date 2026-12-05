@@ -1,0 +1,1216 @@
+import '@fontsource/inter/latin-400.css';
+import '@fontsource/inter/latin-500.css';
+import '@fontsource/inter/latin-600.css';
+import './style.css';
+import {
+  DEFAULT,
+  LAYOUT_NAMES,
+  PROCESS_RECIPES,
+  validateConfig,
+  layerCount,
+  loadingHeight,
+  createCells,
+  isRack,
+  type Config,
+  type Simulation,
+  type SweepResult,
+} from './model';
+import {
+  FurnaceScene,
+  fieldBounds,
+  type CameraPreset,
+  type EmView,
+  type ProbeReadout,
+  type RenderStyle,
+  type SliceAxis,
+  type SpeciesView,
+  type ViewMode,
+} from './scene';
+import { colormapCssGradient, type ColormapName } from './scene-textures';
+import { generateArrangement, type ArrangementObject } from './arrangement';
+import {
+  constrainArrangement,
+  moveArrangementObject,
+  sanitizeArrangement,
+} from './physics/arrangement-edit';
+import { calculate, checkBackendHealth, runSweep } from './simulation-client';
+import { icon, element, escapeHtml } from './ui/dom';
+import { renderApp } from './workbench';
+import { generateEngineeringReportHtml } from './ui/report';
+import {
+  SWEEP_PARAMS,
+  chart,
+  comparison,
+  layerTable,
+  profileChart,
+  sensorTable,
+  sweepPanel,
+  type SweepFormState,
+} from './ui/results';
+
+let storedConfig: Config = { ...DEFAULT };
+let baselineConfig: Config | null = null;
+let arrangement: ArrangementObject[] = generateArrangement(DEFAULT);
+let baselineArrangement: ArrangementObject[] | null = null;
+try {
+  const saved = localStorage.getItem('cvi-lab-v1');
+  if (saved) {
+    const parsed = JSON.parse(saved);
+    storedConfig = validateConfig(parsed.config);
+    baselineConfig = parsed.baseline ? validateConfig(parsed.baseline) : null;
+    arrangement = sanitizeArrangement(parsed.arrangement) ?? generateArrangement(storedConfig);
+    baselineArrangement = sanitizeArrangement(parsed.baselineArrangement);
+  }
+} catch {
+  /* Unavailable storage or outdated format falls back to default config. */
+}
+
+let result: Simulation | null = null;
+let baseline: Simulation | null = null;
+let baselineGeneration = 0;
+let sweepResult: SweepResult | null = null;
+const sweepState: SweepFormState = {
+  parameter: 'temperature',
+  minValue: 950,
+  maxValue: 1180,
+  steps: 6,
+  running: false,
+};
+
+let frameIndex = 60;
+let mode: ViewMode = 'density';
+let speciesView: SpeciesView = 'c1';
+let emView: EmView = storedConfig.heatingMode === 'ecvi' ? 'j' : 'b';
+let renderStyle: RenderStyle = 'scientific';
+let colormap: ColormapName = 'viridis';
+let sliceAxis: SliceAxis = 'none';
+let sliceOffset = 0;
+let manualSlice = false;
+let manualColormap = false;
+let streamlinesVisible = true;
+let sensorsVisible = true;
+let cutaway = false;
+
+let playing = false;
+let playTimer: number | undefined;
+let view: 'trend' | 'layers' | 'profile' | 'sensors' | 'sweep' | 'compare' = 'trend';
+let dirty = false;
+let currentGeometry = '';
+let formRevision = 0;
+let simRunCounter = 0;
+let activeSimAbort: AbortController | null = null;
+let activeSweepAbort: AbortController | null = null;
+let arrangementBasis = arrangementKey(storedConfig);
+let selectedObjectId = arrangement.find(item => item.role === 'porous')?.id ?? arrangement[0]?.id ?? '';
+
+renderApp(storedConfig);
+
+const panelMedia = matchMedia('(max-width: 740px)');
+type Panel = 'settings' | 'results';
+function togglePanel(panel: Panel, open: boolean): void {
+  element(`#${panel}-panel`).hidden = !open;
+  element(`#toggle-${panel}`).setAttribute('aria-expanded', String(open));
+}
+for (const panel of ['settings', 'results'] as const) {
+  element(`#toggle-${panel}`).addEventListener('click', () => {
+    const open = element(`#${panel}-panel`).hidden;
+    if (open && panelMedia.matches) togglePanel(panel === 'settings' ? 'results' : 'settings', false);
+    togglePanel(panel, open);
+  });
+  element(`#close-${panel}`).addEventListener('click', () => {
+    togglePanel(panel, false);
+    element(`#toggle-${panel}`).focus();
+  });
+}
+if (panelMedia.matches) {
+  togglePanel('settings', false);
+  togglePanel('results', false);
+}
+panelMedia.addEventListener('change', ({ matches }) => {
+  if (matches) togglePanel('results', false);
+});
+
+function renderProbeHud(readout: ProbeReadout | null): void {
+  const hud = document.querySelector<HTMLElement>('#probe-hud');
+  if (!hud) return;
+  if (!readout) {
+    hud.hidden = true;
+    return;
+  }
+  const coords = `坐标 (${readout.xMm.toFixed(0)}, ${readout.yMm.toFixed(0)}, ${readout.zMm.toFixed(0)}) mm`;
+  const parts: string[] = [];
+  if (readout.density != null) parts.push(`ρ=${readout.density.toFixed(2)}`);
+  if (readout.temperature != null) parts.push(`T=${readout.temperature.toFixed(0)}°C`);
+  if (readout.pressure != null) parts.push(`ΔP=${readout.pressure.toFixed(3)}Pa`);
+  if (readout.speed != null) parts.push(`|u|=${readout.speed.toFixed(3)}m/s`);
+  if (readout.bMag != null && storedConfig.heatingMode === 'induction') parts.push(`|B|=${readout.bMag.toFixed(2)}mT`);
+  if (readout.jMag != null && storedConfig.heatingMode === 'ecvi') parts.push(`|J|=${readout.jMag.toFixed(0)}A/m²`);
+  hud.innerHTML = `<div class="probe-head">${escapeHtml(coords)}</div><div class="probe-val">${escapeHtml(readout.activeLabel)}: ${escapeHtml(readout.activeValue)}</div><div class="probe-sub">${escapeHtml(parts.join(' · '))}</div>`;
+  const maxLeft = Math.max(16, window.innerWidth - 286);
+  const maxTop = Math.max(76, window.innerHeight - 110);
+  const left = Math.max(16, Math.min(maxLeft, readout.clientX + 18));
+  const top = Math.max(76, Math.min(maxTop, readout.clientY - 14));
+  hud.style.left = `${left}px`;
+  hud.style.top = `${top}px`;
+  hud.hidden = false;
+}
+
+let scene: FurnaceScene | null = null;
+try {
+  scene = new FurnaceScene(element('#viewport'));
+  scene.setProbeHandler(renderProbeHud);
+  scene.setContextHandlers(
+    () => toast('三维渲染上下文暂时丢失，正在等待 GPU 恢复...'),
+    () => toast('三维 WebGL 上下文已恢复'),
+  );
+} catch {
+  element('#viewport').innerHTML =
+    '<div class="webgl-error"><strong>三维视图需要 WebGL 支持</strong><p>请开启浏览器硬件加速，或使用支持 WebGL 的浏览器。</p><p>参数配置、二维物理场曲线与参数扫描仍可使用。</p></div>';
+}
+
+function toast(message: string): void {
+  const box = element('#toast');
+  box.textContent = message;
+  box.hidden = false;
+  window.clearTimeout(Number(box.dataset.timeout));
+  box.dataset.timeout = String(window.setTimeout(() => { box.hidden = true; }, 3500));
+}
+
+function persist(): void {
+  try {
+    localStorage.setItem(
+      'cvi-lab-v1',
+      JSON.stringify({ config: storedConfig, baseline: baselineConfig, arrangement, baselineArrangement }),
+    );
+  } catch {
+    toast('浏览器未允许本地保存，可使用「保存」下载 JSON 备份');
+  }
+}
+
+function arrangementKey(config: Config): string {
+  return JSON.stringify([
+    config.diameter,
+    config.height,
+    config.loadingDiameter,
+    config.layout,
+    config.layers,
+    config.thickness,
+    config.gap,
+    config.bore,
+    config.rings,
+    config.channels,
+    config.rows,
+    config.columns,
+    config.stagger,
+  ]);
+}
+
+function geometryKey(config: Config, arr: ArrangementObject[]): string {
+  return JSON.stringify([config.diameter, config.height, config.route, config.heatingMode, config.layout, arr]);
+}
+
+function readConfig(): Config {
+  const form = element<HTMLFormElement>('#config-form');
+  const data = new FormData(form);
+  const config = Object.fromEntries(data) as unknown as Config;
+  for (const key of Object.keys(DEFAULT) as (keyof Config)[]) {
+    if (typeof DEFAULT[key] === 'number') {
+      const input = form.elements.namedItem(key) as HTMLInputElement | null;
+      if (!input) continue;
+      const value = input.valueAsNumber;
+      if (input.disabled && !Number.isFinite(value)) continue;
+      if (!Number.isFinite(value)) throw new Error('请填写所有数值参数');
+      if (
+        input.disabled &&
+        (value < Number(input.min) || value > Number(input.max) || (input.step === '1' && !Number.isInteger(value)))
+      ) {
+        continue;
+      }
+      (config as unknown as Record<string, unknown>)[key] = value;
+    }
+  }
+  return validateConfig(config);
+}
+
+function updatePresetButtons(config: Config): void {
+  const sizeKey = `${Math.round(config.diameter)},${Math.round(config.height)}`;
+  document.querySelectorAll<HTMLButtonElement>('[data-size]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.size === sizeKey);
+  });
+}
+
+function setForm(config: Config): void {
+  const form = element<HTMLFormElement>('#config-form');
+  for (const [key, value] of Object.entries(config)) {
+    const input = form.elements.namedItem(key) as HTMLInputElement | HTMLSelectElement | null;
+    if (input) input.value = String(value);
+  }
+  document.querySelectorAll<HTMLButtonElement>('[data-layout]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.layout === config.layout);
+  });
+  updatePresetButtons(config);
+}
+
+function setFieldEnabled(form: HTMLFormElement, name: keyof Config, enabled: boolean): void {
+  const input = form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | null;
+  if (!input) return;
+  input.disabled = !enabled;
+  input.closest('.field')?.classList.toggle('inactive', !enabled);
+}
+
+function updateFieldAvailability(config: Config): void {
+  const form = element<HTMLFormElement>('#config-form');
+  const isInd = config.heatingMode === 'induction';
+  const isEcvi = config.heatingMode === 'ecvi';
+  setFieldEnabled(form, 'coilFrequency', isInd);
+  setFieldEnabled(form, 'coilCurrent', isInd);
+  setFieldEnabled(form, 'electrodeCurrent', isEcvi);
+
+  const rack = isRack(config);
+  setFieldEnabled(form, 'layers', config.layout !== 'single');
+  setFieldEnabled(form, 'gap', layerCount(config) > 1);
+  setFieldEnabled(form, 'bore', config.layout === 'channel');
+  setFieldEnabled(form, 'rings', config.layout === 'annular');
+  setFieldEnabled(form, 'channels', config.layout === 'annular' || rack);
+  setFieldEnabled(form, 'rows', rack);
+  setFieldEnabled(form, 'columns', rack);
+  setFieldEnabled(form, 'stagger', config.layout === 'staggered' && layerCount(config) > 1);
+
+  setFieldEnabled(form, 'fraction', config.gas !== 'argon');
+}
+
+const KIND_NAMES: Record<ArrangementObject['kind'], string> = {
+  felt: '碳毡',
+  tray: '支撑盘',
+  post: '立柱',
+  baffle: '均流板',
+  'heater-tube': '加热棒',
+  coil: '感应线圈',
+  electrode: '电极板',
+};
+
+function syncArrangementEditor(config: Config): void {
+  const sel = element<HTMLSelectElement>('#arrangement-object');
+  const prevId = selectedObjectId;
+  sel.innerHTML = arrangement
+    .map(
+      (item, idx) =>
+        `<option value="${escapeHtml(item.id)}">${idx + 1}. ${escapeHtml(KIND_NAMES[item.kind] ?? item.kind)} (${escapeHtml(item.id)})</option>`,
+    )
+    .join('');
+
+  if (!arrangement.some(o => o.id === prevId)) {
+    selectedObjectId = arrangement.find(o => o.role === 'porous')?.id ?? arrangement[0]?.id ?? '';
+  }
+  if (selectedObjectId) sel.value = selectedObjectId;
+
+  const selected = arrangement.find(o => o.id === selectedObjectId);
+  const arrFields = [
+    'x',
+    'y',
+    'z',
+    'rotationY',
+    'diameter',
+    'innerDiameter',
+    'width',
+    'depth',
+    'thickness',
+    'height',
+  ] as const;
+
+  for (const field of arrFields) {
+    const input = document.querySelector<HTMLInputElement>(`[data-arr-field="${field}"]`);
+    if (!input) continue;
+    const rawVal = selected ? selected[field] : undefined;
+    const applicable = Boolean(selected && typeof rawVal === 'number' && Number.isFinite(rawVal));
+    input.disabled = !applicable;
+    input.closest('.field')?.classList.toggle('inactive', !applicable);
+    input.value = applicable && typeof rawVal === 'number' ? String(Math.round(rawVal)) : '';
+  }
+
+  const { issues } = constrainArrangement(arrangement, config);
+  element('#arrangement-issues').textContent =
+    issues.length > 0 ? issues.map(i => i.message).join('；') : '装配位置处于有效反应区内，支持参数联动与自由调节。';
+  scene?.setSelectedObject(selectedObjectId);
+}
+
+function updateLabels(config: Config): void {
+  const layers = layerCount(config);
+  const loadH = loadingHeight(config);
+  const heatTag =
+    config.heatingMode === 'resistance'
+      ? '电阻加热'
+      : config.heatingMode === 'induction'
+        ? `感应 ${config.coilCurrent} A`
+        : `E-CVI ${config.electrodeCurrent} A`;
+  element('#furnace-dimensions').textContent = `Ø ${config.diameter} × ${config.height} mm · ${heatTag}`;
+  element('#scene-loading').textContent = `${layers} 组 · ${LAYOUT_NAMES[config.layout]} (装填高度 ${loadH} mm)`;
+  element('#loading-summary').textContent = `总装填高度 ${loadH} mm (${((loadH / config.height) * 100).toFixed(0)}% 炉高)`;
+
+  const routeNames: Record<Config['route'], string> = {
+    bottom: '底部均布进气 ↑ 顶部抽排',
+    top: '顶部喷淋进气 ↓ 底部抽排',
+    side: '左侧法兰进气 → 右侧抽排',
+  };
+  element('#flow-route').textContent = `${routeNames[config.route]} · ${config.gas}/${config.carrier}`;
+  element('#timeline-end').textContent = `${config.hours} h`;
+  element('#scene-title').textContent = `${config.temperature}°C · ${config.pressure} kPa · ${config.fraction}% ${config.gas} · ${config.flow} SLM`;
+  updatePresetButtons(config);
+}
+
+function updateLegend(): void {
+  const scale = element('#legend-scale');
+  if (renderStyle === 'realistic') {
+    element('#legend-title').textContent = '物理黑体辐射与致密表观';
+    scale.style.background = 'linear-gradient(to right, #1f232b, #5a2210, #d85a12, #ffb452, #fff1c9)';
+    element('#legend-min').textContent = '冷态';
+    element('#legend-mid').textContent = '850°C';
+    element('#legend-max').textContent = '白炽';
+    return;
+  }
+
+  const bounds = fieldBounds(result, mode, speciesView, frameIndex, emView);
+  element('#legend-title').textContent = bounds.label;
+  scale.style.background = colormapCssGradient(colormap);
+  const fmt = (v: number) => {
+    if (Math.abs(v) >= 100) return v.toFixed(0);
+    if (Math.abs(v) >= 10) return v.toFixed(1);
+    if (Math.abs(v) >= 0.5) return v.toFixed(2);
+    if (Math.abs(v) >= 0.01) return v.toFixed(3);
+    return v === 0 ? '0' : v.toFixed(4);
+  };
+  element('#legend-min').textContent = fmt(bounds.min);
+  element('#legend-mid').textContent = fmt((bounds.min + bounds.max) * 0.5);
+  element('#legend-max').textContent = fmt(bounds.max);
+}
+
+function updateDiagnosticsStrip(): void {
+  const d = result?.diagnostics;
+  const f = result?.frames?.[Math.min(frameIndex, (result?.frames?.length ?? 1) - 1)];
+  const fd = f?.diagnostics;
+
+  const dp = fd?.pressureDropPa ?? d?.pressureDropPa;
+  const eff = fd?.carbonEfficiency ?? d?.carbonEfficiencyPct;
+  const crust = d?.crustingRatio;
+  const thiele = fd?.meanThiele ?? d?.meanThiele;
+  const dt = fd?.feltDeltaTempC ?? d?.feltDeltaTempC;
+  const emPw = fd?.emPowerKw ?? d?.emPowerKw ?? 0;
+  const thPw = fd?.thermalPowerKw ?? d?.thermalPowerKw;
+  const pw = emPw > 0.001 ? emPw : thPw;
+
+  element('#diag-dp').textContent = dp != null ? (Math.abs(dp) < 1 ? `${dp.toFixed(3)} Pa` : `${dp.toFixed(1)} Pa`) : '--';
+  element('#diag-eff').textContent = eff != null ? `${eff.toFixed(1)}%` : '--';
+  element('#diag-crust').textContent = crust != null ? `${crust.toFixed(2)}×` : '--';
+  element('#diag-thiele').textContent = thiele != null ? `${thiele.toFixed(2)}` : '--';
+  element('#diag-dt').textContent = dt != null ? `${dt.toFixed(1)} °C` : '--';
+  element('#diag-power').textContent = pw != null ? `${pw.toFixed(2)} kW` : '--';
+
+  const convEl = document.querySelector<HTMLElement>('#diag-convergence');
+  if (convEl) {
+    if (d) {
+      const statusTag = d.converged === false ? '未完全收敛' : '稳态收敛';
+      const base = `${statusTag} · 质量残差 ${d.massImbalancePct.toFixed(2)}% · Re ${d.reynolds.toFixed(1)}`;
+      const ecviSuffix =
+        storedConfig.heatingMode === 'ecvi' && d.emApplicable
+          ? ` · U=${d.ecviVoltageV.toFixed(1)}V · R=${d.ecviResistanceOhm.toFixed(3)}Ω`
+          : '';
+      convEl.textContent = `${base}${ecviSuffix}`;
+      convEl.classList.toggle('is-ok', d.converged !== false);
+      convEl.classList.toggle('is-warn', d.converged === false);
+    } else {
+      convEl.textContent = '等待收敛诊断...';
+      convEl.classList.remove('is-ok', 'is-warn');
+    }
+  }
+}
+
+function renderResults(): void {
+  const host = element('#results-content');
+  if (view === 'sweep') {
+    host.innerHTML = sweepPanel(sweepResult, sweepState);
+    bindSweepEvents();
+    return;
+  }
+  if (!result) {
+    host.innerHTML = '<div class="compare-empty"><p>正在准备多物理场耦合求解结果...</p></div>';
+    return;
+  }
+  if (view === 'trend') host.innerHTML = chart(result, frameIndex, baseline);
+  else if (view === 'layers') host.innerHTML = layerTable(result, frameIndex);
+  else if (view === 'profile') host.innerHTML = profileChart(result, frameIndex);
+  else if (view === 'sensors') host.innerHTML = sensorTable(result);
+  else host.innerHTML = comparison(result, frameIndex, baseline);
+
+  if (view === 'compare') {
+    element('#pin-baseline')?.addEventListener('click', () => {
+      baselineConfig = { ...storedConfig };
+      baselineArrangement = arrangement.map(o => ({ ...o }));
+      baseline = result;
+      persist();
+      updateBaselineCount();
+      renderResults();
+      toast('已将当前耦合求解工况设为对照基准 A');
+    });
+    element('#clear-baseline')?.addEventListener('click', () => {
+      baselineConfig = null;
+      baselineArrangement = null;
+      baseline = null;
+      persist();
+      updateBaselineCount();
+      renderResults();
+    });
+  }
+}
+
+function bindSweepEvents(): void {
+  const paramSel = document.querySelector<HTMLSelectElement>('#sweep-param');
+  const minInput = document.querySelector<HTMLInputElement>('#sweep-min');
+  const maxInput = document.querySelector<HTMLInputElement>('#sweep-max');
+  const stepsInput = document.querySelector<HTMLInputElement>('#sweep-steps');
+  const runBtn = document.querySelector<HTMLButtonElement>('#run-sweep-btn');
+  const cancelBtn = document.querySelector<HTMLButtonElement>('#cancel-sweep-btn');
+
+  paramSel?.addEventListener('change', () => {
+    sweepState.parameter = paramSel.value;
+    const def = SWEEP_PARAMS.find(p => p.value === sweepState.parameter);
+    if (def) {
+      sweepState.minValue = def.defMin;
+      sweepState.maxValue = def.defMax;
+      if (minInput) minInput.value = String(def.defMin);
+      if (maxInput) maxInput.value = String(def.defMax);
+    }
+  });
+  minInput?.addEventListener('change', () => { sweepState.minValue = Number(minInput.value); });
+  maxInput?.addEventListener('change', () => { sweepState.maxValue = Number(maxInput.value); });
+  stepsInput?.addEventListener('change', () => {
+    sweepState.steps = Math.max(3, Math.min(11, Math.round(Number(stepsInput.value) || 6)));
+  });
+
+  cancelBtn?.addEventListener('click', () => {
+    activeSweepAbort?.abort();
+  });
+
+  runBtn?.addEventListener('click', async () => {
+    if (sweepState.running) return;
+    activeSweepAbort?.abort();
+    const sweepAbort = new AbortController();
+    activeSweepAbort = sweepAbort;
+
+    sweepState.parameter = paramSel?.value ?? sweepState.parameter;
+    sweepState.minValue = Number(minInput?.value ?? sweepState.minValue);
+    sweepState.maxValue = Number(maxInput?.value ?? sweepState.maxValue);
+    sweepState.steps = Math.max(3, Math.min(11, Math.round(Number(stepsInput?.value ?? sweepState.steps))));
+    sweepState.running = true;
+    sweepState.error = undefined;
+    sweepState.progressPct = 5;
+    sweepState.progressText = '正在初始化参数扫描...';
+    renderResults();
+    try {
+      const cfg = readConfig();
+      sweepResult = await runSweep(
+        cfg,
+        sweepState.parameter,
+        sweepState.minValue,
+        sweepState.maxValue,
+        sweepState.steps,
+        arrangement,
+        p => {
+          if (activeSweepAbort !== sweepAbort) return;
+          sweepState.progressPct = Math.round((p.completed / Math.max(p.total, 1)) * 100);
+          sweepState.progressText = `已完成 ${p.completed}/${p.total} 点 · 值=${p.value}`;
+          const bar = document.querySelector<HTMLElement>('#sweep-progress-fill');
+          const msg = document.querySelector<HTMLElement>('#results-content .field-hint');
+          if (bar && msg) {
+            bar.style.width = `${sweepState.progressPct}%`;
+            msg.textContent = sweepState.progressText;
+          } else {
+            renderResults();
+          }
+        },
+        sweepAbort.signal,
+      );
+      const label = SWEEP_PARAMS.find(p => p.value === sweepResult!.parameter)?.label ?? sweepResult.parameter;
+      toast(`参数扫描完成：推荐 ${label} = ${sweepResult.points[sweepResult.recommendedIndex]?.value}`);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        sweepState.error = undefined;
+        toast('已中止参数扫描');
+      } else {
+        sweepState.error = err instanceof Error ? err.message : '参数扫描请求失败';
+      }
+    } finally {
+      if (activeSweepAbort === sweepAbort) {
+        activeSweepAbort = null;
+      }
+      sweepState.running = false;
+      sweepState.progressPct = undefined;
+      sweepState.progressText = undefined;
+      renderResults();
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sweep-index]').forEach(row => {
+    row.addEventListener('click', () => {
+      const idx = Number(row.dataset.sweepIndex);
+      const pt = sweepResult?.points[idx];
+      if (!pt || !sweepResult) return;
+      applyConfigState(validateConfig(pt.config));
+      const label = SWEEP_PARAMS.find(p => p.value === sweepResult!.parameter)?.label ?? sweepResult.parameter;
+      toast(`已载入 ${label} = ${pt.value}，正在执行完整耦合求解`);
+      startSimulation();
+    });
+  });
+}
+
+function updateBaselineCount(): void {
+  element('#comparison-count').textContent = baseline ? ' · 1' : '';
+}
+
+function updateFrame(): void {
+  element<HTMLInputElement>('#timeline').value = String(frameIndex);
+  if (!result || result.frames.length === 0) {
+    element('#current-time').textContent = ((frameIndex / 60) * storedConfig.hours).toFixed(1);
+    return;
+  }
+
+  const frame = result.frames[Math.min(frameIndex, result.frames.length - 1)] ?? result.frames[0];
+  element('#current-time').textContent = frame.time.toFixed(1);
+  element('#playback-stage').textContent = dirty
+    ? 'h / 参数待重算'
+    : frameIndex === 60
+      ? 'h / 终态'
+      : `h / ${(frameIndex / 60 * 100).toFixed(0)}%`;
+
+  element('#metric-density').textContent = frame.mean.toFixed(3);
+  const deltaD = frame.mean - result.config.initialDensity;
+  element('#density-change').textContent = `较初始 +${deltaD.toFixed(3)} g/cm³`;
+  element('#metric-uniformity').textContent = frame.uniformity.toFixed(1);
+  element('#metric-gain').textContent = frame.gain.toFixed(0);
+  element('#mass-description').textContent = `初始碳毡 ${result.initialMass.toFixed(0)} g`;
+  element('#metric-porosity').textContent = frame.porosity.toFixed(1);
+  element('#scene-status').textContent = `${
+    result.engine === 'python-fvm-coupled' ? 'Python FVM' : '离线核'
+  } · 平均 ${frame.mean.toFixed(3)} g/cm³ · 均匀 ${frame.uniformity.toFixed(1)}%`;
+
+  updateDiagnosticsStrip();
+  updateLegend();
+  scene?.setFrame(frame, mode, frameIndex);
+  if (view !== 'sweep') {
+    renderResults();
+  }
+}
+
+function syncPreviewGeometry(config: Config): void {
+  const nextGeom = geometryKey(config, arrangement);
+  if (nextGeom === currentGeometry) return;
+  currentGeometry = nextGeom;
+  const cells = createCells(config);
+  scene?.setLoading(config, cells, arrangement);
+}
+
+function applyConfigState(
+  cfg: Config,
+  arr?: ArrangementObject[],
+  opts?: { resetViewOverrides?: boolean; recipeId?: string },
+): void {
+  formRevision++;
+  storedConfig = cfg;
+  arrangementBasis = arrangementKey(cfg);
+  arrangement = arr ? arr : generateArrangement(cfg);
+  dirty = true;
+  element('#form-error').hidden = true;
+  setForm(cfg);
+
+  const recipeSel = document.querySelector<HTMLSelectElement>('#process-recipe');
+  if (recipeSel) recipeSel.value = opts?.recipeId ?? '';
+
+  updateFieldAvailability(cfg);
+  emView = cfg.heatingMode === 'ecvi' ? 'j' : 'b';
+  scene?.setEmView(emView);
+  if (opts?.resetViewOverrides) {
+    manualSlice = false;
+    manualColormap = false;
+  }
+  syncSubbars();
+  applyAutoSliceAndColormap();
+  syncArrangementEditor(cfg);
+  updateLabels(cfg);
+  syncPreviewGeometry(cfg);
+  updateFrame();
+  persist();
+}
+
+function onFormChanged(ev?: Event): void {
+  if (ev?.target instanceof HTMLElement && ev.target.id === 'process-recipe') return;
+  formRevision++;
+  const recipeSel = document.querySelector<HTMLSelectElement>('#process-recipe');
+  if (recipeSel) recipeSel.value = '';
+  try {
+    const cfg = readConfig();
+    const newArrKey = arrangementKey(cfg);
+    if (newArrKey !== arrangementBasis) {
+      arrangementBasis = newArrKey;
+      arrangement = generateArrangement(cfg);
+      syncArrangementEditor(cfg);
+    }
+    const prevHeating = storedConfig.heatingMode;
+    storedConfig = cfg;
+    if (cfg.heatingMode !== prevHeating) {
+      emView = cfg.heatingMode === 'ecvi' ? 'j' : 'b';
+      scene?.setEmView(emView);
+      syncSubbars();
+      if (mode === 'magnetic' && !manualColormap) {
+        colormap = defaultColormapForView(mode, cfg.heatingMode);
+        element<HTMLSelectElement>('#colormap-select').value = colormap;
+        scene?.setColormap(colormap);
+      }
+    }
+    dirty = true;
+    element('#form-error').hidden = true;
+    updateFieldAvailability(cfg);
+    updateLabels(cfg);
+    syncPreviewGeometry(cfg);
+    updateFrame();
+    persist();
+    element('#calculation-status').textContent = '参数已调整，点击「运行耦合仿真」更新结果';
+    element('#calculation-status').classList.add('pending');
+  } catch (err) {
+    element('#form-error').textContent = err instanceof Error ? err.message : '参数无效';
+    element('#form-error').hidden = false;
+  }
+}
+
+async function startSimulation(): Promise<void> {
+  let cfg: Config;
+  try {
+    cfg = readConfig();
+  } catch (err) {
+    element('#form-error').textContent = err instanceof Error ? err.message : '参数校验失败';
+    element('#form-error').hidden = false;
+    return;
+  }
+
+  activeSimAbort?.abort();
+  const controller = new AbortController();
+  activeSimAbort = controller;
+
+  storedConfig = cfg;
+  dirty = false;
+  const runId = ++simRunCounter;
+  const revAtStart = formRevision;
+
+  element('#form-error').hidden = true;
+  element('#progress-wrap').hidden = false;
+  element('#progress-fill').style.width = '5%';
+  const statusEl = element('#calculation-status');
+  statusEl.textContent = '正在启动多物理场双向耦合求解...';
+  statusEl.classList.add('pending');
+  const runBtn = element<HTMLButtonElement>('#run-simulation');
+  const cancelBtn = element<HTMLButtonElement>('#cancel-simulation');
+  runBtn.disabled = true;
+  cancelBtn.hidden = false;
+
+  syncPreviewGeometry(cfg);
+
+  try {
+    const sim = await calculate(
+      cfg,
+      arrangement,
+      prog => {
+        if (runId !== simRunCounter) return;
+        const pct = Math.max(5, Math.min(100, Math.round((prog.step / Math.max(prog.totalSteps, 1)) * 100)));
+        element('#progress-fill').style.width = `${pct}%`;
+        statusEl.textContent = `耦合步 ${prog.step}/${prog.totalSteps} · ${prog.timeHours.toFixed(1)} h · ρ=${prog.meanDensity.toFixed(3)}`;
+      },
+      controller.signal,
+    );
+    if (runId !== simRunCounter) return;
+
+    result = sim;
+    updateEngineBadge(sim.engine === 'python-fvm-coupled', sim.engine);
+    const engineTag =
+      sim.solverModeUsed === '3d' ? '全 3D FVM' : sim.solverModeUsed === 'axisymmetric' ? '2D-RZ FVM' : 'Worker';
+    const isHit = Boolean(sim.diagnostics?.cacheHit);
+    element('#result-meta').textContent = isHit
+      ? `${engineTag} · 缓存命中`
+      : `${engineTag} · ${(sim.elapsedMs ?? 0).toFixed(0)} ms`;
+    scene?.setSimulation(sim);
+    scene?.setSensors(sim.sensors, sensorsVisible);
+    scene?.setStreamlinesVisible(streamlinesVisible);
+
+    frameIndex = 60;
+    updateFrame();
+
+    element('#progress-fill').style.width = '100%';
+    statusEl.textContent =
+      formRevision === revAtStart
+        ? isHit
+          ? '耦合求解完成 (缓存命中)'
+          : `耦合求解完成 (${(sim.elapsedMs ?? 0).toFixed(0)} ms)`
+        : '求解完成（表单有未运行改动）';
+    statusEl.classList.toggle('pending', formRevision !== revAtStart);
+    persist();
+  } catch (err) {
+    if (runId !== simRunCounter) return;
+    if (err instanceof Error && err.name === 'AbortError') {
+      element('#form-error').hidden = true;
+      statusEl.textContent = '求解已中止';
+      statusEl.classList.remove('pending');
+    } else {
+      element('#form-error').textContent = err instanceof Error ? err.message : '耦合仿真执行失败';
+      element('#form-error').hidden = false;
+      statusEl.textContent = '求解中断';
+    }
+  } finally {
+    if (activeSimAbort === controller) {
+      activeSimAbort = null;
+    }
+    if (runId === simRunCounter) {
+      runBtn.disabled = false;
+      cancelBtn.hidden = true;
+      window.setTimeout(() => {
+        if (runId === simRunCounter) element('#progress-wrap').hidden = true;
+      }, 650);
+    }
+  }
+}
+
+function updateEngineBadge(online: boolean, engineName?: string): void {
+  const badge = element('#engine-badge');
+  badge.textContent = online ? 'Python FVM 在线' : engineName === 'worker-reduced' ? '离线 Worker 核' : '离线模式';
+  badge.classList.toggle('online', online);
+  badge.classList.toggle('offline', !online);
+}
+
+// Furnace size presets
+document.querySelectorAll<HTMLButtonElement>('[data-size]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const [dStr, hStr] = (btn.dataset.size ?? '').split(',');
+    const d = Number(dStr);
+    const h = Number(hStr);
+    if (!d || !h) return;
+    const form = element<HTMLFormElement>('#config-form');
+    (form.elements.namedItem('diameter') as HTMLInputElement).value = String(d);
+    (form.elements.namedItem('height') as HTMLInputElement).value = String(h);
+    onFormChanged();
+  });
+});
+
+// Layout segmented buttons
+document.querySelectorAll<HTMLButtonElement>('[data-layout]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const form = element<HTMLFormElement>('#config-form');
+    (form.elements.namedItem('layout') as HTMLInputElement).value = btn.dataset.layout!;
+    document.querySelectorAll('[data-layout]').forEach(b => b.classList.toggle('active', b === btn));
+    onFormChanged();
+  });
+});
+
+// Arrangement editing
+element('#arrangement-object').addEventListener('change', e => {
+  selectedObjectId = (e.target as HTMLSelectElement).value;
+  syncArrangementEditor(storedConfig);
+});
+document.querySelectorAll<HTMLInputElement>('[data-arr-field]').forEach(input => {
+  input.addEventListener('change', () => {
+    if (!selectedObjectId) return;
+    const field = input.dataset.arrField as keyof ArrangementObject;
+    const val = Number(input.value);
+    if (!Number.isFinite(val)) return;
+    const moved = moveArrangementObject(arrangement, selectedObjectId, { [field]: val } as Partial<ArrangementObject>);
+    const constrained = constrainArrangement(moved, storedConfig);
+    arrangement = constrained.objects;
+    syncArrangementEditor(storedConfig);
+    dirty = true;
+    syncPreviewGeometry(storedConfig);
+    updateFrame();
+    persist();
+  });
+});
+element('#arrangement-reset').addEventListener('click', () => {
+  arrangement = generateArrangement(storedConfig);
+  syncArrangementEditor(storedConfig);
+  syncPreviewGeometry(storedConfig);
+  updateFrame();
+  persist();
+  toast('已按当前预设重建内部碳毡与工装排布');
+});
+
+// Form events, recipe selection & config import/export
+element('#config-form').addEventListener('change', onFormChanged);
+element('#run-simulation').addEventListener('click', () => startSimulation());
+element('#cancel-simulation').addEventListener('click', () => {
+  activeSimAbort?.abort();
+});
+
+element<HTMLSelectElement>('#process-recipe').addEventListener('change', e => {
+  e.stopPropagation();
+  const sel = e.target as HTMLSelectElement;
+  const recipe = PROCESS_RECIPES.find(r => r.id === sel.value);
+  if (!recipe) return;
+  applyConfigState(validateConfig(recipe.config), undefined, {
+    resetViewOverrides: true,
+    recipeId: recipe.id,
+  });
+  toast(`已载入配方：${recipe.name}`);
+  startSimulation();
+});
+
+element('#defaults').addEventListener('click', () => {
+  applyConfigState({ ...DEFAULT }, undefined, {
+    resetViewOverrides: true,
+    recipeId: 'standard-ch4',
+  });
+  startSimulation();
+  toast('已恢复默认标准甲烷 CVI 工况');
+});
+
+element('#export-config').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify({ config: storedConfig, arrangement }, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `cvi-case-${storedConfig.gas}-${storedConfig.temperature}C.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
+element('#import').addEventListener('click', () => element<HTMLInputElement>('#file-input').click());
+element<HTMLInputElement>('#file-input').addEventListener('change', async e => {
+  const file = (e.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    const cfg = validateConfig(parsed.config ?? parsed);
+    const customArr = sanitizeArrangement(parsed.arrangement) ?? undefined;
+    applyConfigState(cfg, customArr, { resetViewOverrides: true });
+    startSimulation();
+    toast('已导入并求解外部工况配置文件');
+  } catch {
+    toast('导入失败：JSON 格式或字段范围不合法');
+  } finally {
+    (e.target as HTMLInputElement).value = '';
+  }
+});
+
+function defaultColormapForView(viewMode: ViewMode, heating: Config['heatingMode']): ColormapName {
+  if (viewMode === 'temperature') return 'inferno';
+  if (viewMode === 'pressure' || viewMode === 'flow') return 'turbo';
+  if (viewMode === 'porosity') return 'plasma';
+  if (viewMode === 'magnetic') return heating === 'ecvi' ? 'turbo' : 'plasma';
+  return 'viridis';
+}
+
+function syncSubbars(): void {
+  element('#species-subbar').hidden = mode !== 'species';
+  const showEm = mode === 'magnetic' && storedConfig.heatingMode !== 'resistance';
+  element('#em-subbar').hidden = !showEm;
+  document.querySelectorAll<HTMLButtonElement>('[data-em]').forEach(b => {
+    b.classList.toggle('active', b.dataset.em === emView);
+  });
+}
+
+function applyAutoSliceAndColormap(): void {
+  if (!manualColormap) {
+    colormap = defaultColormapForView(mode, storedConfig.heatingMode);
+    element<HTMLSelectElement>('#colormap-select').value = colormap;
+    scene?.setColormap(colormap);
+  }
+  const isChamberField =
+    mode === 'temperature' || mode === 'pressure' || mode === 'species' || mode === 'magnetic' || mode === 'flow';
+  if (!manualSlice && !cutaway) {
+    const nextAxis: SliceAxis = isChamberField ? 'xy' : 'none';
+    if (nextAxis !== sliceAxis) {
+      sliceAxis = nextAxis;
+      sliceOffset = 0;
+      const sel = element<HTMLSelectElement>('#slice-axis');
+      const slider = element<HTMLInputElement>('#slice-offset');
+      sel.value = sliceAxis;
+      slider.value = '0';
+      slider.hidden = sliceAxis === 'none';
+      scene?.setSlice(sliceAxis, sliceOffset);
+    }
+  }
+}
+
+// View Tabs, Species/EM Bars & Scene Controls
+document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    mode = btn.dataset.view as ViewMode;
+    document.querySelectorAll('[data-view]').forEach(b => {
+      const act = b === btn;
+      b.classList.toggle('active', act);
+      b.setAttribute('aria-selected', String(act));
+    });
+    if (mode === 'magnetic') {
+      emView = storedConfig.heatingMode === 'ecvi' ? 'j' : 'b';
+      scene?.setEmView(emView);
+    }
+    syncSubbars();
+    if (mode !== 'density' && mode !== 'porosity' && renderStyle === 'realistic') {
+      renderStyle = 'scientific';
+      document.querySelectorAll('[data-render-style]').forEach(b =>
+        b.classList.toggle('active', (b as HTMLButtonElement).dataset.renderStyle === 'scientific'),
+      );
+      scene?.setRenderStyle('scientific');
+    }
+    applyAutoSliceAndColormap();
+    updateLegend();
+    if (result) updateFrame();
+  });
+});
+
+document.querySelectorAll<HTMLButtonElement>('[data-species]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    speciesView = btn.dataset.species as SpeciesView;
+    document.querySelectorAll('[data-species]').forEach(b => b.classList.toggle('active', b === btn));
+    scene?.setSpeciesView(speciesView);
+    updateLegend();
+  });
+});
+
+document.querySelectorAll<HTMLButtonElement>('[data-em]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    emView = btn.dataset.em as EmView;
+    document.querySelectorAll('[data-em]').forEach(b => b.classList.toggle('active', b === btn));
+    scene?.setEmView(emView);
+    updateLegend();
+  });
+});
+
+document.querySelectorAll<HTMLButtonElement>('[data-render-style]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    renderStyle = btn.dataset.renderStyle as RenderStyle;
+    document.querySelectorAll('[data-render-style]').forEach(b => b.classList.toggle('active', b === btn));
+    scene?.setRenderStyle(renderStyle);
+    updateLegend();
+  });
+});
+
+element<HTMLSelectElement>('#colormap-select').addEventListener('change', e => {
+  manualColormap = true;
+  colormap = (e.target as HTMLSelectElement).value as ColormapName;
+  scene?.setColormap(colormap);
+  updateLegend();
+});
+
+const sliceAxisSelect = element<HTMLSelectElement>('#slice-axis');
+const sliceOffsetSlider = element<HTMLInputElement>('#slice-offset');
+sliceAxisSelect.addEventListener('change', () => {
+  manualSlice = true;
+  sliceAxis = sliceAxisSelect.value as SliceAxis;
+  sliceOffsetSlider.hidden = sliceAxis === 'none';
+  scene?.setSlice(sliceAxis, sliceOffset);
+});
+sliceOffsetSlider.addEventListener('input', () => {
+  manualSlice = true;
+  sliceOffset = Number(sliceOffsetSlider.value);
+  scene?.setSlice(sliceAxis, sliceOffset);
+});
+
+element('#toggle-streamlines').addEventListener('click', () => {
+  streamlinesVisible = !streamlinesVisible;
+  const btn = element('#toggle-streamlines');
+  btn.classList.toggle('is-active', streamlinesVisible);
+  btn.setAttribute('aria-pressed', String(streamlinesVisible));
+  scene?.setStreamlinesVisible(streamlinesVisible);
+});
+
+element('#toggle-sensors').addEventListener('click', () => {
+  sensorsVisible = !sensorsVisible;
+  const btn = element('#toggle-sensors');
+  btn.classList.toggle('is-active', sensorsVisible);
+  btn.setAttribute('aria-pressed', String(sensorsVisible));
+  scene?.setSensors(result?.sensors, sensorsVisible);
+});
+
+element('#cutaway').addEventListener('click', () => {
+  cutaway = !cutaway;
+  const btn = element('#cutaway');
+  btn.classList.toggle('is-active', cutaway);
+  btn.setAttribute('aria-pressed', String(cutaway));
+  scene?.setCutaway(cutaway);
+  if (cutaway && sliceAxis === 'none') {
+    sliceAxis = 'xy';
+    sliceOffset = 0;
+    sliceAxisSelect.value = 'xy';
+    sliceOffsetSlider.value = '0';
+    sliceOffsetSlider.hidden = false;
+  } else if (!cutaway && sliceAxis === 'xy' && Math.abs(sliceOffset) < 1e-4 && !manualSlice) {
+    const isChamberField =
+      mode === 'temperature' || mode === 'pressure' || mode === 'species' || mode === 'magnetic' || mode === 'flow';
+    if (!isChamberField) {
+      sliceAxis = 'none';
+      sliceAxisSelect.value = 'none';
+      sliceOffsetSlider.hidden = true;
+    }
+  }
+});
+
+const cameraPresetSelect = element<HTMLSelectElement>('#camera-preset');
+cameraPresetSelect.addEventListener('change', () => {
+  scene?.setCameraPreset(cameraPresetSelect.value as CameraPreset);
+});
+
+element('#reset-camera').addEventListener('click', () => {
+  cameraPresetSelect.value = 'iso';
+  scene?.reset();
+});
+
+element('#snapshot').addEventListener('click', () => {
+  if (!scene) return;
+  const a = document.createElement('a');
+  a.href = scene.capture();
+  a.download = `cvi-furnace-${mode}-${storedConfig.temperature}C.png`;
+  a.click();
+});
+
+// Result Tabs & CSV / Report Export
+document.querySelectorAll<HTMLButtonElement>('[data-result]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    view = btn.dataset.result as typeof view;
+    document.querySelectorAll('[data-result]').forEach(b => {
+      const act = b === btn;
+      b.classList.toggle('active', act);
+      b.setAttribute('aria-selected', String(act));
+    });
+    renderResults();
+  });
+});
+
+element('#export-csv').addEventListener('click', () => {
+  if (!result) return;
+  const lines = [
+    'Time(h),MeanDensity(g/cm3),Uniformity(%),Gain(g),Porosity(%),SuppliedC(g),ConsumedC(g),PressureDrop(Pa),MeanThiele,FeltTemp(C),EMPower(kW)',
+  ];
+  for (const f of result.frames) {
+    const fd = f.diagnostics;
+    lines.push(
+      [
+        f.time,
+        f.mean.toFixed(4),
+        f.uniformity.toFixed(2),
+        f.gain.toFixed(2),
+        f.porosity.toFixed(2),
+        f.suppliedCarbon.toFixed(2),
+        f.consumedCarbon.toFixed(2),
+        fd ? fd.pressureDropPa.toFixed(3) : '',
+        fd ? fd.meanThiele.toFixed(3) : '',
+        fd ? fd.feltMeanTempC.toFixed(1) : '',
+        fd ? fd.emPowerKw.toFixed(3) : '',
+      ].join(','),
+    );
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `cvi-diagnostics-${storedConfig.gas}-${storedConfig.temperature}C.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
+element('#export-report').addEventListener('click', () => {
+  if (!result) {
+    toast('请先完成仿真求解再导出工程报告');
+    return;
+  }
+  const html = generateEngineeringReportHtml(result, frameIndex, scene?.capture());
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `cvi-report-${storedConfig.heatingMode}-${storedConfig.temperature}C.html`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast('已导出独立工程仿真报告 (HTML)');
+});
+
+// Playback & Timeline
+const playBtn = element<HTMLButtonElement>('#play');
+function stopPlayback(): void {
+  playing = false;
+  window.clearInterval(playTimer);
+  playBtn.innerHTML = icon('play');
+  playBtn.setAttribute('aria-label', '播放时间演化');
+}
+playBtn.addEventListener('click', () => {
+  if (playing) {
+    stopPlayback();
+    return;
+  }
+  if (frameIndex >= 60) frameIndex = 0;
+  playing = true;
+  playBtn.innerHTML = icon('pause');
+  playBtn.setAttribute('aria-label', '暂停演化播放');
+  playTimer = window.setInterval(() => {
+    frameIndex++;
+    if (frameIndex > 60) {
+      frameIndex = 60;
+      stopPlayback();
+      return;
+    }
+    updateFrame();
+  }, 110);
+});
+
+element<HTMLInputElement>('#timeline').addEventListener('input', e => {
+  if (playing) stopPlayback();
+  frameIndex = Number((e.target as HTMLInputElement).value);
+  updateFrame();
+});
+
+// Info Dialog
+const dialog = element<HTMLDialogElement>('#info-dialog');
+element('#model-info').addEventListener('click', () => dialog.showModal());
+element('#model-info-footer').addEventListener('click', () => dialog.showModal());
+element('#close-dialog').addEventListener('click', () => dialog.close());
+
+// Keyboard Shortcuts (ignored inside inputs/selects/modals or when modifiers held)
+const SHORTCUT_VIEWS: ViewMode[] = ['density', 'porosity', 'temperature', 'pressure', 'species', 'magnetic', 'flow'];
+window.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || dialog.open) return;
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+  if (e.code === 'Space') {
+    e.preventDefault();
+    playBtn.click();
+  } else if (e.key === 'r' || e.key === 'R') {
+    element<HTMLButtonElement>('#reset-camera').click();
+  } else if (e.key === 'c' || e.key === 'C') {
+    element<HTMLButtonElement>('#cutaway').click();
+  } else if (e.key >= '1' && e.key <= '7') {
+    const targetMode = SHORTCUT_VIEWS[Number(e.key) - 1];
+    document.querySelector<HTMLButtonElement>(`[data-view="${targetMode}"]`)?.click();
+  }
+});
+
+// Initial Setup & First Calculation
+const initialRecipe = PROCESS_RECIPES.find(r => JSON.stringify(r.config) === JSON.stringify(storedConfig));
+const recipeSelect = document.querySelector<HTMLSelectElement>('#process-recipe');
+if (recipeSelect) recipeSelect.value = initialRecipe?.id ?? '';
+
+updateFieldAvailability(storedConfig);
+syncSubbars();
+syncArrangementEditor(storedConfig);
+updateLabels(storedConfig);
+updateBaselineCount();
+syncPreviewGeometry(storedConfig);
+updateLegend();
+
+(async () => {
+  const health = await checkBackendHealth();
+  updateEngineBadge(health.online, health.engine);
+  if (baselineConfig) {
+    baselineGeneration++;
+    const bgGen = baselineGeneration;
+    calculate(baselineConfig, baselineArrangement ?? undefined)
+      .then(b => {
+        if (bgGen === baselineGeneration) {
+          baseline = b;
+          updateBaselineCount();
+          renderResults();
+        }
+      })
+      .catch(() => {});
+  }
+  await startSimulation();
+})();

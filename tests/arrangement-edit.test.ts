@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { generateArrangement } from '../src/arrangement.ts';
+import { constrainArrangement, moveArrangementObject, sanitizeArrangement } from '../src/physics/arrangement-edit.ts';
+import { DEFAULT } from '../src/model.ts';
+
+test('free arrangement edits are clamped inside the furnace', () => {
+  const objects = generateArrangement(DEFAULT);
+  const moved = moveArrangementObject(objects, 'felt-0', { x: 9999, y: -9999 });
+  const result = constrainArrangement(moved, DEFAULT);
+  const felt = result.objects.find(item => item.id === 'felt-0')!;
+  assert.ok(Math.hypot(felt.x, felt.z) < DEFAULT.diameter / 2);
+  assert.ok(Math.abs(felt.y) <= DEFAULT.height / 2);
+  assert.ok(result.issues.length >= 2);
+});
+
+test('overlapping porous pieces are reported instead of silently accepted', () => {
+  const objects = generateArrangement(DEFAULT);
+  const moved = moveArrangementObject(objects, 'felt-1', { y: objects.find(item => item.id === 'felt-0')!.y });
+  const result = constrainArrangement(moved, DEFAULT);
+  assert.ok(result.issues.some(issue => issue.message.includes('重叠')));
+});
+
+test('serialized arrangements are validated before use', () => {
+  const valid = sanitizeArrangement(generateArrangement(DEFAULT));
+  assert.equal(valid?.length, generateArrangement(DEFAULT).length);
+  assert.equal(sanitizeArrangement([{ id: 'bad' }]), null);
+  assert.equal(sanitizeArrangement('not-an-array'), null);
+});
