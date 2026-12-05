@@ -14,6 +14,9 @@ export interface FlowBoundary {
   axis: 'x' | 'y' | 'z';
   inletAt: 'min' | 'max';
   inletVelocity: number;
+  // Optional localized port positions in fractional plane coordinates [0,1].
+  inletA?: number; inletB?: number; outletA?: number; outletB?: number;
+  inletRadiusA?: number; inletRadiusB?: number; outletRadiusA?: number; outletRadiusB?: number;
 }
 
 export interface FlowResult {
@@ -79,11 +82,29 @@ export class LatticeBoltzmannFlow {
     // Wind-tunnel boundary: both planes carry the same directed velocity. This simple
     // continuation boundary avoids reflecting the outlet plane back into a closed cavity.
     for (const plane of [inletPlane, outletPlane]) {
-      for (let a = 0; a < (boundary.axis === 'x' ? this.ny : this.nx); a++) {
-        for (let b = 0; b < (boundary.axis === 'z' ? this.ny : this.nz); b++) {
-          const x = boundary.axis === 'x' ? plane : a;
+      const isInlet = plane === inletPlane;
+      const aMax = boundary.axis === 'x' ? this.ny : this.nx;
+      const bMax = boundary.axis === 'z' ? this.ny : this.nz;
+      const centerA = isInlet ? boundary.inletA : boundary.outletA;
+      const centerB = isInlet ? boundary.inletB : boundary.outletB;
+      const radiusA = isInlet ? boundary.inletRadiusA : boundary.outletRadiusA;
+      const radiusB = isInlet ? boundary.inletRadiusB : boundary.outletRadiusB;
+      for (let a = 0; a < aMax; a++) {
+        for (let b = 0; b < bMax; b++) {
+          if (centerA != null && centerB != null) {
+            const fa = aMax > 1 ? a / (aMax - 1) : 0.5;
+            const fb = bMax > 1 ? b / (bMax - 1) : 0.5;
+            const ra = Math.max(radiusA ?? 0.18, 1 / Math.max(aMax - 1, 1));
+            const rb = Math.max(radiusB ?? 0.18, 1 / Math.max(bMax - 1, 1));
+            if (((fa - centerA) / ra) ** 2 + ((fb - centerB) / rb) ** 2 > 1) continue;
+          }
+          let x = boundary.axis === 'x' ? plane : a;
           const y = boundary.axis === 'y' ? plane : (boundary.axis === 'x' ? a : b);
           const z = boundary.axis === 'z' ? plane : b;
+          if (boundary.axis === 'x') {
+            const indices = Array.from({ length: this.nx }, (_, i) => isInlet ? i : this.nx - 1 - i);
+            x = indices.find(ix => !this.solid[this.cellIndex(ix, y, z)]) ?? plane;
+          }
           const cell = this.cellIndex(x, y, z);
           if (this.solid[cell]) continue;
           const ux = boundary.axis === 'x' ? sign * boundary.inletVelocity : 0;
@@ -146,9 +167,14 @@ export class LatticeBoltzmannFlow {
       let total = 0;
       for (let a = 0; a < (boundary.axis === 'x' ? this.ny : this.nx); a++) {
         for (let b = 0; b < (boundary.axis === 'z' ? this.ny : this.nz); b++) {
-          const x = boundary.axis === 'x' ? plane : a;
+          let x = boundary.axis === 'x' ? plane : a;
           const y = boundary.axis === 'y' ? plane : (boundary.axis === 'x' ? a : b);
           const z = boundary.axis === 'z' ? plane : b;
+          if (boundary.axis === 'x') {
+            const inward = plane === 0 ? 1 : -1;
+            while (x >= 0 && x < this.nx && this.solid[this.cellIndex(x, y, z)]) x += inward;
+          }
+          if (x < 0 || x >= this.nx) continue;
           const cell = this.cellIndex(x, y, z);
           if (!this.solid[cell]) total += this.velocity[cell * 3 + { x: 0, y: 1, z: 2 }[boundary.axis]];
         }

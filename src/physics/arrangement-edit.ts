@@ -9,6 +9,29 @@ export function objectRadius(item: ArrangementObject): number {
   return Math.hypot(item.width ?? 0, item.depth ?? 0) / 2;
 }
 
+
+function maxRadialExtent(item: ArrangementObject, x = item.x, z = item.z): number {
+  if (item.shape === 'cylinder' || item.shape === 'annulus' || item.shape === 'grate-disc') {
+    return Math.hypot(x, z) + (item.diameter ?? 0) / 2;
+  }
+  const hw = (item.width ?? 0) / 2;
+  const hd = (item.depth ?? 0) / 2;
+  const angle = item.rotationY * Math.PI / 180;
+  const ca = Math.cos(angle);
+  const sa = Math.sin(angle);
+  const cornerRadius = (lx: number, lz: number) => {
+    const rx = lx * ca - lz * sa;
+    const rz = lx * sa + lz * ca;
+    return Math.hypot(x + rx, z + rz);
+  };
+  return Math.max(
+    cornerRadius(-hw, -hd),
+    cornerRadius(-hw, hd),
+    cornerRadius(hw, -hd),
+    cornerRadius(hw, hd),
+  );
+}
+
 export function verticalSizeOf(item: ArrangementObject): number {
   return item.thickness ?? item.height ?? 0;
 }
@@ -21,17 +44,45 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
   const issues: ArrangementEditIssue[] = [];
   const constrained = objects.map(source => {
     const item = { ...source };
-    const horizontal = objectRadius(item);
-    const centreRadius = Math.hypot(item.x, item.z);
-    const maxCentre = Math.max(0, radius - horizontal - 2);
-    if (horizontal >= radius) {
-      issues.push({ objectId: item.id, message: '物件水平尺寸超过炉膛' });
-    } else if (centreRadius > maxCentre) {
-      const scale = maxCentre / centreRadius;
-      item.x *= scale; item.z *= scale;
+    let horizontal = objectRadius(item);
+    const maxHorizontal = Math.max(1, radius);
+    if (horizontal > maxHorizontal) {
+      const scale = maxHorizontal / horizontal;
+      if (item.shape === 'cylinder' || item.shape === 'annulus' || item.shape === 'grate-disc') {
+        if (item.diameter !== undefined) item.diameter *= scale;
+        if (item.innerDiameter !== undefined) item.innerDiameter *= scale;
+      } else {
+        if (item.width !== undefined) item.width *= scale;
+        if (item.depth !== undefined) item.depth *= scale;
+      }
+      horizontal = objectRadius(item);
+      issues.push({ objectId: item.id, message: '物件水平尺寸已缩放至炉膛内' });
+    }
+    let vertical = verticalSizeOf(item);
+    const maxVertical = Math.max(1, config.height);
+    if (vertical > maxVertical) {
+      const scale = maxVertical / vertical;
+      if (item.thickness !== undefined) item.thickness *= scale;
+      else if (item.height !== undefined) item.height *= scale;
+      vertical = verticalSizeOf(item);
+      issues.push({ objectId: item.id, message: '物件高度已缩放至炉膛内' });
+    }
+    if (maxRadialExtent(item) > radius + 1e-6) {
+      const centreRadius = Math.hypot(item.x, item.z);
+      if (centreRadius <= 1e-9) {
+        item.x = 0; item.z = 0;
+      } else {
+        let low = 0;
+        let high = 1;
+        for (let iter = 0; iter < 40; iter++) {
+          const mid = (low + high) / 2;
+          if (maxRadialExtent(item, item.x * mid, item.z * mid) <= radius - 1e-6) low = mid;
+          else high = mid;
+        }
+        item.x *= low; item.z *= low;
+      }
       issues.push({ objectId: item.id, message: '水平位置已限制在炉膛内' });
     }
-    const vertical = verticalSizeOf(item);
     const maxY = Math.max(0, halfHeight - vertical / 2);
     if (Math.abs(item.y) > maxY) {
       item.y = Math.sign(item.y) * maxY;

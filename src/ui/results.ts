@@ -1,4 +1,13 @@
-import { LAYOUT_NAMES, layerCount, type Config, type Frame, type Simulation, type SweepResult } from '../model';
+import {
+  LAYOUT_NAMES,
+  layerCount,
+  type CalibrationMetric,
+  type CalibrationResult,
+  type Config,
+  type Frame,
+  type Simulation,
+  type SweepResult,
+} from '../model';
 import { escapeHtml, icon } from './dom';
 
 export interface SweepFormState {
@@ -38,16 +47,23 @@ export function chart(result: Simulation, frameIndex: number, baseline: Simulati
   );
   const w = 310;
   const h = 132;
-  const x = (t: number) => 28 + (t / maxTime) * (w - 40);
-  const y = (d: number) => h - 18 - (Math.min(2, d) / 2) * (h - 28);
+  const densities = [...result.frames, ...bFrames].map(f => f.mean);
+  const observedMin = Math.min(...densities);
+  const observedMax = Math.max(...densities);
+  const pad = Math.max(0.012, (observedMax - observedMin) * 0.18);
+  const minD = Math.max(0, observedMin - pad);
+  const maxD = observedMax + pad + 0.006;
+  const x = (t: number) => 34 + (t / maxTime) * (w - 46);
+  const y = (d: number) => h - 18 - ((d - minD) / Math.max(maxD - minD, 0.01)) * (h - 28);
   const line = (frames: Frame[]) => frames.map(f => `${x(f.time).toFixed(1)},${y(f.mean).toFixed(1)}`).join(' ');
   const tx = x(frame.time).toFixed(1);
   const ty = y(frame.mean).toFixed(1);
-  const grid = [0.5, 1.0, 1.5, 2.0]
+  const grid = [0, 1, 2, 3]
+    .map(i => minD + ((maxD - minD) * i) / 3)
     .map(
       v =>
-        `<line x1="28" y1="${y(v).toFixed(1)}" x2="${w - 10}" y2="${y(v).toFixed(1)}" class="chart-grid" />
-         <text x="4" y="${(y(v) + 3).toFixed(1)}">${v.toFixed(1)}</text>`,
+        `<line x1="34" y1="${y(v).toFixed(1)}" x2="${w - 10}" y2="${y(v).toFixed(1)}" class="chart-grid" />
+         <text x="4" y="${(y(v) + 3).toFixed(1)}">${v.toFixed(2)}</text>`,
     )
     .join('');
 
@@ -62,7 +78,7 @@ export function chart(result: Simulation, frameIndex: number, baseline: Simulati
       <polyline points="${line(result.frames)}" class="line-b" />
       <line x1="${tx}" y1="10" x2="${tx}" y2="${h - 18}" class="time-marker" />
       <circle cx="${tx}" cy="${ty}" r="3.5" class="chart-point" />
-      <text x="28" y="${h - 4}">0 h</text>
+      <text x="34" y="${h - 4}">0 h</text>
       <text x="${w - 10}" y="${h - 4}" text-anchor="end">${maxTime} h</text>
     </svg>
     ${baseline ? '<div class="chart-key"><span><i class="key-a"></i>方案 A · 对照</span><span><i class="key-b"></i>方案 B · 当前</span></div>' : ''}`;
@@ -167,7 +183,7 @@ export function profileChart(result: Simulation, frameIndex: number): string {
 export function sensorTable(result: Simulation): string {
   const sensors = result.sensors ?? [];
   if (!sensors.length) {
-    return `<div class="compare-empty"><p>当前未启用传感器探针或处于精简模式。在左侧“传感器布点”中选择壁面/装填/联合即可读取模拟测点。</p></div>`;
+    return `<div class="compare-empty"><p>当前未启用传感器探针或处于精简模式。在左侧“传感器布点”中选择壁面/装填/联合/自定义即可读取模拟测点。</p></div>`;
   }
   const qName: Record<string, string> = {
     temperature: '温度',
@@ -180,7 +196,7 @@ export function sensorTable(result: Simulation): string {
     <tbody>${sensors
       .map(
         s => `<tr>
-      <td>${escapeHtml(s.label)}<small>(${s.x.toFixed(0)},${s.y.toFixed(0)})</small></td>
+      <td>${escapeHtml(s.label)}<small>(${s.x.toFixed(0)},${s.y.toFixed(0)},${s.z.toFixed(0)})</small></td>
       <td>${escapeHtml(qName[s.quantity] ?? s.quantity)}</td>
       <td>${s.quantity === 'speed' ? s.truth.toFixed(4) : s.truth.toFixed(1)}</td>
       <td>${s.quantity === 'speed' ? s.measured.toFixed(4) : s.measured.toFixed(1)} ${escapeHtml(s.unit)}</td>
@@ -290,6 +306,98 @@ export function sweepPanel(sweep: SweepResult | null, state: SweepFormState): st
       </div>
     </div>
     ${bodyHtml}`;
+}
+
+
+export interface CalibrationFormState {
+  metric: CalibrationMetric;
+  rawRows: string;
+  running: boolean;
+  error?: string;
+  literatureRunning?: boolean;
+  literatureError?: string;
+}
+
+export function calibrationPanel(result: CalibrationResult | null, state: CalibrationFormState, literature?: any): string {
+  const metricOptions: Array<[CalibrationMetric, string, string]> = [
+    ['massGainG', '累计增重', 'g'],
+    ['relativeMassGainPct', '相对初始质量增重', '%'],
+    ['meanDensity', '平均体积密度', 'g/cm³'],
+  ];
+  const options = metricOptions.map(([value, label, unit]) =>
+    `<option value="${value}" ${state.metric === value ? 'selected' : ''}>${label} (${unit})</option>`,
+  ).join('');
+
+  let body = `<p class="field-hint">粘贴论文或实验数据，每行 <code>时间h,数值[,权重]</code>。系统会反演单一沉积动力学系数并给出残差；它不是通用动力学常数。</p>`;
+  if (state.error) {
+    body = `<p class="form-error" role="alert">${escapeHtml(state.error)}</p>`;
+  } else if (state.running) {
+    body = '<p class="field-hint">正在执行多轮快速网格正向求解并反演动力学系数，通常需要几十秒...</p>';
+  } else if (result) {
+    const rows = result.points.map(p => `<tr>
+      <td>${p.timeHours.toFixed(1)}</td>
+      <td>${p.observedMassGainG.toFixed(2)}</td>
+      <td>${p.predictedMassGainG.toFixed(2)}</td>
+      <td class="delta">${p.massGainErrorG >= 0 ? '+' : ''}${p.massGainErrorG.toFixed(2)}</td>
+      <td>${p.relativeErrorPct.toFixed(1)}%</td>
+    </tr>`).join('');
+    const qualityLabel = result.quality === 'narrow-window-calibrated'
+      ? '窄工况窗口已标定'
+      : result.quality === 'approximate-calibrated'
+        ? '近似标定（谨慎定量）'
+        : '拟合不足（不可定量使用）';
+    body = `
+      <div class="comparison-summary"><span>拟合系数 kineticScale = <strong>${result.kineticScale.toFixed(3)}×</strong></span><span>${qualityLabel}</span></div>
+      <div class="diag-strip calibration-metrics">
+        <div><span>RMSE</span><strong>${result.rmseG.toFixed(2)} g</strong></div>
+        <div><span>平均相对误差</span><strong>${result.meanRelativeErrorPct.toFixed(1)}%</strong></div>
+        <div><span>最大相对误差</span><strong>${result.maxRelativeErrorPct.toFixed(1)}%</strong></div>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>t (h)</th><th>实验增重 g</th><th>预测增重 g</th><th>误差</th><th>相对</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+      <details class="validation-details"><summary>标定边界与不可辨识参数</summary>
+        <ul>${result.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('')}</ul>
+        <p>未拟合：${result.modelMeaning.notFitted.map(escapeHtml).join('、')}</p>
+      </details>
+      <div class="compare-actions"><button type="button" id="apply-calibration" class="button primary-action">${icon('check')}<span>应用系数并运行正向验证</span></button></div>`;
+  }
+
+  return `
+    <div class="sweep-controls calibration-controls">
+      <div class="field-grid">
+        <label class="field"><span>论文数据类型</span><select id="calibration-metric">${options}</select></label>
+      </div>
+      <label class="field calibration-data-field"><span>数据点（时间h,数值[,权重]）</span><textarea id="calibration-data" rows="5" spellcheck="false" placeholder="24,12.5\n48,22.0\n72,28.4,0.5">${escapeHtml(state.rawRows)}</textarea></label>
+      <div class="run-actions">
+        <button type="button" id="run-calibration-btn" class="button primary-action" ${state.running ? 'disabled' : ''}>${icon('chart')}<span>${state.running ? '正在标定...' : '反演动力学系数'}</span></button>
+        <button type="button" id="run-literature-validation" class="button" ${state.literatureRunning ? 'disabled' : ''}>${icon('check')}<span>${state.literatureRunning ? '正在交叉验证...' : '运行文献交叉验证'}</span></button>
+      </div>
+    </div>
+    ${body}
+    ${literatureValidationPanel(literature, state)}`;
+}
+
+function literatureValidationPanel(result: any, state: CalibrationFormState): string {
+  if (state.literatureError) return `<p class="form-error" role="alert">${escapeHtml(state.literatureError)}</p>`;
+  if (!result) {
+    return `<details class="validation-details"><summary>跨论文瞬态/端点验证</summary><p>使用 Benzinger 1999 三个端点和 Tang 2018 碳毡 0–120 h 瞬态密度曲线，并要求同一个 kineticScale 同时解释全部工况；Zhang 2002 与 Zhou 2024 作为几何/工况边界交叉检查，不伪造缺失数据。</p></details>`;
+  }
+  const rows = result.quantitativeCases.map((row: any) => `<tr>
+    <td>${escapeHtml(row.id.replace('benzinger1999-', ''))}</td>
+    <td>${row.target.timeHours.toFixed(0)}</td>
+    <td>${row.target.finalTotalPorosityPct.toFixed(2)}%</td>
+    <td>${row.prediction.finalPorosityPct.toFixed(2)}%</td>
+    <td class="delta">${row.error.densityGainRelativePct >= 0 ? '+' : ''}${row.error.densityGainRelativePct.toFixed(1)}%${row.error.transientMeanAbsDensityGainRelativePct != null ? `<br><small>曲线平均 ${row.error.transientMeanAbsDensityGainRelativePct.toFixed(1)}%</small>` : ''}</td>
+  </tr>`).join('');
+  return `<details class="validation-details" open><summary>跨论文瞬态/端点验证</summary>
+    <div class="comparison-summary"><span>共享系数 <strong>${result.kineticScale.toFixed(2)}×</strong></span><span>平均密度增益误差 ${result.meanAbsDensityGainRelativeErrorPct.toFixed(1)}%</span></div>
+    <div class="table-wrap"><table><thead><tr><th>案例</th><th>t h</th><th>论文孔隙率</th><th>预测孔隙率</th><th>密度增益误差</th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${Array.isArray(result.holdoutValidation) && result.holdoutValidation.length ? `<p class="field-hint">留一独立验证（平均 ${result.holdoutMeanAbsDensityGainRelativeErrorPct == null ? '—' : result.holdoutMeanAbsDensityGainRelativeErrorPct.toFixed(1) + '%'}）：${result.holdoutValidation.map((row: any) => `${escapeHtml(row.caseId.replace('benzinger1999-', ''))} ${row.densityGainRelativeErrorPct >= 0 ? '+' : ''}${row.densityGainRelativeErrorPct.toFixed(1)}%`).join('；')}</p>` : ''}
+    ${result.flowSensitivity?.cases?.length ? `<p class="field-hint">流量 ±50% 敏感性：${result.flowSensitivity.cases.map((row: any) => `${escapeHtml(row.caseId.replace('benzinger1999-', ''))} 孔隙率 ${row.finalPorosityRangePct[0].toFixed(1)}–${row.finalPorosityRangePct[1].toFixed(1)}%`).join('；')}</p>` : ''}
+    <p class="field-hint">${escapeHtml(result.interpretation)}</p>
+  </details>`;
 }
 
 export function comparison(result: Simulation, frameIndex: number, baseline: Simulation | null): string {

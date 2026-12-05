@@ -17,7 +17,8 @@ from .geometry import (
     build_axisymmetric_grid,
     is_axisymmetric_case,
 )
-from .materials import EPS_CLOSED, R_GAS, RHO_PYC, felt_microstructure, mixture_gas_properties
+from .calibration import simulation_validation_metadata
+from .materials import EPS_CLOSED, R_GAS, RHO_PYC, felt_microstructure, felt_surface_area, mixture_gas_properties
 from .runtime import SimulationCancelledError
 from .solver_em import EMResult, solve_em_2d, solve_em_3d
 from .solver_flow import FlowResult2D, FlowResult3D, solve_flow_2d, solve_flow_3d
@@ -274,11 +275,37 @@ def _compute_streamlines_3d(
 
 
 def _thickness_profile_2d(
+    config: Config,
     grid: CylindricalGrid,
     rho_g_cm3: np.ndarray,
     thiele: np.ndarray,
 ) -> dict[str, Any]:
     """Sample surface-to-core axial & radial profiles on the middle layer for crusting diagnostics."""
+    if config.layout == "tube":
+        # In RZ a vertical shell is already axisymmetric; its densification gradient is radial.
+        layer_mid = len(grid.layer_centers_m) // 2
+        y_layer = grid.layer_centers_m[layer_mid]
+        iy_mid = int(np.argmin(np.abs(grid.y_centers - y_layer)))
+        if not np.any(grid.region[iy_mid, :] == POROUS):
+            counts = np.sum(grid.region == POROUS, axis=1)
+            iy_mid = int(np.argmax(counts))
+        porous_r = np.where(grid.region[iy_mid, :] == POROUS)[0].astype(int).tolist()
+        if not porous_r:
+            return {"positions": [], "densities": [], "thiele": [], "crustingRatio": 1.0}
+        pos_norm = np.linspace(-1.0, 1.0, len(porous_r)).tolist() if len(porous_r) > 1 else [0.0]
+        dens = rho_g_cm3[iy_mid, porous_r].tolist()
+        thi = thiele[iy_mid, porous_r].tolist()
+        all_porous_tube = rho_g_cm3[grid.region == POROUS]
+        core_dens = float(np.percentile(all_porous_tube, 15))
+        surface_dens = float(np.percentile(all_porous_tube, 92))
+        crusting_ratio = surface_dens / max(core_dens, 1.0e-6)
+        return {
+            "positions": [round(v, 3) for v in pos_norm],
+            "densities": [round(float(d), 4) for d in dens],
+            "thiele": [round(float(t), 3) for t in thi],
+            "crustingRatio": round(crusting_ratio, 4),
+        }
+
     mid_layer = len(grid.layer_centers_m) // 2
     y_mid = grid.layer_centers_m[mid_layer]
     half_t = grid.layer_thickness_m * 0.5
@@ -319,13 +346,112 @@ def _thickness_profile_2d(
 
 
 def _thickness_profile_3d(
+    config: Config,
     grid: CartesianGrid3D,
     rho_g_cm3: np.ndarray,
     thiele: np.ndarray,
+    previous_profile: Optional[dict[str, Any]] = None,
+    display_thiele: Optional[np.ndarray] = None,
 ) -> dict[str, Any]:
     all_porous = rho_g_cm3[grid.region == POROUS]
     if all_porous.size == 0:
         return {"positions": [], "densities": [], "thiele": [], "crustingRatio": 1.0}
+
+    if config.layout == "tube":
+        # Vertical shells densify through their radial wall, not along the furnace axis.
+        # Sample the right-hand wall at the axial mid-plane in inner-to-outer order.
+        layer_mid = len(grid.layer_centers_m) // 2
+        y_layer = grid.layer_centers_m[layer_mid]
+        iy_mid = int(np.argmin(np.abs(grid.y_centers - y_layer)))
+        plane_porous = grid.region[:, iy_mid, :] == POROUS
+        if not np.any(plane_porous):
+            counts = np.sum(grid.region == POROUS, axis=(0, 2))
+            iy_mid = int(np.argmax(counts))
+            plane_porous = grid.region[:, iy_mid, :] == POROUS
+        if np.any(plane_porous):
+            zz_p, xx_p = np.where(plane_porous)
+            x_center = float(np.mean(grid.x_centers[xx_p]))
+            z_center = float(np.mean(grid.z_centers[zz_p]))
+        else:
+            x_center = z_center = 0.0
+        iz_mid = int(np.argmin(np.abs(grid.z_centers - z_center)))
+        x_positive = np.where(grid.x_centers > x_center)[0]
+        porous_x = [
+            int(ix) for ix in x_positive
+            if grid.region[iz_mid, iy_mid, int(ix)] == POROUS
+        ]
+        if not porous_x:
+            porous_x = np.where(grid.region[iz_mid, iy_mid, :] == POROUS)[0].astype(int).tolist()
+        if not porous_x:
+            return {"positions": [], "densities": [], "thiele": [], "crustingRatio": 1.0}
+        wall_m = max(config.thickness / 1000.0, 1.0e-6)
+        unresolved_tube_cell = wall_m < 1.2 * min(float(grid.dx), float(grid.dz))
+        if len(porous_x) == 1 and config.layout == "tube" and unresolved_tube_cell:
+            # Incremental thin-shell reconstruction: distribute each macro-stage density
+            # increment with the first-order slab solution c(x)/cs=cosh(phi*x)/cosh(phi).
+            # Accumulating increments keeps deposited carbon immobile and monotone instead
+            # of reallocating previously fixed carbon whenever phi changes.
+            ix0 = porous_x[0]
+            mean_d = float(rho_g_cm3[iz_mid, iy_mid, ix0])
+            phi = max(float(thiele[iz_mid, iy_mid, ix0]), 0.0)
+            xs = np.linspace(-1.0, 1.0, 7)
+            if phi > 1.0e-8:
+                shape = np.cosh(phi * xs) / math.cosh(phi)
+                mean_shape = math.tanh(phi) / phi
+            else:
+                shape = np.ones_like(xs)
+                mean_shape = 1.0
+            weights = shape / max(float(np.mean(shape)), 1.0e-12)
+            eps0_local = float(np.clip(1.0 - config.initialDensity / config.fiberDensity, 0.08, 0.96))
+            max_local_density = config.initialDensity + 2.10 * max(eps0_local - 0.06, 0.0)
+            prev_dens = np.full_like(xs, config.initialDensity, dtype=np.float64)
+            prev_mean = config.initialDensity
+            if previous_profile and previous_profile.get("model") == "thin-shell-subgrid-first-order" and len(previous_profile.get("densities", [])) == len(xs):
+                prev_dens = np.asarray(previous_profile["densities"], dtype=np.float64)
+                prev_mean = float(np.mean(prev_dens))
+            delta = max(mean_d - prev_mean, 0.0)
+            dens_arr = prev_dens.copy()
+            remaining = delta
+            active = np.ones(len(xs), dtype=bool)
+            # Waterfill capped nodes so total stage mass remains conserved while no
+            # subcell exceeds the same pore-closure density cap used by the solver.
+            for _ in range(8):
+                if remaining <= 1.0e-12 or not np.any(active):
+                    break
+                wsum = float(np.sum(weights[active]))
+                trial = dens_arr.copy()
+                trial[active] += remaining * len(xs) * weights[active] / max(wsum, 1.0e-12)
+                over = active & (trial > max_local_density)
+                if not np.any(over):
+                    dens_arr = trial
+                    break
+                excess = float(np.sum(trial[over] - max_local_density))
+                dens_arr = np.minimum(trial, max_local_density)
+                active[over] = False
+                remaining = excess / max(len(xs), 1)
+            core_dens = float(dens_arr[len(xs) // 2])
+            surface_dens = float(max(dens_arr[0], dens_arr[-1]))
+            crusting_ratio = surface_dens / max(core_dens, 1.0e-6)
+            return {
+                "positions": [round(float(v), 3) for v in xs],
+                "densities": [round(float(d), 4) for d in dens_arr],
+                "thiele": [round(float((display_thiele if display_thiele is not None else thiele)[iz_mid, iy_mid, ix0]), 3) for _ in xs],
+                "crustingRatio": round(crusting_ratio, 4),
+                "model": "thin-shell-subgrid-first-order",
+            }
+        pos_norm = np.linspace(-1.0, 1.0, len(porous_x)).tolist() if len(porous_x) > 1 else [0.0]
+        dens = rho_g_cm3[iz_mid, iy_mid, porous_x].tolist()
+        thi_source = display_thiele if display_thiele is not None else thiele
+        thi = thi_source[iz_mid, iy_mid, porous_x].tolist()
+        core_dens = float(np.percentile(all_porous, 15))
+        surface_dens = float(np.percentile(all_porous, 92))
+        crusting_ratio = surface_dens / max(core_dens, 1.0e-6)
+        return {
+            "positions": [round(v, 3) for v in pos_norm],
+            "densities": [round(float(d), 4) for d in dens],
+            "thiele": [round(float(t), 3) for t in thi],
+            "crustingRatio": round(crusting_ratio, 4),
+        }
 
     mid_layer = len(grid.layer_centers_m) // 2
     y_mid = grid.layer_centers_m[mid_layer]
@@ -378,6 +504,12 @@ def _evaluate_sensors(
     if config.sensorLayout in ("load", "distributed"):
         for idx_p, frac in enumerate([-0.34, 0.0, 0.34]):
             positions.append((f"装填{idx_p + 1}", 0.0, frac * load_h_mm, 0.0))
+    if config.sensorLayout == "custom":
+        positions.extend([
+            ("自定义1", config.sensor1X, config.sensor1Y, config.sensor1Z),
+            ("自定义2", config.sensor2X, config.sensor2Y, config.sensor2Z),
+            ("自定义3", config.sensor3X, config.sensor3Y, config.sensor3Z),
+        ])
 
     readings: list[dict[str, Any]] = []
     for pos_idx, (label, px, py, pz) in enumerate(positions):
@@ -426,9 +558,9 @@ def run_simulation(
 
     nx_exp, ny_exp, nz_exp = 24, 36, 24
     p_pa = config.pressure * 1000.0
-    eps0 = max(0.08, 1.0 - config.initialDensity / 2.10)
+    eps0 = float(np.clip(1.0 - config.initialDensity / config.fiberDensity, 0.08, 0.96))
     rho0_kg = config.initialDensity * 1000.0
-    rho_max_kg = RHO_PYC * (1.0 - EPS_CLOSED)
+    rho_max_kg = rho0_kg + RHO_PYC * max(eps0 - EPS_CLOSED, 0.0)
 
     n_macro = config.macroSteps if config.hours > 0.0 else 1
     dt_macro_s = (config.hours * 3600.0) / n_macro if config.hours > 0.0 else 0.0
@@ -445,6 +577,11 @@ def run_simulation(
         vol = grid.cell_vol
         porous_mask = grid.region == POROUS
         felt_vol = np.where(porous_mask, grid.porous_frac * vol, 0.0)
+
+    if not np.any(grid.inlet_mask):
+        raise ValueError("进气口完全被装填或支撑结构遮挡，当前几何无法送入设定气体")
+    if not np.any(grid.outlet_mask):
+        raise ValueError("出气口完全被装填或支撑结构遮挡，当前几何无法排出炉内气体")
 
     total_felt_vol_m3 = float(np.sum(felt_vol))
     initial_mass_g = total_felt_vol_m3 * 1e6 * config.initialDensity
@@ -466,6 +603,7 @@ def run_simulation(
     stage_c2_3d: list[str] = []
     stage_c3_3d: list[str] = []
     stage_c4_3d: list[str] = []
+    stage_c5_3d: list[str] = []
     stage_thiele_3d: list[str] = []
     stage_speed_3d: list[str] = []
     stage_pressure_3d: list[str] = []
@@ -484,7 +622,7 @@ def run_simulation(
     sub_means: list[float] = [config.initialDensity]
     sub_uniformities: list[float] = [100.0]
     sub_gains: list[float] = [0.0]
-    sub_porosities: list[float] = [100.0 * (1.0 - config.initialDensity / 2.10)]
+    sub_porosities: list[float] = [100.0 * eps0]
     sub_supplied: list[float] = [0.0]
     sub_layer_stats: list[list[dict[str, float]]] = []
     sub_diagnostics: list[dict[str, float]] = []
@@ -534,14 +672,14 @@ def run_simulation(
 
     def compute_scalar_summary(rho_g: np.ndarray) -> tuple[float, float, float, float]:
         if total_felt_vol_m3 <= 0.0:
-            return config.initialDensity, 100.0, 0.0, 100.0 * (1.0 - config.initialDensity / 2.10)
+            return config.initialDensity, 100.0, 0.0, 100.0 * eps0
         d_p = rho_g[porous_mask]
         w_p = felt_vol[porous_mask]
         mean_d = float(np.sum(d_p * w_p) / total_felt_vol_m3)
         var = float(np.sum(((d_p - mean_d) ** 2) * w_p) / total_felt_vol_m3)
         unif = max(0.0, 100.0 * (1.0 - math.sqrt(var) / max(mean_d, 1.0e-9)))
         gain_g = (mean_d - config.initialDensity) * total_felt_vol_m3 * 1e6
-        por = 100.0 * (1.0 - mean_d / 2.10)
+        por = 100.0 * (eps0 - (mean_d - config.initialDensity) / 2.10)
         return mean_d, unif, gain_g, por
 
     flow_prev: Any = None
@@ -572,15 +710,23 @@ def run_simulation(
         spec_curr: SpeciesResult,
         rho_kg_curr: np.ndarray,
         eps_curr: np.ndarray,
+        profile_thiele: Optional[np.ndarray] = None,
     ) -> None:
         rho_g_curr = np.where(porous_mask, rho_kg_curr / 1000.0, 0.0)
         por_pct = np.where(porous_mask, eps_curr * 100.0, 0.0)
         temp_c = therm_curr.temperature_k - 273.15
-        c_tot = (p_pa / (R_GAS * np.maximum(therm_curr.temperature_k, 250.0)))
-        c1_pct = spec_curr.c1 / np.maximum(c_tot, 1e-9) * 100.0
-        c2_pct = spec_curr.c2 / np.maximum(c_tot, 1e-9) * 100.0
-        c3_pct = spec_curr.c3 / np.maximum(c_tot, 1e-9) * 100.0
-        c4_pct = spec_curr.c4 / np.maximum(c_tot, 1e-9) * 100.0
+        # Species are solved on the same incompressible inlet-temperature molar
+        # basis as the flow field. Export mole fractions on that basis as well;
+        # dividing by the hot local molar density would fake compressible
+        # expansion and can produce impossible >100% readings.
+        t_in_k = float(np.mean(therm_curr.temperature_k[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
+        c_tot_ref = p_pa / (R_GAS * max(t_in_k, 250.0))
+        c1_pct = spec_curr.c1 / c_tot_ref * 100.0
+        c2_pct = spec_curr.c2 / c_tot_ref * 100.0
+        c3_pct = spec_curr.c3 / c_tot_ref * 100.0
+        c4_pct = spec_curr.c4 / c_tot_ref * 100.0
+        c5_field = spec_curr.c5 if spec_curr.c5 is not None else np.zeros_like(spec_curr.c4)
+        c5_pct = c5_field / c_tot_ref * 100.0
 
         stage_times.append(stage_t)
         stage_density_3d.append(_encode_f32(project_to_3d(rho_g_curr, 0.0)))
@@ -590,6 +736,7 @@ def run_simulation(
         stage_c2_3d.append(_encode_f32(project_to_3d(c2_pct, 0.0)))
         stage_c3_3d.append(_encode_f32(project_to_3d(c3_pct, 0.0)))
         stage_c4_3d.append(_encode_f32(project_to_3d(c4_pct, 0.0)))
+        stage_c5_3d.append(_encode_f32(project_to_3d(c5_pct, 0.0)))
         stage_thiele_3d.append(_encode_f32(project_to_3d(spec_curr.thiele, 0.0)))
         stage_speed_3d.append(_encode_f32(project_to_3d(flow_curr.speed, 0.0)))
         stage_pressure_3d.append(_encode_f32(project_to_3d(flow_curr.p, 0.0)))
@@ -626,6 +773,7 @@ def run_simulation(
             "c2": _encode_f32(extract_slice(c2_pct)),
             "c3": _encode_f32(extract_slice(c3_pct)),
             "c4": _encode_f32(extract_slice(c4_pct)),
+            "c5": _encode_f32(extract_slice(c5_pct)),
             "thiele": _encode_f32(extract_slice(spec_curr.thiele)),
             "speed": _encode_f32(extract_slice(flow_curr.speed)),
             "pressure": _encode_f32(extract_slice(flow_curr.p)),
@@ -636,16 +784,17 @@ def run_simulation(
 
         if use_rz:
             streamlines_stages.append(_compute_streamlines_2d(config, grid, flow_curr.ur, flow_curr.uy))
-            thickness_profiles.append(_thickness_profile_2d(grid, rho_g_curr, spec_curr.thiele))
+            thickness_profiles.append(_thickness_profile_2d(config, grid, rho_g_curr, spec_curr.thiele))
         else:
             streamlines_stages.append(_compute_streamlines_3d(config, grid, flow_curr.ux, flow_curr.uy, flow_curr.uz))
-            thickness_profiles.append(_thickness_profile_3d(grid, rho_g_curr, spec_curr.thiele))
+            thickness_profiles.append(_thickness_profile_3d(config, grid, rho_g_curr, profile_thiele if profile_thiele is not None else spec_curr.thiele, thickness_profiles[-1] if thickness_profiles else None, spec_curr.thiele))
 
     # Main coupled loop: solve fields at macro step m, integrate densification over dt_macro_s
+    allocation_thiele: Optional[np.ndarray] = None
     for step_idx in range(n_macro + 1):
         _check_cancel()
         gas_props = mixture_gas_properties(T_k, p_pa, config.gas, config.carrier, config.fraction)
-        micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas)
+        micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
         if step_idx == 0:
             k0_list = micro.kappa[porous_mask]
             kappa0_val = float(np.mean(k0_list)) if k0_list.size else 1.0
@@ -677,18 +826,18 @@ def run_simulation(
             flow_prev = flow_res
             T_k = therm_res.temperature_k
             gas_props = mixture_gas_properties(T_k, p_pa, config.gas, config.carrier, config.fraction)
-            micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas)
+            micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
 
         assert em_res is not None and therm_res is not None
         _check_cancel()
 
         if use_rz:
             spec_res = solve_species_2d(
-                config, grid, gas_props, micro, T_k, flow_prev.ur, flow_prev.uy, em_res.j_mag, picard_iters=3
+                config, grid, gas_props, micro, T_k, flow_prev.ur_face, flow_prev.uy_face, em_res.j_mag, picard_iters=3
             )
         else:
             spec_res = solve_species_3d(
-                config, grid, gas_props, micro, T_k, flow_prev.ux, flow_prev.uy, flow_prev.uz, em_res.j_mag, picard_iters=3
+                config, grid, gas_props, micro, T_k, flow_prev.ux_face, flow_prev.uy_face, flow_prev.uz_face, em_res.j_mag, picard_iters=3
             )
 
         rho_g_now = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
@@ -709,14 +858,17 @@ def run_simulation(
                 "feltDeltaTempC": therm_res.felt_delta_c,
                 "thermalPowerKw": therm_res.thermal_power_w / 1000.0,
                 "emPowerKw": em_res.power_w / 1000.0,
+                "meanSubgridEffectiveness": float(np.mean((spec_res.effectiveness if spec_res.effectiveness is not None else np.ones_like(spec_res.thiele))[porous_mask])) if np.any(porous_mask) else 1.0,
             })
 
-        record_stage(stage_t, micro, em_res, flow_prev, therm_res, spec_res, rho_felt_kg, eps)
+        record_stage(stage_t, micro, em_res, flow_prev, therm_res, spec_res, rho_felt_kg, eps, allocation_thiele)
+        allocation_thiele = (spec_res.thiele_allocation if spec_res.thiele_allocation is not None else spec_res.thiele).copy()
 
         # Evaluate virtual sensors on final macro state
         if step_idx == n_macro or config.hours == 0.0:
-            c_tot_field = p_pa / (R_GAS * np.maximum(T_k, 250.0))
-            conc_pct_field = spec_res.c1 / np.maximum(c_tot_field, 1e-9) * 100.0
+            t_in_k = float(np.mean(T_k[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
+            c_tot_ref = p_pa / (R_GAS * max(t_in_k, 250.0))
+            conc_pct_field = spec_res.c1 / c_tot_ref * 100.0
             if use_rz:
                 def sample_rz(px_mm: float, py_mm: float, pz_mm: float) -> tuple[float, float, float, float]:
                     r_m = math.hypot(px_mm, pz_mm) / 1000.0
@@ -770,13 +922,10 @@ def run_simulation(
             cumulative_supplied_g += inlet_c_rate_g_s * dt_sub
             sub_t = stage_t + ((sub + 1) / n_sub) * (config.hours / n_macro)
 
-            # Re-evaluate surface area accessibility ratio as porosity drops during macro step
-            f_open_sub = np.clip((eps - EPS_CLOSED) / max(eps0 - EPS_CLOSED, 0.05), 0.0, 1.0)
-            s_v_sub = np.where(
-                porous_mask,
-                (2.0 * eps / 4.5e-6) * np.sqrt(np.maximum((-np.log(np.clip(eps, EPS_CLOSED, 0.96))) * (-math.log(eps0)), 1e-12)) * (f_open_sub ** 0.35),
-                0.0,
-            )
+            # Re-evaluate the same literature-derived surface-area curve used by the
+            # species solve as porosity drops during the macro step.
+            _, s_v_curve = felt_surface_area(eps, eps0, config.fiberRadiusUm * 1.0e-6)
+            s_v_sub = np.where(porous_mask, s_v_curve, 0.0)
             r_c_sub = r_c_base * (s_v_sub / s_v_base)
 
             d_rho_pot = np.where(porous_mask, r_c_sub * M_CARBON * dt_sub, 0.0)
@@ -791,7 +940,7 @@ def run_simulation(
 
             rho_felt_kg += d_rho
             cumulative_deposited_g += step_mass_g
-            eps = np.where(porous_mask, np.clip(1.0 - rho_felt_kg / RHO_PYC, EPS_CLOSED, 0.96), 1.0)
+            eps = np.where(porous_mask, np.clip(eps0 - (rho_felt_kg - rho0_kg) / RHO_PYC, EPS_CLOSED, 0.96), 1.0)
 
             # Record smooth trajectory point
             rho_g_sub = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
@@ -803,7 +952,7 @@ def run_simulation(
             sub_porosities.append(por)
             sub_supplied.append(cumulative_supplied_g)
 
-            micro_sub = felt_microstructure(eps, eps0, T_k, gas_props, config.gas)
+            micro_sub = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
             sub_layer_stats.append(compute_layer_stats(rho_g_sub, temp_c_now, micro_sub.kappa, spec_res.thiele))
             th_p = spec_res.thiele[porous_mask]
             sub_diagnostics.append({
@@ -817,6 +966,7 @@ def run_simulation(
                 "feltDeltaTempC": therm_res.felt_delta_c,
                 "thermalPowerKw": therm_res.thermal_power_w / 1000.0,
                 "emPowerKw": em_res.power_w / 1000.0,
+                "meanSubgridEffectiveness": float(np.mean((spec_res.effectiveness if spec_res.effectiveness is not None else np.ones_like(spec_res.thiele))[porous_mask])) if np.any(porous_mask) else 1.0,
             })
 
     # Sample exactly 61 frames along timeline [0..config.hours]
@@ -912,6 +1062,7 @@ def run_simulation(
             "c2StagesB64": stage_c2_3d,
             "c3StagesB64": stage_c3_3d,
             "c4StagesB64": stage_c4_3d,
+            "c5StagesB64": stage_c5_3d,
             "thieleStagesB64": stage_thiele_3d,
             "speedStagesB64": stage_speed_3d,
             "pressureStagesB64": stage_pressure_3d,
@@ -933,6 +1084,7 @@ def run_simulation(
         "streamlinesStages": streamlines_stages,
         "thicknessProfiles": thickness_profiles,
         "sensors": last_sensors,
+        "validation": simulation_validation_metadata(config, final_por),
         "diagnostics": {
             "pressureDropPa": round(flow_prev.pressure_drop_pa, 3),
             "massImbalancePct": round(flow_prev.mass_imbalance * 100.0, 3),

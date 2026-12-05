@@ -10,6 +10,7 @@ from .config import Config
 from .geometry import (
     CONDUCTIVE_SPACER,
     DISTRIBUTOR,
+    GRATE,
     ELECTRODE_BOT,
     ELECTRODE_TOP,
     HEATER,
@@ -27,6 +28,8 @@ from .materials import R_GAS, GasMixtureFields
 class FlowResult2D:
     ur: np.ndarray            # (ny, nr) radial velocity [m/s]
     uy: np.ndarray            # (ny, nr) axial velocity [m/s]
+    ur_face: np.ndarray       # (ny, nr-1) radial face velocity [m/s]
+    uy_face: np.ndarray       # (ny-1, nr) axial face velocity [m/s]
     speed: np.ndarray         # (ny, nr) |u| [m/s]
     p: np.ndarray             # (ny, nr) gauge pressure [Pa]
     pressure_drop_pa: float
@@ -40,6 +43,9 @@ class FlowResult3D:
     ux: np.ndarray            # (nz, ny, nx) [m/s]
     uy: np.ndarray            # (nz, ny, nx) [m/s]
     uz: np.ndarray            # (nz, ny, nx) [m/s]
+    ux_face: np.ndarray       # (nz, ny, nx-1) x-face velocity [m/s]
+    uy_face: np.ndarray       # (nz, ny-1, nx) y-face velocity [m/s]
+    uz_face: np.ndarray       # (nz-1, ny, nx) z-face velocity [m/s]
     speed: np.ndarray         # (nz, ny, nx) [m/s]
     p: np.ndarray             # (nz, ny, nx) gauge pressure [Pa]
     pressure_drop_pa: float
@@ -59,13 +65,15 @@ def _opaque_mask(region: np.ndarray) -> np.ndarray:
     )
 
 
-def _darcy_drag(region: np.ndarray, porous_frac: np.ndarray, mu: np.ndarray, kappa_felt: np.ndarray) -> np.ndarray:
+def _darcy_drag(region: np.ndarray, porous_frac: np.ndarray, solid_frac: np.ndarray, mu: np.ndarray, kappa_felt: np.ndarray) -> np.ndarray:
     """Compute mu / kappa volumetric Darcy drag coefficient [kg/(m^3*s)]."""
     drag = np.zeros(region.shape, dtype=np.float64)
     p_mask = region == POROUS
     drag[p_mask] = porous_frac[p_mask] * mu[p_mask] / np.maximum(kappa_felt[p_mask], 1.0e-15)
     d_mask = (region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)
     drag[d_mask] = mu[d_mask] / 2.0e-9
+    g_mask = region == GRATE
+    drag[g_mask] = np.clip(solid_frac[g_mask], 0.0, 1.0) * mu[g_mask] / 1.0e-8
     drag[_opaque_mask(region)] = 1.0e10
     return drag
 
@@ -84,7 +92,7 @@ def solve_flow_2d(
     rho = gas.rho
     mu = gas.mu
     opaque = _opaque_mask(grid.region)
-    drag = _darcy_drag(grid.region, grid.porous_frac, mu, kappa_felt)
+    drag = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt)
 
     q_std = config.flow / 60000.0
     rho_std = 101325.0 * gas.molar_mass / (R_GAS * 273.15)
@@ -421,6 +429,8 @@ def solve_flow_2d(
     return FlowResult2D(
         ur=ur_c,
         uy=uy_c,
+        ur_face=ur_f.copy(),
+        uy_face=uy_f.copy(),
         speed=speed,
         p=p,
         pressure_drop_pa=p_in - p_out,
@@ -445,7 +455,7 @@ def solve_flow_3d(
     rho = gas.rho
     mu = gas.mu
     opaque = _opaque_mask(grid.region)
-    drag = _darcy_drag(grid.region, grid.porous_frac, mu, kappa_felt)
+    drag = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt)
 
     q_std = config.flow / 60000.0
     rho_std = 101325.0 * gas.molar_mass / (R_GAS * 273.15)
@@ -810,6 +820,9 @@ def solve_flow_3d(
         ux=ux_c,
         uy=uy_c,
         uz=uz_c,
+        ux_face=ux_f.copy(),
+        uy_face=uy_f.copy(),
+        uz_face=uz_f.copy(),
         speed=speed,
         p=p,
         pressure_drop_pa=p_in - p_out,

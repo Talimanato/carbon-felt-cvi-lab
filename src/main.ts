@@ -11,7 +11,10 @@ import {
   loadingHeight,
   createCells,
   isRack,
+  type CalibrationMetric,
+  type CalibrationResult,
   type Config,
+  type GridResolution,
   type Simulation,
   type SweepResult,
 } from './model';
@@ -33,18 +36,20 @@ import {
   moveArrangementObject,
   sanitizeArrangement,
 } from './physics/arrangement-edit';
-import { calculate, checkBackendHealth, runSweep } from './simulation-client';
+import { calculate, checkBackendHealth, runCalibration, runLiteratureValidation, runSweep } from './simulation-client';
 import { icon, element, escapeHtml } from './ui/dom';
 import { renderApp } from './workbench';
 import { generateEngineeringReportHtml } from './ui/report';
 import {
   SWEEP_PARAMS,
   chart,
+  calibrationPanel,
   comparison,
   layerTable,
   profileChart,
   sensorTable,
   sweepPanel,
+  type CalibrationFormState,
   type SweepFormState,
 } from './ui/results';
 
@@ -52,6 +57,7 @@ let storedConfig: Config = { ...DEFAULT };
 let baselineConfig: Config | null = null;
 let arrangement: ArrangementObject[] = generateArrangement(DEFAULT);
 let baselineArrangement: ArrangementObject[] | null = null;
+let resultArrangement: ArrangementObject[] | null = null;
 try {
   const saved = localStorage.getItem('cvi-lab-v1');
   if (saved) {
@@ -66,6 +72,7 @@ try {
 }
 
 let result: Simulation | null = null;
+let needsSceneReset = false;
 let baseline: Simulation | null = null;
 let baselineGeneration = 0;
 let sweepResult: SweepResult | null = null;
@@ -76,8 +83,16 @@ const sweepState: SweepFormState = {
   steps: 6,
   running: false,
 };
+let calibrationResult: CalibrationResult | null = null;
+let literatureValidation: any = null;
+const calibrationState: CalibrationFormState = {
+  metric: 'massGainG',
+  rawRows: '',
+  running: false,
+};
+let activeCalibrationAbort: AbortController | null = null;
 
-let frameIndex = 60;
+let frameIndex = 0;
 let mode: ViewMode = 'density';
 let speciesView: SpeciesView = 'c1';
 let emView: EmView = storedConfig.heatingMode === 'ecvi' ? 'j' : 'b';
@@ -93,7 +108,7 @@ let cutaway = false;
 
 let playing = false;
 let playTimer: number | undefined;
-let view: 'trend' | 'layers' | 'profile' | 'sensors' | 'sweep' | 'compare' = 'trend';
+let view: 'trend' | 'layers' | 'profile' | 'sensors' | 'sweep' | 'calibration' | 'compare' = 'trend';
 let dirty = false;
 let currentGeometry = '';
 let formRevision = 0;
@@ -105,11 +120,13 @@ let selectedObjectId = arrangement.find(item => item.role === 'porous')?.id ?? a
 
 renderApp(storedConfig);
 
-const panelMedia = matchMedia('(max-width: 740px)');
+const panelMedia = matchMedia('(max-width: 1200px)');
 type Panel = 'settings' | 'results';
+const workbenchEl = document.querySelector<HTMLElement>('.workbench');
 function togglePanel(panel: Panel, open: boolean): void {
   element(`#${panel}-panel`).hidden = !open;
   element(`#toggle-${panel}`).setAttribute('aria-expanded', String(open));
+  workbenchEl?.classList.toggle(`${panel}-collapsed`, !open);
 }
 for (const panel of ['settings', 'results'] as const) {
   element(`#toggle-${panel}`).addEventListener('click', () => {
@@ -195,6 +212,7 @@ function arrangementKey(config: Config): string {
     config.layout,
     config.layers,
     config.thickness,
+    config.layout === 'tube' ? config.tubeHeight : 0,
     config.gap,
     config.bore,
     config.rings,
@@ -205,8 +223,29 @@ function arrangementKey(config: Config): string {
   ]);
 }
 
+function canonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(record).sort().map(key => [key, canonicalValue(record[key])]));
+  }
+  return value;
+}
+
+function arrangementSignature(arr: ArrangementObject[]): string {
+  return JSON.stringify(canonicalValue(arr));
+}
+
+function arrangementFollowsPreset(config: Config): boolean {
+  return arrangementSignature(arrangement) === arrangementSignature(generateArrangement(config));
+}
+
+function effectiveArrangementFor(config: Config): ArrangementObject[] {
+  return constrainArrangement(arrangement, config).objects;
+}
+
 function geometryKey(config: Config, arr: ArrangementObject[]): string {
-  return JSON.stringify([config.diameter, config.height, config.route, config.heatingMode, config.layout, arr]);
+  return JSON.stringify([config.diameter, config.height, config.route, config.heatingMode, config.layout, config.inletX, config.inletY, config.inletZ, config.outletX, config.outletY, config.outletZ, arr]);
 }
 
 function readConfig(): Config {
@@ -277,6 +316,9 @@ function updateFieldAvailability(config: Config): void {
   setFieldEnabled(form, 'stagger', config.layout === 'staggered' && layerCount(config) > 1);
 
   setFieldEnabled(form, 'fraction', config.gas !== 'argon');
+  for (const key of ['sensor1X','sensor1Y','sensor1Z','sensor2X','sensor2Y','sensor2Z','sensor3X','sensor3Y','sensor3Z'] as const) {
+    setFieldEnabled(form, key, config.sensorLayout === 'custom');
+  }
 }
 
 const KIND_NAMES: Record<ArrangementObject['kind'], string> = {
@@ -414,11 +456,22 @@ function updateDiagnosticsStrip(): void {
         storedConfig.heatingMode === 'ecvi' && d.emApplicable
           ? ` · U=${d.ecviVoltageV.toFixed(1)}V · R=${d.ecviResistanceOhm.toFixed(3)}Ω`
           : '';
-      convEl.textContent = `${base}${ecviSuffix}`;
+      const qStatus = result?.validation?.quantitativeStatus;
+      const validationTag = qStatus === 'single-factor-calibrated'
+        ? ` · 标定系数 ${result!.validation!.kineticScale.toFixed(2)}×`
+        : qStatus === 'manual-adjusted-unvalidated'
+          ? ' · 手动调参，未验证'
+          : result?.validation
+            ? ' · 未标定，定量仅趋势'
+            : '';
+      convEl.textContent = `${base}${ecviSuffix}${validationTag}`;
+      if (result?.validation?.accuracyStatement) convEl.title = result.validation.accuracyStatement;
       convEl.classList.toggle('is-ok', d.converged !== false);
       convEl.classList.toggle('is-warn', d.converged === false);
     } else {
-      convEl.textContent = '等待收敛诊断...';
+      convEl.textContent = result?.engine === 'worker-reduced'
+        ? '离线精简核不输出收敛/传输诊断；连接 Python FVM 后端后显示完整量。'
+        : '等待收敛诊断...';
       convEl.classList.remove('is-ok', 'is-warn');
     }
   }
@@ -431,8 +484,18 @@ function renderResults(): void {
     bindSweepEvents();
     return;
   }
+  if (view === 'calibration') {
+    host.innerHTML = calibrationPanel(calibrationResult, calibrationState, literatureValidation);
+    bindCalibrationEvents();
+    return;
+  }
   if (!result) {
-    host.innerHTML = '<div class="compare-empty"><p>正在准备多物理场耦合求解结果...</p></div>';
+    host.innerHTML = `<div class="compare-empty empty-state">
+      <strong>尚未运行仿真</strong>
+      <p>先在左侧选择配方或调整工况，然后点击底部命令台的「运行仿真」。求解完成后这里会自动展示密度演化、分层质量、结壳风险、探针读数、参数扫描和论文标定。</p>
+      <button type="button" class="button primary-action" id="empty-run">${icon('play')}<span>立即运行默认工况</span></button>
+    </div>`;
+    host.querySelector<HTMLButtonElement>('#empty-run')?.addEventListener('click', () => startSimulation());
     return;
   }
   if (view === 'trend') host.innerHTML = chart(result, frameIndex, baseline);
@@ -443,9 +506,11 @@ function renderResults(): void {
 
   if (view === 'compare') {
     element('#pin-baseline')?.addEventListener('click', () => {
-      baselineConfig = { ...storedConfig };
-      baselineArrangement = arrangement.map(o => ({ ...o }));
-      baseline = result;
+      const currentResult = result;
+      if (!currentResult) return;
+      baselineConfig = { ...currentResult.config };
+      baselineArrangement = (resultArrangement ?? effectiveArrangementFor(currentResult.config)).map(o => ({ ...o }));
+      baseline = currentResult;
       persist();
       updateBaselineCount();
       renderResults();
@@ -460,6 +525,123 @@ function renderResults(): void {
       renderResults();
     });
   }
+}
+
+function parseCalibrationRows(raw: string): Array<{ timeHours: number; value: number; weight?: number }> {
+  const rows = raw
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map((line, idx) => {
+      const parts = line.split(/[,\s]+/).map(Number);
+      if (parts.length < 2 || parts.length > 3 || parts.some(v => !Number.isFinite(v))) {
+        throw new Error(`第 ${idx + 1} 行格式应为：时间h,数值[,权重]`);
+      }
+      const [timeHours, value, weight] = parts;
+      if (timeHours < 0 || timeHours > 500) throw new Error(`第 ${idx + 1} 行时间必须在 0–500 h 内`);
+      if (value < 0) throw new Error(`第 ${idx + 1} 行实验数值不能为负`);
+      if (weight != null && weight <= 0) throw new Error(`第 ${idx + 1} 行权重必须为正数`);
+      return { timeHours, value, weight };
+    });
+  if (!rows.length) throw new Error('请至少输入一行论文/实验数据');
+  if (rows.length > 12) throw new Error('一次最多输入 12 个标定点');
+  if (!rows.some(r => r.timeHours > 0)) throw new Error('至少需要一个时间大于 0 的数据点');
+  if (new Set(rows.map(r => r.timeHours)).size !== rows.length) throw new Error('标定点时间不能重复');
+  return rows;
+}
+
+function bindCalibrationEvents(): void {
+  const metricSel = document.querySelector<HTMLSelectElement>('#calibration-metric');
+  const dataInput = document.querySelector<HTMLTextAreaElement>('#calibration-data');
+  const runBtn = document.querySelector<HTMLButtonElement>('#run-calibration-btn');
+
+  metricSel?.addEventListener('change', () => {
+    calibrationState.metric = metricSel.value as CalibrationMetric;
+    calibrationResult = null;
+  });
+  dataInput?.addEventListener('input', () => {
+    calibrationState.rawRows = dataInput.value;
+  });
+
+  document.querySelector<HTMLButtonElement>('#apply-calibration')?.addEventListener('click', () => {
+    if (!calibrationResult) return;
+    try {
+      const current = readConfig();
+      const maxPointHours = Math.max(...calibrationResult.points.map(p => p.timeHours), 0);
+      const usableFit = calibrationResult.quality !== 'poor-fit-do-not-use-quantitatively';
+      const resolutionRank: Record<GridResolution, number> = { fast: 0, standard: 1, fine: 2 };
+      const inverseGrid = calibrationResult.inverseGridResolution;
+      const validationGrid = inverseGrid && resolutionRank[inverseGrid] > resolutionRank[current.gridResolution]
+        ? inverseGrid
+        : current.gridResolution;
+      const cfg = validateConfig({
+        ...current,
+        hours: Math.max(current.hours, maxPointHours),
+        gridResolution: validationGrid,
+        kineticScale: calibrationResult.kineticScale,
+        kineticScaleSource: usableFit ? 'calibrated' : 'manual',
+      });
+      applyConfigState(cfg, arrangement.map(o => ({ ...o })));
+      const extensionNote = cfg.hours > current.hours ? `；保温已延长至 ${cfg.hours.toFixed(1)}h 以覆盖最晚实验点` : '';
+      const gridNote = validationGrid !== current.gridResolution ? `；网格已升至 ${validationGrid} 以解析碳毡` : '';
+      toast(usableFit
+        ? `已应用标定系数 ${calibrationResult.kineticScale.toFixed(3)}×，正在执行正向验证${extensionNote}${gridNote}`
+        : `拟合残差过大，系数仅按手动调参应用，不能作为定量标定${extensionNote}${gridNote}`);
+      startSimulation();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '当前工况无效，无法应用标定系数');
+    }
+  });
+
+  document.querySelector<HTMLButtonElement>('#run-literature-validation')?.addEventListener('click', async () => {
+    if (calibrationState.literatureRunning) return;
+    calibrationState.literatureRunning = true;
+    calibrationState.literatureError = undefined;
+    renderResults();
+    try {
+      literatureValidation = await runLiteratureValidation(true);
+      toast(`文献交叉验证完成：共享系数 ${literatureValidation.kineticScale.toFixed(2)}×，平均误差 ${literatureValidation.meanAbsDensityGainRelativeErrorPct.toFixed(1)}%`);
+    } catch (err) {
+      calibrationState.literatureError = err instanceof Error ? err.message : '文献交叉验证失败';
+    } finally {
+      calibrationState.literatureRunning = false;
+      renderResults();
+    }
+  });
+
+  runBtn?.addEventListener('click', async () => {
+    if (calibrationState.running) return;
+    activeCalibrationAbort?.abort();
+    const controller = new AbortController();
+    activeCalibrationAbort = controller;
+    calibrationState.metric = (metricSel?.value as CalibrationMetric | undefined) ?? calibrationState.metric;
+    calibrationState.rawRows = dataInput?.value ?? calibrationState.rawRows;
+    try {
+      const rows = parseCalibrationRows(calibrationState.rawRows);
+      calibrationState.running = true;
+      calibrationState.error = undefined;
+      renderResults();
+      const cfg = readConfig();
+      calibrationResult = await runCalibration(
+        cfg,
+        calibrationState.metric,
+        rows,
+        effectiveArrangementFor(cfg),
+        controller.signal,
+      );
+      toast(`标定完成：kineticScale = ${calibrationResult.kineticScale.toFixed(3)}×`);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        calibrationState.error = undefined;
+      } else {
+        calibrationState.error = err instanceof Error ? err.message : '标定请求失败';
+      }
+    } finally {
+      if (activeCalibrationAbort === controller) activeCalibrationAbort = null;
+      calibrationState.running = false;
+      renderResults();
+    }
+  });
 }
 
 function bindSweepEvents(): void {
@@ -490,6 +672,22 @@ function bindSweepEvents(): void {
     activeSweepAbort?.abort();
   });
 
+  document.querySelector<HTMLButtonElement>('#run-literature-validation')?.addEventListener('click', async () => {
+    if (calibrationState.literatureRunning) return;
+    calibrationState.literatureRunning = true;
+    calibrationState.literatureError = undefined;
+    renderResults();
+    try {
+      literatureValidation = await runLiteratureValidation(true);
+      toast(`文献交叉验证完成：共享系数 ${literatureValidation.kineticScale.toFixed(2)}×，平均误差 ${literatureValidation.meanAbsDensityGainRelativeErrorPct.toFixed(1)}%`);
+    } catch (err) {
+      calibrationState.literatureError = err instanceof Error ? err.message : '文献交叉验证失败';
+    } finally {
+      calibrationState.literatureRunning = false;
+      renderResults();
+    }
+  });
+
   runBtn?.addEventListener('click', async () => {
     if (sweepState.running) return;
     activeSweepAbort?.abort();
@@ -513,7 +711,7 @@ function bindSweepEvents(): void {
         sweepState.minValue,
         sweepState.maxValue,
         sweepState.steps,
-        arrangement,
+        effectiveArrangementFor(cfg),
         p => {
           if (activeSweepAbort !== sweepAbort) return;
           sweepState.progressPct = Math.round((p.completed / Math.max(p.total, 1)) * 100);
@@ -569,7 +767,23 @@ function updateBaselineCount(): void {
 function updateFrame(): void {
   element<HTMLInputElement>('#timeline').value = String(frameIndex);
   if (!result || result.frames.length === 0) {
-    element('#current-time').textContent = ((frameIndex / 60) * storedConfig.hours).toFixed(1);
+    element('#current-time').textContent = '0.0';
+    element('#playback-stage').textContent = 'h / 未运行';
+    element('#scene-status').textContent = '待运行 · 修改参数后点击「运行耦合仿真」';
+    element('#metric-density').textContent = '—';
+    element('#density-change').textContent = '尚未生成密度场';
+    element('#metric-uniformity').textContent = '—';
+    element('#metric-gain').textContent = '—';
+    element('#mass-description').textContent = '尚未开始仿真';
+    element('#metric-porosity').textContent = '—';
+    if (needsSceneReset) {
+      needsSceneReset = false;
+      scene?.setLoading(storedConfig, createCells(storedConfig), effectiveArrangementFor(storedConfig));
+      scene?.setEmView(emView);
+    }
+    updateDiagnosticsStrip();
+    updateLegend();
+    renderResults();
     return;
   }
 
@@ -601,11 +815,22 @@ function updateFrame(): void {
 }
 
 function syncPreviewGeometry(config: Config): void {
-  const nextGeom = geometryKey(config, arrangement);
+  const effectiveArrangement = effectiveArrangementFor(config);
+  const nextGeom = geometryKey(config, effectiveArrangement);
   if (nextGeom === currentGeometry) return;
   currentGeometry = nextGeom;
   const cells = createCells(config);
-  scene?.setLoading(config, cells, arrangement);
+  scene?.setLoading(config, cells, effectiveArrangement);
+}
+
+function clearCurrentResultForConfigChange(): void {
+  if (!result) return;
+  result = null;
+  needsSceneReset = true;
+  frameIndex = 0;
+  playing = false;
+  element<HTMLButtonElement>('#play').innerHTML = icon('play');
+  element('#result-meta').textContent = '未运行';
 }
 
 function applyConfigState(
@@ -614,6 +839,7 @@ function applyConfigState(
   opts?: { resetViewOverrides?: boolean; recipeId?: string },
 ): void {
   formRevision++;
+  clearCurrentResultForConfigChange();
   storedConfig = cfg;
   arrangementBasis = arrangementKey(cfg);
   arrangement = arr ? arr : generateArrangement(cfg);
@@ -642,17 +868,23 @@ function applyConfigState(
 
 function onFormChanged(ev?: Event): void {
   if (ev?.target instanceof HTMLElement && ev.target.id === 'process-recipe') return;
+  if (ev?.target instanceof HTMLInputElement && ev.target.name === 'kineticScale') {
+    const provenance = element<HTMLFormElement>('#config-form').elements.namedItem('kineticScaleSource') as HTMLInputElement | null;
+    if (provenance) provenance.value = 'manual';
+  }
   formRevision++;
   const recipeSel = document.querySelector<HTMLSelectElement>('#process-recipe');
   if (recipeSel) recipeSel.value = '';
   try {
     const cfg = readConfig();
+    const followsPreset = arrangementFollowsPreset(storedConfig);
     const newArrKey = arrangementKey(cfg);
-    if (newArrKey !== arrangementBasis) {
+    if (newArrKey !== arrangementBasis && followsPreset) {
       arrangementBasis = newArrKey;
       arrangement = generateArrangement(cfg);
       syncArrangementEditor(cfg);
     }
+    if (JSON.stringify(cfg) !== JSON.stringify(storedConfig)) clearCurrentResultForConfigChange();
     const prevHeating = storedConfig.heatingMode;
     storedConfig = cfg;
     if (cfg.heatingMode !== prevHeating) {
@@ -680,7 +912,15 @@ function onFormChanged(ev?: Event): void {
   }
 }
 
+function flushPendingFormChange(): void {
+  if (formInputTimer === undefined) return;
+  window.clearTimeout(formInputTimer);
+  formInputTimer = undefined;
+  onFormChanged();
+}
+
 async function startSimulation(): Promise<void> {
+  flushPendingFormChange();
   let cfg: Config;
   try {
     cfg = readConfig();
@@ -694,6 +934,7 @@ async function startSimulation(): Promise<void> {
   const controller = new AbortController();
   activeSimAbort = controller;
 
+  const effectiveArrangement = effectiveArrangementFor(cfg);
   storedConfig = cfg;
   dirty = false;
   const runId = ++simRunCounter;
@@ -715,25 +956,33 @@ async function startSimulation(): Promise<void> {
   try {
     const sim = await calculate(
       cfg,
-      arrangement,
+      effectiveArrangement,
       prog => {
         if (runId !== simRunCounter) return;
         const pct = Math.max(5, Math.min(100, Math.round((prog.step / Math.max(prog.totalSteps, 1)) * 100)));
         element('#progress-fill').style.width = `${pct}%`;
-        statusEl.textContent = `耦合步 ${prog.step}/${prog.totalSteps} · ${prog.timeHours.toFixed(1)} h · ρ=${prog.meanDensity.toFixed(3)}`;
+        statusEl.textContent = prog.phase
+          ? `${prog.phase} · ${prog.step}% · ${prog.timeHours.toFixed(1)} h · ρ=${prog.meanDensity.toFixed(3)}`
+          : `耦合步 ${prog.step}/${prog.totalSteps} · ${prog.timeHours.toFixed(1)} h · ρ=${prog.meanDensity.toFixed(3)}`;
       },
       controller.signal,
     );
     if (runId !== simRunCounter) return;
 
     result = sim;
+    resultArrangement = effectiveArrangement.map(o => ({ ...o }));
+    if (!panelMedia.matches) togglePanel('results', true);
     updateEngineBadge(sim.engine === 'python-fvm-coupled', sim.engine);
     const engineTag =
       sim.solverModeUsed === '3d' ? '全 3D FVM' : sim.solverModeUsed === 'axisymmetric' ? '2D-RZ FVM' : 'Worker';
     const isHit = Boolean(sim.diagnostics?.cacheHit);
+    const elapsedMs = sim.elapsedMs ?? 0;
+    const elapsedLabel = elapsedMs >= 1000
+      ? `${(elapsedMs / 1000).toFixed(1)} s`
+      : elapsedMs >= 1 ? `${elapsedMs.toFixed(0)} ms` : '快速完成';
     element('#result-meta').textContent = isHit
       ? `${engineTag} · 缓存命中`
-      : `${engineTag} · ${(sim.elapsedMs ?? 0).toFixed(0)} ms`;
+      : `${engineTag} · ${elapsedLabel}`;
     scene?.setSimulation(sim);
     scene?.setSensors(sim.sensors, sensorsVisible);
     scene?.setStreamlinesVisible(streamlinesVisible);
@@ -746,7 +995,7 @@ async function startSimulation(): Promise<void> {
       formRevision === revAtStart
         ? isHit
           ? '耦合求解完成 (缓存命中)'
-          : `耦合求解完成 (${(sim.elapsedMs ?? 0).toFixed(0)} ms)`
+          : `耦合求解完成 (${elapsedLabel})`
         : '求解完成（表单有未运行改动）';
     statusEl.classList.toggle('pending', formRevision !== revAtStart);
     persist();
@@ -828,6 +1077,7 @@ document.querySelectorAll<HTMLInputElement>('[data-arr-field]').forEach(input =>
   });
 });
 element('#arrangement-reset').addEventListener('click', () => {
+  arrangementBasis = arrangementKey(storedConfig);
   arrangement = generateArrangement(storedConfig);
   syncArrangementEditor(storedConfig);
   syncPreviewGeometry(storedConfig);
@@ -837,6 +1087,12 @@ element('#arrangement-reset').addEventListener('click', () => {
 });
 
 // Form events, recipe selection & config import/export
+let formInputTimer: number | undefined;
+element('#config-form').addEventListener('input', ev => {
+  if (!(ev.target instanceof HTMLInputElement) || ev.target.type !== 'number' || ev.target.dataset.arrField) return;
+  window.clearTimeout(formInputTimer);
+  formInputTimer = window.setTimeout(() => onFormChanged(), 240);
+});
 element('#config-form').addEventListener('change', onFormChanged);
 element('#run-simulation').addEventListener('click', () => startSimulation());
 element('#cancel-simulation').addEventListener('click', () => {
@@ -852,8 +1108,7 @@ element<HTMLSelectElement>('#process-recipe').addEventListener('change', e => {
     resetViewOverrides: true,
     recipeId: recipe.id,
   });
-  toast(`已载入配方：${recipe.name}`);
-  startSimulation();
+  toast(`已载入配方：${recipe.name}；点击「运行耦合仿真」开始计算`);
 });
 
 element('#defaults').addEventListener('click', () => {
@@ -861,8 +1116,7 @@ element('#defaults').addEventListener('click', () => {
     resetViewOverrides: true,
     recipeId: 'standard-ch4',
   });
-  startSimulation();
-  toast('已恢复默认标准甲烷 CVI 工况');
+  toast('已恢复默认标准甲烷 CVI 工况；点击「运行耦合仿真」开始计算');
 });
 
 element('#export-config').addEventListener('click', () => {
@@ -883,8 +1137,7 @@ element<HTMLInputElement>('#file-input').addEventListener('change', async e => {
     const cfg = validateConfig(parsed.config ?? parsed);
     const customArr = sanitizeArrangement(parsed.arrangement) ?? undefined;
     applyConfigState(cfg, customArr, { resetViewOverrides: true });
-    startSimulation();
-    toast('已导入并求解外部工况配置文件');
+    toast('已导入外部工况配置；点击「运行耦合仿真」开始计算');
   } catch {
     toast('导入失败：JSON 格式或字段范围不合法');
   } finally {
@@ -901,9 +1154,12 @@ function defaultColormapForView(viewMode: ViewMode, heating: Config['heatingMode
 }
 
 function syncSubbars(): void {
-  element('#species-subbar').hidden = mode !== 'species';
+  const showSpecies = mode === 'species';
   const showEm = mode === 'magnetic' && storedConfig.heatingMode !== 'resistance';
+  element('#species-subbar').hidden = !showSpecies;
   element('#em-subbar').hidden = !showEm;
+  const options = document.querySelector<HTMLDetailsElement>('#scene-options');
+  if (options && (showSpecies || showEm)) options.open = true;
   document.querySelectorAll<HTMLButtonElement>('[data-em]').forEach(b => {
     b.classList.toggle('active', b.dataset.em === emView);
   });
@@ -1132,6 +1388,10 @@ function stopPlayback(): void {
   playBtn.setAttribute('aria-label', '播放时间演化');
 }
 playBtn.addEventListener('click', () => {
+  if (!result) {
+    toast('请先运行耦合仿真，再播放时间演化');
+    return;
+  }
   if (playing) {
     stopPlayback();
     return;
@@ -1166,6 +1426,11 @@ element('#close-dialog').addEventListener('click', () => dialog.close());
 // Keyboard Shortcuts (ignored inside inputs/selects/modals or when modifiers held)
 const SHORTCUT_VIEWS: ViewMode[] = ['density', 'porosity', 'temperature', 'pressure', 'species', 'magnetic', 'flow'];
 window.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    e.preventDefault();
+    startSimulation();
+    return;
+  }
   if (e.ctrlKey || e.metaKey || e.altKey || dialog.open) return;
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
@@ -1212,5 +1477,6 @@ updateLegend();
       })
       .catch(() => {});
   }
-  await startSimulation();
+  element('#calculation-status').textContent = '待运行 · 参数可调整，点击「运行耦合仿真」开始计算';
+  updateFrame();
 })();

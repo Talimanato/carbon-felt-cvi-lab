@@ -154,8 +154,31 @@ export function voxelizeFurnace(config: Config, nx = 28, ny = 40, nz = 28, arran
   return voxelizeObjects(config, arrangement, nx, ny, nz);
 }
 
-export function boundaryForRoute(route: Config['route']) {
-  if (route === 'bottom') return { axis: 'y' as const, inletAt: 'min' as const, inletVelocity: 0.025 };
-  if (route === 'top') return { axis: 'y' as const, inletAt: 'max' as const, inletVelocity: 0.025 };
-  return { axis: 'x' as const, inletAt: 'min' as const, inletVelocity: 0.025 };
+function fraction(value: number, half: number, span: number): number {
+  return Math.max(0, Math.min(1, (value + half) / span));
+}
+
+export function boundaryForRoute(route: Config['route'], config?: Config) {
+  const base = route === 'bottom'
+    ? { axis: 'y' as const, inletAt: 'min' as const, inletVelocity: 0.025 }
+    : route === 'top'
+      ? { axis: 'y' as const, inletAt: 'max' as const, inletVelocity: 0.025 }
+      : { axis: 'x' as const, inletAt: 'min' as const, inletVelocity: 0.025 };
+  if (!config) return base;
+  const radius = config.diameter / 2;
+  const halfHeight = config.height / 2;
+  if (route === 'side') {
+    return {
+      ...base,
+      inletA: fraction(config.inletY, halfHeight, config.height), inletB: fraction(config.inletZ, radius, config.diameter),
+      outletA: fraction(config.outletY, halfHeight, config.height), outletB: fraction(config.outletZ, radius, config.diameter),
+      inletRadiusA: 0.24, inletRadiusB: 0.15, outletRadiusA: 0.24, outletRadiusB: 0.15,
+    };
+  }
+  return {
+    ...base,
+    inletA: fraction(config.inletX, radius, config.diameter), inletB: fraction(config.inletZ, radius, config.diameter),
+    outletA: fraction(config.outletX, radius, config.diameter), outletB: fraction(config.outletZ, radius, config.diameter),
+    inletRadiusA: 0.16, inletRadiusB: 0.16, outletRadiusA: 0.16, outletRadiusB: 0.16,
+  };
 }

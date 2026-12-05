@@ -57,6 +57,13 @@ export function generateFeltObjects(config: Config): ArrangementObject[] {
           width, depth, thickness: config.thickness,
         }));
       }
+    } else if (config.layout === 'tube') {
+      const outer = loadingRadius * 2;
+      const inner = outer - 2 * config.thickness;
+      objects.push(feltObject({
+        id: 'felt-vertical-tube', shape: 'annulus', x: 0, y: 0, z: 0,
+        diameter: outer, innerDiameter: inner, height: config.tubeHeight,
+      }));
     } else if (config.layout === 'annular') {
       const pitch = loadingRadius / config.rings;
       const channel = pitch * config.channels / 100;
@@ -82,6 +89,7 @@ export function generateFeltObjects(config: Config): ArrangementObject[] {
 export function supportRadius(config: Config): number {
   const furnaceRadius = config.diameter / 2;
   const loadingRadius = config.diameter * config.loadingDiameter / 200;
+  if (config.layout === 'tube') return Math.min(furnaceRadius * 0.93, loadingRadius + 12);
   return Math.min(furnaceRadius * 0.86, loadingRadius * 1.08 + 15);
 }
 
@@ -97,7 +105,7 @@ export function generateSupportObjects(config: Config, feltObjects = generateFel
   const layerYs = [...new Set(feltObjects.map(item => item.y))].sort((a, b) => a - b);
   const loadingRadius = config.diameter * config.loadingDiameter / 200;
   layerYs.forEach((y, layer) => {
-    const trayY = y - config.thickness / 2 - trayT / 2;
+    const trayY = y - (config.layout === 'tube' ? config.tubeHeight : config.thickness) / 2 - trayT / 2;
     if (isRack(config)) {
       const pieces = feltObjects.filter(item => item.y === y);
       const minX = Math.min(...pieces.map(item => item.x - (item.width ?? 0) / 2));
@@ -117,7 +125,7 @@ export function generateSupportObjects(config: Config, feltObjects = generateFel
     }
   });
   const bottomY = -config.height / 2 + 16.8;
-  const topTray = Math.max(...layerYs.map(y => y - config.thickness / 2 - trayT / 2), bottomY + 24);
+  const topTray = Math.max(...layerYs.map(y => y - (config.layout === 'tube' ? config.tubeHeight : config.thickness) / 2 - trayT / 2), bottomY + 24);
   for (let post = 0; post < 3; post++) {
     const angle = post * Math.PI * 2 / 3 + Math.PI / 6;
     objects.push(object({
@@ -160,7 +168,7 @@ export function arrangementBounds(objects: ArrangementObject[]): { minY: number;
     maxY = Math.max(maxY, item.y + vertical / 2);
     if (item.role === 'porous') {
       if (item.shape === 'box') volume += (item.width ?? 0) * (item.depth ?? 0) * (item.thickness ?? 0) / 1000;
-      else volume += Math.PI / 4 * ((item.diameter ?? 0) ** 2 - (item.innerDiameter ?? 0) ** 2) * (item.thickness ?? 0) / 1000;
+      else volume += Math.PI / 4 * ((item.diameter ?? 0) ** 2 - (item.innerDiameter ?? 0) ** 2) * (item.thickness ?? item.height ?? 0) / 1000;
     }
   }
   return { minY, maxY, volume };

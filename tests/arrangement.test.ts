@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { arrangementBounds, generateArrangement, generateFeltObjects, generateHeaterObjects, generateSupportObjects } from '../src/arrangement.ts';
 import { voxelizeObjects } from '../src/physics/voxelize.ts';
-import { createCells, DEFAULT } from '../src/model.ts';
+import { createCells, DEFAULT, validateConfig } from '../src/model.ts';
 
 test('generated physical pieces preserve legacy preset felt volume', () => {
   for (const layout of ['stack', 'channel', 'annular', 'rack', 'staggered', 'single'] as const) {
@@ -65,4 +65,21 @@ test('solid tray spokes use distinct diametral orientations', () => {
   };
   assert.ok(at(20, 0) > 0);
   assert.ok(at(17.3, 10) > 0);
+});
+
+test('vertical tube layout creates a tall annular porous shell', () => {
+  const config = validateConfig({
+    ...DEFAULT,
+    layout: 'tube',
+    diameter: 1300,
+    loadingDiameter: 91,
+    thickness: 30,
+    tubeHeight: 560,
+  });
+  const arrangement = generateArrangement(config);
+  const felt = arrangement.find(item => item.role === 'porous');
+  assert.equal(felt?.shape, 'annulus');
+  assert.equal(felt?.height, 560);
+  assert.equal(felt?.diameter, 1183);
+  assert.equal(felt?.innerDiameter, 1123);
 });
