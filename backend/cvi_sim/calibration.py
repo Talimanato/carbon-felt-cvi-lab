@@ -6,7 +6,6 @@ import time
 from typing import Any, Callable, Literal, Optional
 
 import numpy as np
-from scipy.optimize import minimize_scalar
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .config import ArrangementObject, Config, generate_arrangement
@@ -248,26 +247,62 @@ def fit_kinetic_scale(
         evaluate(second_scale)
 
     # Minimize the positive weighted squared-error objective. Signed residuals must not cancel
-    # across time points. The first linear-response estimate is cheap and exact for truly linear
-    # surrogates; the bounded scalar minimizer then handles pore-closure/carbon-limited saturation.
-    class EvaluationBudgetExceeded(RuntimeError):
-        pass
+    # across time points. Use the linear estimate to choose a direction, expand multiplicatively
+    # until the objective turns upward, then golden-section refine that bracket. Every step reuses
+    # the trials already paid for, which matters for both low- and high-scale optima.
+    if len(evaluations) >= 2 and min(e["cost"] for e in evaluations) > 1.0e-10:
+        first_ev, second_ev = evaluations[0], evaluations[1]
+        x0, c0 = float(first_ev["scale"]), float(first_ev["cost"])
+        x1, c1 = float(second_ev["scale"]), float(second_ev["cost"])
+        bracket: Optional[tuple[float, float]] = None
+        if c1 < c0 and abs(x1 - x0) > 1.0e-12:
+            direction = 1.0 if x1 > x0 else -1.0
+            anchor, best_x, best_c = x0, x1, c1
+            expansion_steps = max(0, request.maxEvaluations - len(evaluations))
+            for _ in range(expansion_steps):
+                trial = best_x * 1.62 if direction > 0.0 else best_x / 1.62
+                trial = float(np.clip(trial, request.minScale, request.maxScale))
+                if abs(trial - best_x) <= 0.01 * max(1.0, abs(trial)):
+                    edge = request.maxScale if direction > 0.0 else request.minScale
+                    bracket = (min(anchor, edge), max(anchor, edge))
+                    break
+                ev = evaluate(trial)
+                if float(ev["cost"]) < best_c:
+                    anchor, best_x, best_c = best_x, float(ev["scale"]), float(ev["cost"])
+                else:
+                    bracket = (min(anchor, trial), max(anchor, trial))
+                    break
+            if bracket is None:
+                edge = request.maxScale if direction > 0.0 else request.minScale
+                bracket = (min(anchor, edge), max(anchor, edge))
+        else:
+            bracket = (min(x0, x1), max(x0, x1))
 
-    def objective(scale: float) -> float:
-        if len(evaluations) >= request.maxEvaluations:
-            raise EvaluationBudgetExceeded()
-        return float(evaluate(float(scale))["cost"])
-
-    if len(evaluations) < request.maxEvaluations and min(e["cost"] for e in evaluations) > 1.0e-10:
-        try:
-            minimize_scalar(
-                objective,
-                bounds=(request.minScale, request.maxScale),
-                method="bounded",
-                options={"maxiter": request.maxEvaluations - len(evaluations), "xatol": 1.0e-3},
-            )
-        except EvaluationBudgetExceeded:
-            pass
+        lo, hi = bracket
+        if hi > lo and len(evaluations) < request.maxEvaluations:
+            invphi = (math.sqrt(5.0) - 1.0) / 2.0
+            left_x = hi - invphi * (hi - lo)
+            right_x = lo + invphi * (hi - lo)
+            left_c = float(evaluate(left_x)["cost"]) if len(evaluations) < request.maxEvaluations else math.inf
+            right_c = float(evaluate(right_x)["cost"]) if len(evaluations) < request.maxEvaluations else math.inf
+            remaining = max(0, request.maxEvaluations - len(evaluations))
+            for _ in range(remaining):
+                if hi - lo <= 0.005 * max(1.0, min(abs(lo), abs(hi))):
+                    break
+                if left_c <= right_c:
+                    hi = right_x
+                    right_x, right_c = left_x, left_c
+                    left_x = hi - invphi * (hi - lo)
+                    if any(abs(left_x - e["scale"]) < 1.0e-8 for e in evaluations):
+                        break
+                    left_c = float(evaluate(left_x)["cost"])
+                else:
+                    lo = left_x
+                    left_x, left_c = right_x, right_c
+                    right_x = lo + invphi * (hi - lo)
+                    if any(abs(right_x - e["scale"]) < 1.0e-8 for e in evaluations):
+                        break
+                    right_c = float(evaluate(right_x)["cost"])
 
     best = min(evaluations, key=lambda e: e["cost"])
     best_rows = best["rows"]
