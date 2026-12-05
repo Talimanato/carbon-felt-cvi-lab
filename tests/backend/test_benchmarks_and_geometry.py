@@ -505,3 +505,11 @@ def test_legacy_methane_calibration_is_downgraded_to_manual_provenance():
         kineticScaleModelVersion=KINETIC_MODEL_VERSION,
     )
     assert current.kineticScaleSource == "calibrated"
+
+
+def test_li_fiber_radius_matches_reported_surface_area_volume_ratio():
+    cfg = benchmarks._benchmark_config("li2006-felt-h2-0kpa")
+    assert cfg.fiberRadiusUm == pytest.approx(4.3, abs=0.05)
+    phi = cfg.initialDensity / cfg.fiberDensity
+    av_mm = 2.0 * phi / (cfg.fiberRadiusUm * 1.0e-3)
+    assert av_mm == pytest.approx(33.0, rel=0.03)

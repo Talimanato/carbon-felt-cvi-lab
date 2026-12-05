@@ -7,7 +7,7 @@ from backend.cvi_sim.calibration import (
     fit_kinetic_scale,
     simulation_validation_metadata,
 )
-from backend.cvi_sim.config import Config
+from backend.cvi_sim.config import Config, KINETIC_MODEL_VERSION
 
 
 def fake_sim_runner(cfg, arrangement, cancel_event):
@@ -70,7 +70,7 @@ def test_density_and_relative_gain_points_are_converted_to_mass_gain():
 def test_validation_metadata_distinguishes_nominal_manual_and_calibrated():
     nominal = simulation_validation_metadata(Config())
     manual = simulation_validation_metadata(Config(kineticScale=1.4))
-    calibrated = simulation_validation_metadata(Config(kineticScale=1.0, kineticScaleSource="calibrated"))
+    calibrated = simulation_validation_metadata(Config(kineticScale=1.0, kineticScaleSource="calibrated", kineticScaleModelVersion=KINETIC_MODEL_VERSION))
     assert nominal["quantitativeStatus"] == "uncalibrated-nominal-model"
     assert manual["quantitativeStatus"] == "manual-adjusted-unvalidated"
     assert calibrated["quantitativeStatus"] == "single-factor-calibrated"

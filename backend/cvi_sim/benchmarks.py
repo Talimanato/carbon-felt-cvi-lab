@@ -227,7 +227,10 @@ def _li2006_config(case_id: str) -> Config:
         thickness=40.0,
         initialDensity=1.714 * 0.071,
         fiberDensity=1.714,
-        fiberRadiusUm=6.5,
+        # Zhang/Zhu/Hüttinger report initial A/V=33 mm^-1 for the 7.1% felt.
+        # For non-overlapping cylindrical fibers A/V=2 phi/r, giving r≈4.3 μm
+        # (fiber diameter ≈8.6 μm), rather than Tang's 13 μm-diameter felt fibers.
+        fiberRadiusUm=4.3,
         route="bottom",
         gas="methane",
         carrier="nitrogen" if h2_kpa == 0.0 else "hydrogen",
