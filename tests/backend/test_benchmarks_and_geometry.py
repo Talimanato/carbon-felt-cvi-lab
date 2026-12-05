@@ -542,3 +542,12 @@ def test_li_hydrogen_cases_scale_flow_to_preserve_inlet_velocity():
     high = benchmarks._benchmark_config("li2006-felt-h2-10kpa")
     assert mid.flow == pytest.approx(pure.flow * 24.0 / 20.0)
     assert high.flow == pytest.approx(pure.flow * 30.0 / 20.0)
+
+
+def test_gri_feed_hydrogen_inhibits_homogeneous_methane_initiation():
+    from backend.cvi_sim.solver_species import _gri_methane_feed_h2_inhibition
+
+    T = np.array([1368.0])
+    assert _gri_methane_feed_h2_inhibition(T, 20.0, 0.0)[0] == pytest.approx(1.0)
+    assert _gri_methane_feed_h2_inhibition(T, 24.0, 0.2)[0] == pytest.approx(0.830987, abs=1e-5)
+    assert _gri_methane_feed_h2_inhibition(T, 30.0, 0.5)[0] == pytest.approx(0.669024, abs=1e-5)
