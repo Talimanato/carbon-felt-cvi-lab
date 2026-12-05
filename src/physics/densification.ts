@@ -45,7 +45,7 @@ export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentratio
   // Reference point: 1050 °C, 35% methane, 10 kPa, 5 SLM. These factors are deliberate,
   // exposed reduced-order calibration knobs rather than fundamental kinetic constants.
   const humidityFactor = 1 / (1 + config.humidityPpm / 800);
-  const kineticScale = 0.012 * uniformActivation * gasActivity * carrierFactor * humidityFactor
+  const kineticScale = config.kineticScale * 0.012 * uniformActivation * gasActivity * carrierFactor * humidityFactor
     * (config.fraction / 35) * (config.pressure / 10) * Math.sqrt(5 / config.flow);
   const densityFrames: Float32Array[] = [];
   const mean: number[] = [];

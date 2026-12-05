@@ -130,6 +130,17 @@ export function generateEngineeringReportHtml(
       </section>`
     : '';
 
+  const validationSection = result.validation
+    ? `<section class="card">
+        <h2>定量可信度与标定状态</h2>
+        <div class="cfg-grid">
+          <div class="cfg-row"><span>定量状态</span><strong>${escapeHtml(result.validation.quantitativeStatus)}</strong></div>
+          <div class="cfg-row"><span>沉积动力学系数</span><strong>${result.validation.kineticScale.toFixed(3)}×</strong></div>
+        </div>
+        <p>${escapeHtml(result.validation.accuracyStatement)}</p>
+      </section>`
+    : '';
+
   const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
   const titleText = `CVI 多物理场仿真工程报告 · ${cfg.temperature}°C · ${GAS_LABELS[cfg.gas] ?? cfg.gas}`;
 
@@ -183,6 +194,8 @@ export function generateEngineeringReportHtml(
     </header>
 
     ${safeSnapshot}
+
+    ${validationSection}
 
     <section class="card">
       <h2>关键致密化与多物理场指标</h2>

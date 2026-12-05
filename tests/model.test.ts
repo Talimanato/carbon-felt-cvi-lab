@@ -140,3 +140,10 @@ test('rectangular racks respect the loading envelope and alternate only when off
   assert.equal(aligned[0].x, aligned[perLayer].x);
   assert.deepEqual(aligned, createCells({ ...config, layout: 'rack' }));
 });
+
+test('kinetic calibration factor scales offline densification without breaking conservation', () => {
+  const low = simulate({ ...DEFAULT, hours: 30, kineticScale: 0.5 }).frames.at(-1)!;
+  const high = simulate({ ...DEFAULT, hours: 30, kineticScale: 1.5 }).frames.at(-1)!;
+  assert.ok(high.gain > low.gain);
+  assert.ok(high.gain <= high.suppliedCarbon + 1e-7);
+});

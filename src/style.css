@@ -129,7 +129,7 @@ button.active, .top-actions button[aria-expanded=true] { background: var(--activ
 .field { display: flex; flex-direction: column; min-width: 0; gap: 5px; }
 .field > span { display: flex; justify-content: space-between; gap: 3px; color: var(--muted-strong); font-size: 11px; }
 .field small { color: var(--muted); font-size: 9px; white-space: nowrap; }
-.field input, .field select {
+.field input, .field select, .field textarea {
   width: 100%;
   height: 31px;
   padding: 0 7px;
@@ -139,7 +139,8 @@ button.active, .top-actions button[aria-expanded=true] { background: var(--activ
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.field input:focus, .field select:focus { border-color: var(--accent); }
+.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
+.field textarea { resize: vertical; min-height: 92px; height: auto; padding: 7px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.45; }
 .field select option { background: #1c2b40; }
 .field.inactive { opacity: .5; }
 .config-section > .field { margin-bottom: 8px; }
@@ -560,3 +561,9 @@ dialog::backdrop { background: rgba(0, 7, 14, .66); backdrop-filter: blur(5px); 
   gap: 2px;
 }
 
+
+.calibration-data-field { margin-top: 8px; }
+.calibration-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 8px 0; }
+.validation-details { margin-top: 8px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.validation-details summary { cursor: pointer; color: var(--muted-strong); }
+.validation-details ul { padding-left: 16px; }

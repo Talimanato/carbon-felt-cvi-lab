@@ -252,6 +252,7 @@ export function renderApp(config: Config): void {
             </div>
             <div class="field-grid">
               ${numeric(config, '综合不确定度', 'sensorAccuracy', '%', 0.1, 10, 0.1)}
+              ${numeric(config, '沉积动力学系数', 'kineticScale', '×', 0.02, 50, 0.01)}
             </div>
           </section>
 
@@ -297,6 +298,7 @@ export function renderApp(config: Config): void {
             <button type="button" role="tab" data-result="profile" aria-selected="false">结壳</button>
             <button type="button" role="tab" data-result="sensors" aria-selected="false">探针</button>
             <button type="button" role="tab" data-result="sweep" aria-selected="false">扫描</button>
+            <button type="button" role="tab" data-result="calibration" aria-selected="false">标定</button>
             <button type="button" role="tab" data-result="compare" aria-selected="false">对比<span id="comparison-count"></span></button>
           </div>
           <div class="export-actions">
@@ -344,6 +346,8 @@ export function renderApp(config: Config): void {
         <p>感应模式在外延空气域求解复数矢量磁位方程 ∇ × (μ⁻¹ ∇ × A_θ) + jωσ A_θ = J_coil 得到石墨坩埚与碳毡的趋肤涡流；E-CVI 模式求解 ∇·(σ_eff ∇φ) = 0，呈现典型的“内热外冷”反向温度梯度。</p>
         <h3>4. 4 组分裂解沉积与微结构演化</h3>
         <p>求解前驱体（CH₄/C₃H₈）、C₂ 中间体、PAH 芳烃及抑制产物 H₂ 的对流–Bosanquet 有效扩散–反应传输，结合随机重叠圆柱比表面积 S_v(ε) 与闭孔阈值 ε_c=0.06，实时反馈孔隙率与渗透率，输出表面-芯部结壳剖面及 Thiele 模数 Φ。</p>
+        <h3>5. 定量标定边界</h3>
+        <p>表面沉积 Arrhenius 系数是文献启发的名义值，不是普适实验常数。结果面板“标定”页可输入论文/实验增重或密度曲线反演 kineticScale；该单参数只在相近工况窗口内有效，不能替代完整动力学辨识或独立验证。</p>
       </div>
     </dialog>`;
 }

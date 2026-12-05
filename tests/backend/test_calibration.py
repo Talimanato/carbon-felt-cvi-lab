@@ -1,0 +1,91 @@
+import pytest
+
+from backend.cvi_sim.calibration import (
+    CalibrationPoint,
+    CalibrationRequest,
+    fit_kinetic_scale,
+    simulation_validation_metadata,
+)
+from backend.cvi_sim.config import Config
+
+
+def fake_sim_runner(cfg, arrangement, cancel_event):
+    # Exact linear surrogate for inverse-estimator verification: at 40 h the mass gain
+    # is 20 g per unit kineticScale; density follows the fixed felt volume.
+    volume = 1000.0
+    initial_density = cfg.initialDensity
+    frames = []
+    for idx in range(61):
+        t = cfg.hours * idx / 60.0
+        gain = cfg.kineticScale * 0.5 * t
+        frames.append({
+            "time": t,
+            "gain": gain,
+            "mean": initial_density + gain / volume,
+            "uniformity": 100.0,
+            "porosity": 80.0,
+        })
+    return {
+        "frames": frames,
+        "volume": volume,
+        "initialMass": initial_density * volume,
+        "config": cfg.model_dump(),
+    }
+
+
+def test_calibration_recovers_known_linear_kinetic_scale():
+    req = CalibrationRequest(
+        config=Config(hours=40.0, gridResolution="fast", macroSteps=2),
+        points=[
+            CalibrationPoint(timeHours=20.0, massGainG=20.0),
+            CalibrationPoint(timeHours=40.0, massGainG=40.0),
+        ],
+        maxEvaluations=3,
+    )
+    out = fit_kinetic_scale(req, sim_runner=fake_sim_runner)
+    assert out["kineticScale"] == pytest.approx(2.0, abs=1e-3)
+    assert out["meanRelativeErrorPct"] < 1.0
+    assert out["quality"] == "narrow-window-calibrated"
+    assert len(out["evaluations"]) <= 3
+    assert out["calibratedConfig"]["kineticScale"] == pytest.approx(2.0, abs=1e-3)
+
+
+def test_density_and_relative_gain_points_are_converted_to_mass_gain():
+    req = CalibrationRequest(
+        config=Config(hours=40.0, initialDensity=0.2, gridResolution="fast", macroSteps=2),
+        points=[
+            CalibrationPoint(timeHours=40.0, meanDensity=0.24),
+            CalibrationPoint(timeHours=20.0, relativeMassGainPct=10.0),
+        ],
+        maxEvaluations=3,
+    )
+    out = fit_kinetic_scale(req, sim_runner=fake_sim_runner)
+    assert out["points"][0]["observedMassGainG"] == pytest.approx(40.0)
+    assert out["points"][1]["observedMassGainG"] == pytest.approx(20.0)
+    assert out["kineticScale"] == pytest.approx(2.0, abs=1e-3)
+
+
+def test_validation_metadata_distinguishes_nominal_and_calibrated():
+    nominal = simulation_validation_metadata(Config())
+    calibrated = simulation_validation_metadata(Config(kineticScale=1.4))
+    assert nominal["quantitativeStatus"] == "uncalibrated-nominal-model"
+    assert calibrated["quantitativeStatus"] == "single-factor-calibrated"
+    assert "趋势" in nominal["accuracyStatement"]
+
+
+def test_literature_benchmark_endpoint_and_kinetic_validation():
+    from fastapi.testclient import TestClient
+    from backend.app import app
+
+    client = TestClient(app)
+    resp = client.get("/api/validation/benchmarks")
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert any(b["id"] == "benzinger1999-methane-felt-envelope" for b in payload["benchmarks"])
+    assert "不是完整原始数据复现" in payload["note"]
+
+    bad = client.post("/api/calibrate", json={
+        "config": {},
+        "points": [{"timeHours": 10.0, "massGainG": 1.0, "meanDensity": 0.3}],
+    })
+    assert bad.status_code == 422

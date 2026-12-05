@@ -11,6 +11,8 @@ import {
   loadingHeight,
   createCells,
   isRack,
+  type CalibrationMetric,
+  type CalibrationResult,
   type Config,
   type Simulation,
   type SweepResult,
@@ -33,18 +35,20 @@ import {
   moveArrangementObject,
   sanitizeArrangement,
 } from './physics/arrangement-edit';
-import { calculate, checkBackendHealth, runSweep } from './simulation-client';
+import { calculate, checkBackendHealth, runCalibration, runSweep } from './simulation-client';
 import { icon, element, escapeHtml } from './ui/dom';
 import { renderApp } from './workbench';
 import { generateEngineeringReportHtml } from './ui/report';
 import {
   SWEEP_PARAMS,
   chart,
+  calibrationPanel,
   comparison,
   layerTable,
   profileChart,
   sensorTable,
   sweepPanel,
+  type CalibrationFormState,
   type SweepFormState,
 } from './ui/results';
 
@@ -76,6 +80,13 @@ const sweepState: SweepFormState = {
   steps: 6,
   running: false,
 };
+let calibrationResult: CalibrationResult | null = null;
+const calibrationState: CalibrationFormState = {
+  metric: 'massGainG',
+  rawRows: '',
+  running: false,
+};
+let activeCalibrationAbort: AbortController | null = null;
 
 let frameIndex = 60;
 let mode: ViewMode = 'density';
@@ -93,7 +104,7 @@ let cutaway = false;
 
 let playing = false;
 let playTimer: number | undefined;
-let view: 'trend' | 'layers' | 'profile' | 'sensors' | 'sweep' | 'compare' = 'trend';
+let view: 'trend' | 'layers' | 'profile' | 'sensors' | 'sweep' | 'calibration' | 'compare' = 'trend';
 let dirty = false;
 let currentGeometry = '';
 let formRevision = 0;
@@ -414,7 +425,13 @@ function updateDiagnosticsStrip(): void {
         storedConfig.heatingMode === 'ecvi' && d.emApplicable
           ? ` · U=${d.ecviVoltageV.toFixed(1)}V · R=${d.ecviResistanceOhm.toFixed(3)}Ω`
           : '';
-      convEl.textContent = `${base}${ecviSuffix}`;
+      const validationTag = result?.validation?.quantitativeStatus === 'single-factor-calibrated'
+        ? ` · 标定系数 ${result.validation.kineticScale.toFixed(2)}×`
+        : result?.validation
+          ? ' · 未标定，定量仅趋势'
+          : '';
+      convEl.textContent = `${base}${ecviSuffix}${validationTag}`;
+      if (result?.validation?.accuracyStatement) convEl.title = result.validation.accuracyStatement;
       convEl.classList.toggle('is-ok', d.converged !== false);
       convEl.classList.toggle('is-warn', d.converged === false);
     } else {
@@ -429,6 +446,11 @@ function renderResults(): void {
   if (view === 'sweep') {
     host.innerHTML = sweepPanel(sweepResult, sweepState);
     bindSweepEvents();
+    return;
+  }
+  if (view === 'calibration') {
+    host.innerHTML = calibrationPanel(calibrationResult, calibrationState);
+    bindCalibrationEvents();
     return;
   }
   if (!result) {
@@ -460,6 +482,84 @@ function renderResults(): void {
       renderResults();
     });
   }
+}
+
+function parseCalibrationRows(raw: string): Array<{ timeHours: number; value: number; weight?: number }> {
+  const rows = raw
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map((line, idx) => {
+      const parts = line.split(/[,\s]+/).map(Number);
+      if (parts.length < 2 || parts.length > 3 || parts.some(v => !Number.isFinite(v))) {
+        throw new Error(`第 ${idx + 1} 行格式应为：时间h,数值[,权重]`);
+      }
+      const [timeHours, value, weight] = parts;
+      if (timeHours < 0 || timeHours > 200) throw new Error(`第 ${idx + 1} 行时间必须在 0–200 h 内`);
+      if (value < 0) throw new Error(`第 ${idx + 1} 行实验数值不能为负`);
+      if (weight != null && weight <= 0) throw new Error(`第 ${idx + 1} 行权重必须为正数`);
+      return { timeHours, value, weight };
+    });
+  if (!rows.length) throw new Error('请至少输入一行论文/实验数据');
+  if (rows.length > 12) throw new Error('一次最多输入 12 个标定点');
+  if (!rows.some(r => r.timeHours > 0)) throw new Error('至少需要一个时间大于 0 的数据点');
+  if (new Set(rows.map(r => r.timeHours)).size !== rows.length) throw new Error('标定点时间不能重复');
+  return rows;
+}
+
+function bindCalibrationEvents(): void {
+  const metricSel = document.querySelector<HTMLSelectElement>('#calibration-metric');
+  const dataInput = document.querySelector<HTMLTextAreaElement>('#calibration-data');
+  const runBtn = document.querySelector<HTMLButtonElement>('#run-calibration-btn');
+
+  metricSel?.addEventListener('change', () => {
+    calibrationState.metric = metricSel.value as CalibrationMetric;
+    calibrationResult = null;
+  });
+  dataInput?.addEventListener('input', () => {
+    calibrationState.rawRows = dataInput.value;
+  });
+
+  document.querySelector<HTMLButtonElement>('#apply-calibration')?.addEventListener('click', () => {
+    if (!calibrationResult) return;
+    const cfg = validateConfig(calibrationResult.calibratedConfig);
+    applyConfigState(cfg, arrangement.map(o => ({ ...o })));
+    toast(`已应用标定系数 ${calibrationResult.kineticScale.toFixed(3)}×，正在执行正向验证`);
+    startSimulation();
+  });
+
+  runBtn?.addEventListener('click', async () => {
+    if (calibrationState.running) return;
+    activeCalibrationAbort?.abort();
+    const controller = new AbortController();
+    activeCalibrationAbort = controller;
+    calibrationState.metric = (metricSel?.value as CalibrationMetric | undefined) ?? calibrationState.metric;
+    calibrationState.rawRows = dataInput?.value ?? calibrationState.rawRows;
+    try {
+      const rows = parseCalibrationRows(calibrationState.rawRows);
+      calibrationState.running = true;
+      calibrationState.error = undefined;
+      renderResults();
+      calibrationResult = await runCalibration(
+        readConfig(),
+        calibrationState.metric,
+        rows,
+        arrangement,
+        controller.signal,
+      );
+      toast(`标定完成：kineticScale = ${calibrationResult.kineticScale.toFixed(3)}×`);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        calibrationState.error = undefined;
+      } else {
+        calibrationState.error = err instanceof Error ? err.message : '标定请求失败';
+      }
+    } finally {
+      if (activeCalibrationAbort === controller) activeCalibrationAbort = null;
+      calibrationState.running = false;
+      renderResults();
+    }
+  });
 }
 
 function bindSweepEvents(): void {
