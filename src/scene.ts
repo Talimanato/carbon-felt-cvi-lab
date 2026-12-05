@@ -1882,7 +1882,9 @@ export class FurnaceScene {
             ? voxel.c2Stages
             : this.speciesView === 'c3'
               ? voxel.c3Stages
-              : voxel.c4Stages;
+              : this.speciesView === 'c4'
+                ? voxel.c4Stages
+                : voxel.c5Stages;
       if (stages?.length) {
         return interpolateStageValue(stages, frameIdx, trilinear, 0);
       }
