@@ -474,3 +474,20 @@ def test_li_bottom_support_mixed_cells_do_not_invent_free_gas_volume():
     assert np.any(mixed)
     assert np.all(grid.porous_frac[mixed] + grid.solid_frac[mixed] <= 1.0 + 1.0e-12)
     assert np.max(grid.porous_frac[mixed] + grid.solid_frac[mixed]) == pytest.approx(1.0)
+
+
+def test_li_surface_constants_and_surface_assisted_methane_activation_are_distinct():
+    from backend.cvi_sim.materials import felt_microstructure, mixture_gas_properties
+    from backend.cvi_sim.solver_species import _reaction_rates
+    cfg = Config(gas="methane", pressure=20.0, temperature=1095.0, kineticScale=1.0)
+    T = np.array([[1368.0]])
+    gas = mixture_gas_properties(T, 20000.0, "methane", "nitrogen", 100.0)
+    micro = felt_microstructure(np.array([[0.929]]), 0.929, T, gas, "methane", 6.5e-6)
+    rates = _reaction_rates(cfg, T, micro, np.zeros_like(T), np.array([[True]]))
+    assert float(rates["k_s1"][0, 0]) == 0.0
+    assert float(rates["k_s2"][0, 0]) == pytest.approx(8.74e-5, rel=0.01)
+    assert float(rates["k_s5"][0, 0]) == pytest.approx(2.09e-4, rel=0.01)
+    assert float(rates["k_s3"][0, 0]) == pytest.approx(2.44e-3, rel=0.01)
+    porous_rate = float(rates["k_g1"][0, 0])
+    rates_free = _reaction_rates(cfg, T, micro, np.zeros_like(T), np.array([[False]]))
+    assert porous_rate > 10.0 * float(rates_free["k_g1"][0, 0])

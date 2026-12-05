@@ -96,6 +96,27 @@ NORINAGA_C2H2_YIELD = np.array([0.50044347, 0.60540253, 0.67440441, 0.70688645, 
 NORINAGA_C2H2_K01_S = np.array([1.75797333e-2, 7.53867902e-2, 2.58067157e-1, 5.48866119e-1, 1.19030554, 2.80633448])
 NORINAGA_C2H2_INIT_FRAC = np.array([0.26391111, 0.28376593, 0.30211757, 0.31423250, 0.32747249, 0.34327478])
 
+# Apparent pure-methane disappearance rates [1/s] over the industrially relevant
+# first 0.5 s, computed batchwise with the open GRI-Mech 3.0 gas-phase mechanism.
+# The downstream C2/PAH network remains constrained by the Norinaga mechanism;
+# GRI is used only for methane initiation, which the unsaturated-hydrocarbon
+# Norinaga mechanism does not meaningfully activate from a pure-CH4 feed.
+GRI_METHANE_T_K = np.array([1073.0, 1173.0, 1273.0, 1343.0, 1368.0, 1423.0, 1523.0])
+GRI_METHANE_K30_S = np.array([1.84928538e-6, 8.25836020e-5, 2.43705368e-3, 2.31854560e-2, 4.46853798e-2, 1.22058597e-1, 2.96824146e-1])
+GRI_METHANE_PRESSURE_EXPONENT = 0.65066902
+# Nominal surface-assisted methane activation velocity [m/s]. Multiplied by the
+# local felt surface area [1/m], it yields an effective first-order methane
+# initiation rate [1/s]. The value is a reduced-order calibration placeholder for
+# the surface/radical-assisted methane consumption reported by Hu et al. (2019);
+# it is intentionally separate from the validated C2/PAH deposition constants.
+METHANE_SURFACE_ACTIVATION_VELOCITY_1343 = 1.0e-4
+METHANE_SURFACE_ACTIVATION_EA = 450000.0  # J/mol, methane C-H activation scale
+
+
+def _gri_methane_initiation_rate(T_K: np.ndarray, pressure_kpa: float) -> np.ndarray:
+    log_k = np.interp(np.asarray(T_K), GRI_METHANE_T_K, np.log(GRI_METHANE_K30_S))
+    return np.exp(log_k) * np.clip(pressure_kpa / 30.0, 0.2, 5.0) ** GRI_METHANE_PRESSURE_EXPONENT
+
 
 def _norinaga_c2h4_rate(T_K: np.ndarray, pressure_kpa: float) -> np.ndarray:
     log_k = np.interp(np.asarray(T_K), NORINAGA_C2H4_T_K, np.log(NORINAGA_C2H4_K_S))
@@ -133,6 +154,7 @@ def _reaction_rates(
     T_K: np.ndarray,
     micro: FeltMicrostructure,
     j_mag: np.ndarray,
+    porous_mask: np.ndarray | None = None,
 ) -> dict[str, np.ndarray | float]:
     T = np.clip(T_K, 280.0, 2600.0)
     rt = R_GAS * T
@@ -144,13 +166,17 @@ def _reaction_rates(
         nu_h2_from_1 = 2.5
         nu_h2_surf1 = 4.0
     else:
-        # Detailed homogeneous methane pyrolysis is orders of magnitude too slow to
-        # initiate CVI within a ~0.5 s narrow-channel residence time; CVI initiation
-        # is therefore surface/radical assisted. The original Arrhenius form is kept,
-        # but its pre-exponential is reduced by a transparent effective-initiation
-        # factor of 1e-2 so that the five-species transient matches paper-scale
-        # densification rather than instantly converting methane to C2 intermediates.
-        k_g1 = 1.43e8 * np.exp(-285000.0 / rt)
+        k_g1 = _gri_methane_initiation_rate(T, config.pressure)
+        if porous_mask is not None:
+            activation_scale = float(np.clip(getattr(config, "methaneActivationScale", 1.0), 0.0, 10.0))
+            # Normalize the surface-assisted velocity at Tang's 1343 K condition and
+            # give it a methane C-H activation-scale temperature dependence. Without
+            # this strong temperature sensitivity the same coefficient cannot span the
+            # 1343 K Tang and 1368 K Li validations.
+            v_act = METHANE_SURFACE_ACTIVATION_VELOCITY_1343 * np.exp(
+                METHANE_SURFACE_ACTIVATION_EA / R_GAS * (1.0 / 1343.0 - 1.0 / T)
+            )
+            k_g1 = k_g1 + activation_scale * v_act * micro.s_v * porous_mask
         n_c1 = 1.0
         nu_c2_from_1 = 0.5
         nu_h2_from_1 = 1.0
@@ -161,23 +187,23 @@ def _reaction_rates(
     else:
         k_g2 = 9.7e5 * np.exp(-175000.0 / rt)
 
-    # Heterogeneous rate velocities [m/s]. For methane CVI the light-hydrocarbon
-    # values follow the deposition kinetic table in Mokashi et al. (2024), whose
-    # activation energies come from Tesner and whose pre-exponential factors/H2
-    # inhibition functions were fitted to packed-bed methane pyrolysis experiments.
-    # kineticScale remains an exposed single-factor calibration correction; it does
-    # not alter gas-phase chemistry or transport properties.
+    # Heterogeneous rate velocities [m/s]. For methane CVI these are the original
+    # Li/Norinaga/Zhang/Deutschmann constants (accepted manuscript Table 1, 2008),
+    # fitted to pyrocarbon CVD experiments rather than to packed-bed methane
+    # pyrolysis. That methane-CVI model explicitly states that direct deposition
+    # from methane is unlikely and neglects it; carbon is deposited by C2H4, C2H2,
+    # and C6H6/PAH intermediates.
     kinetic_scale = float(np.clip(config.kineticScale, 0.02, 50.0))
     ea_scale = float(np.clip(config.surfaceActivationScale, 0.5, 1.5))
     if config.gas == "methane":
-        k_s1 = kinetic_scale * 4.0e12 * np.exp(-446000.0 * ea_scale / rt)
+        k_s1 = np.zeros_like(T)
     else:
         # No equally validated propane-specific surface constant is available in the
         # current reduced network; retain the former engineering value there.
         k_s1 = kinetic_scale * 4.5e2 * np.exp(-195000.0 / rt)
-    k_s2 = kinetic_scale * 7.25e3 * np.exp(-155000.0 * ea_scale / rt)   # C2H4
-    k_s5 = kinetic_scale * 2.03e2 * np.exp(-126000.0 * ea_scale / rt)   # C2H2
-    k_s3 = kinetic_scale * 2.35e6 * np.exp(-217000.0 * ea_scale / rt)   # C6H6/PAH surrogate
+    k_s2 = kinetic_scale * 7.24e1 * np.exp(-155000.0 * ea_scale / rt)   # C2H4
+    k_s5 = kinetic_scale * 1.35e1 * np.exp(-126000.0 * ea_scale / rt)   # C2H2
+    k_s3 = kinetic_scale * 4.71e5 * np.exp(-217000.0 * ea_scale / rt)   # C6H6/PAH surrogate
 
     y_c2h2 = _norinaga_c2h2_yield(T) if config.gas == "methane" else np.ones_like(T) * 0.65
 
@@ -229,9 +255,10 @@ def _surface_terms(
 ) -> dict[str, np.ndarray]:
     """Species-specific inhibited surface factors [1/m after multiplication by k and c].
 
-    Mokashi et al. (2024) express inhibition as I_i=a_i/(a_i+[H2]/[precursor_i]).
-    The ratio form is essential: a trace intermediate can be strongly inhibited even
-    when the absolute hydrogen concentration is moderate.
+    Li/Norinaga/Zhang/Deutschmann use the ratio form
+    I_i=a_i/(a_i+[H2]/[precursor_i]). The ratio form is essential: a trace
+    intermediate can be strongly inhibited even when the absolute hydrogen
+    concentration is moderate.
     """
     h_scale = float(np.clip(config.hydrogenInhibitionScale, 0.1, 10.0))
     if config.gas == "methane":
@@ -240,9 +267,9 @@ def _surface_terms(
         # Propane does not yet have a validated ratio-inhibition constant in this
         # reduced network; retain the former absolute-H2 engineering inhibition.
         i1 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
-    i2 = _ratio_inhibition(c4, c2, 1.594 * h_scale)
-    i5 = _ratio_inhibition(c4, c5, 4.497 * h_scale)
-    i3 = _ratio_inhibition(c4, c3, 0.519 * h_scale)
+    i2 = _ratio_inhibition(c4, c2, 1.104 * h_scale)
+    i5 = _ratio_inhibition(c4, c5, 3.269 * h_scale)
+    i3 = _ratio_inhibition(c4, c3, 0.5887 * h_scale)
 
     def branch(k_s: np.ndarray, inhib: np.ndarray, d_eff: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         k_app = micro.s_v * inhib * kin["i_h2o"] * kin["f_ecvi"] * k_s
@@ -331,7 +358,7 @@ def solve_species_2d(
         | (grid.region == OUTSIDE)
     )
     void = _gas_void_fraction(grid.region, grid.porous_frac, micro.eps, grid.solid_frac)
-    kin = _reaction_rates(config, T_K, micro, j_mag)
+    kin = _reaction_rates(config, T_K, micro, j_mag, grid.region == POROUS)
 
     # Keep the species inlet concentration and the incompressible flow boundary
     # at the same inlet temperature. This preserves the imposed molar feed flux;
@@ -441,6 +468,10 @@ def solve_species_2d(
     effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
     for _ in range(picard_iters):
+        # Effective reversible-inhibition surrogate for methane pyrolysis. The
+        # reduced network omits reverse/radical recombination steps, so without this
+        # term added H2 is far too weakly reflected in methane conversion. It is
+        # intentionally separate from the exact ratio-based surface inhibition.
         i_h2_gas = 1.0 / (1.0 + 2.2 * c4)
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
         effectiveness = terms["eta2"]
@@ -572,7 +603,7 @@ def solve_species_3d(
         | (grid.region == OUTSIDE)
     )
     void = _gas_void_fraction(grid.region, grid.porous_frac, micro.eps, grid.solid_frac)
-    kin = _reaction_rates(config, T_K, micro, j_mag)
+    kin = _reaction_rates(config, T_K, micro, j_mag, grid.region == POROUS)
 
     ax, ay, az = grid.dy * grid.dz, grid.dx * grid.dz, grid.dx * grid.dy
     fx_o = opaque[:, :, :-1] | opaque[:, :, 1:]
