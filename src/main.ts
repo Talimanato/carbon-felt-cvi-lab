@@ -222,6 +222,23 @@ function arrangementKey(config: Config): string {
   ]);
 }
 
+function canonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(record).sort().map(key => [key, canonicalValue(record[key])]));
+  }
+  return value;
+}
+
+function arrangementSignature(arr: ArrangementObject[]): string {
+  return JSON.stringify(canonicalValue(arr));
+}
+
+function arrangementFollowsPreset(config: Config): boolean {
+  return arrangementSignature(arrangement) === arrangementSignature(generateArrangement(config));
+}
+
 function geometryKey(config: Config, arr: ArrangementObject[]): string {
   return JSON.stringify([config.diameter, config.height, config.route, config.heatingMode, config.layout, config.inletX, config.inletY, config.inletZ, config.outletX, config.outletY, config.outletZ, arr]);
 }
@@ -851,8 +868,9 @@ function onFormChanged(ev?: Event): void {
   if (recipeSel) recipeSel.value = '';
   try {
     const cfg = readConfig();
+    const followsPreset = arrangementFollowsPreset(storedConfig);
     const newArrKey = arrangementKey(cfg);
-    if (newArrKey !== arrangementBasis) {
+    if (newArrKey !== arrangementBasis && followsPreset) {
       arrangementBasis = newArrKey;
       arrangement = generateArrangement(cfg);
       syncArrangementEditor(cfg);
@@ -885,7 +903,15 @@ function onFormChanged(ev?: Event): void {
   }
 }
 
+function flushPendingFormChange(): void {
+  if (formInputTimer === undefined) return;
+  window.clearTimeout(formInputTimer);
+  formInputTimer = undefined;
+  onFormChanged();
+}
+
 async function startSimulation(): Promise<void> {
+  flushPendingFormChange();
   let cfg: Config;
   try {
     cfg = readConfig();
@@ -1036,6 +1062,7 @@ document.querySelectorAll<HTMLInputElement>('[data-arr-field]').forEach(input =>
   });
 });
 element('#arrangement-reset').addEventListener('click', () => {
+  arrangementBasis = arrangementKey(storedConfig);
   arrangement = generateArrangement(storedConfig);
   syncArrangementEditor(storedConfig);
   syncPreviewGeometry(storedConfig);
