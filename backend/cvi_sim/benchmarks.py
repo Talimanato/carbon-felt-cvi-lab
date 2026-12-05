@@ -113,6 +113,13 @@ CONTEXTUAL_PAPER_DATA: list[dict[str, Any]] = [
         "use": "用于检查模型工况覆盖范围和内外致密化趋势；当前可访问摘要未提供足够端点数值，不能伪造定量真值。",
     },
     {
+        "id": "zhang2006-surface-area-ratio",
+        "paper": "Zhang, Zhu & Hüttinger, ASTM 50 (2006) 107–114",
+        "evidenceLevel": "microstructure-cross-check-only",
+        "conditions": {"temperatureC": 1095.0, "methanePressureKPa": 22.5, "fiberVolumeFractionPct": [7.1, 14.2], "surfaceAreaVolumeMmInv": [33.0, 71.0], "durationHours": [20.0, 120.0]},
+        "use": "用于约束纤维半径/比表面积对渗流—沉积耦合的影响；摘要没有给出可审计的密度表，不能作为定量真值。",
+    },
+    {
         "id": "zhou2024-industrial-geometry",
         "paper": "Zhou et al., Coatings 14 (2024) 756",
         "doi": "10.3390/coatings14060756",
@@ -131,13 +138,14 @@ class BenchmarkRunRequest(BaseModel):
     fitSharedScale: bool = False
     includeHoldoutValidation: bool = True
     includeGridSensitivity: bool = False
+    includeFlowSensitivity: bool = True
 
 
 def _sample_volume_m3() -> float:
     return math.pi * (0.018 ** 2) * 0.020
 
 
-def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float) -> tuple[list[dict[str, Any]], float]:
+def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multiplier: float = 1.0) -> tuple[list[dict[str, Any]], float]:
     selected = {case["id"]: case for case in QUANTITATIVE_BENCHMARKS}
     if req.caseIds:
         missing = [case_id for case_id in req.caseIds if case_id not in selected]
@@ -155,6 +163,7 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float) -> tuple[list
         data["macroSteps"] = req.macroSteps
         data["kineticScale"] = kinetic_scale
         data["kineticScaleSource"] = "manual" if kinetic_scale != 1.0 else "nominal"
+        data["flow"] = min(20.0, max(0.5, data["flow"] * flow_multiplier))
         config = Config(**data)
         result = run_simulation(config, benzinger_arrangement())
         final = result["frames"][-1]
@@ -254,6 +263,28 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             },
         }
 
+    flow_sensitivity: dict[str, Any] | None = None
+    if req.includeFlowSensitivity:
+        flow_case_rows: dict[str, dict[str, Any]] = {}
+        for factor in (0.5, 1.5):
+            factor_rows, _ = _evaluate_rows(req, kinetic_scale, flow_multiplier=factor)
+            for row in factor_rows:
+                entry = flow_case_rows.setdefault(row["id"], {"caseId": row["id"], "factorResults": []})
+                entry["factorResults"].append({
+                    "flowMultiplier": factor,
+                    "finalPorosityPct": row["prediction"]["finalPorosityPct"],
+                    "densityGainRelativeErrorPct": row["error"]["densityGainRelativePct"],
+                })
+        for entry in flow_case_rows.values():
+            porosity_values = [item["finalPorosityPct"] for item in entry["factorResults"]]
+            error_values = [item["densityGainRelativeErrorPct"] for item in entry["factorResults"]]
+            entry["finalPorosityRangePct"] = [min(porosity_values), max(porosity_values)]
+            entry["densityGainErrorRangePct"] = [min(error_values), max(error_values)]
+        flow_sensitivity = {
+            "assumption": "论文停留时间已知但反应管几何/流量不能唯一复原；此处显示流量 ±50% 对端点误差的敏感性。",
+            "cases": list(flow_case_rows.values()),
+        }
+
     return {
         "status": "ok",
         "timeScaleStatus": time_scale_status,
@@ -265,6 +296,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         "holdoutValidation": holdout_rows,
         "holdoutMeanAbsDensityGainRelativeErrorPct": holdout_mean_abs,
         "gridSensitivity": grid_sensitivity,
+        "flowSensitivity": flow_sensitivity,
         "contextualPapers": CONTEXTUAL_PAPER_DATA,
         "interpretation": "这是跨论文/跨工况端点代理验证，不是严格原始数据复现；误差大时表示时间尺度、氢气抑制、流动穿透或几何边界仍有物理缺口。",
     }

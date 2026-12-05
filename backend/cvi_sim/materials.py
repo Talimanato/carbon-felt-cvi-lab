@@ -154,6 +154,7 @@ def felt_microstructure(
     T_K: np.ndarray,
     gas_props: GasMixtureFields,
     precursor_gas: str,
+    fiber_radius_m: float = R_FIBER_0,
 ) -> FeltMicrostructure:
     """Compute evolving CVI porous carbon-felt properties from local porosity."""
     eps_c = np.clip(np.asarray(eps, dtype=np.float64), EPS_CLOSED, 0.96)
@@ -164,10 +165,11 @@ def felt_microstructure(
     eps_eff = np.maximum(eps_c - EPS_CLOSED, 1e-4)
 
     # Overlapping cylindrical fiber growth model (Vignoles / Tomadakis-Sotirchos)
+    r_fiber_0 = float(np.clip(fiber_radius_m, 2.0e-6, 15.0e-6))
     log_ratio = np.maximum(np.log(eps_c) / math.log(eps0_c), 1.0)
-    r_f = R_FIBER_0 * np.sqrt(log_ratio)
+    r_f = r_fiber_0 * np.sqrt(log_ratio)
 
-    s_v_geom = (2.0 * eps_c / R_FIBER_0) * np.sqrt(
+    s_v_geom = (2.0 * eps_c / r_fiber_0) * np.sqrt(
         np.maximum((-np.log(eps_c)) * (-math.log(eps0_c)), 1e-12)
     )
     s_v = s_v_geom * (f_open ** 0.35)

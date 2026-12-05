@@ -49,3 +49,14 @@ test('bottom-weighted concentration produces bottom-weighted densification', () 
   assert.ok(bottomVolume > 0 && topVolume > 0);
   assert.ok(bottom / bottomVolume > top / topVolume);
 });
+
+test('smaller fiber radius increases offline surface densification', () => {
+  const coarseCfg = { ...DEFAULT, fiberRadiusUm: 9, hours: 30 };
+  const fineCfg = { ...DEFAULT, fiberRadiusUm: 3, hours: 30 };
+  const coarseFixture = fixture(coarseCfg);
+  const fineFixture = fixture(fineCfg);
+  const coarse = densifyVoxels(coarseCfg, coarseFixture.grid, coarseFixture.concentration);
+  const fine = densifyVoxels(fineCfg, fineFixture.grid, fineFixture.concentration);
+  assert.ok(fine.gain.at(-1)! > coarse.gain.at(-1)!);
+});
+

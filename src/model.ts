@@ -28,6 +28,7 @@ export interface Config {
   columns: number;
   stagger: number;
   initialDensity: number;
+  fiberRadiusUm: number;
   route: Route;
   gas: Gas;
   carrier: 'nitrogen' | 'hydrogen' | 'argon';
@@ -329,7 +330,7 @@ export interface SimulationProgress {
 export const DEFAULT: Config = {
   diameter: 600, height: 900, layout: 'stack', layers: 6,
   loadingDiameter: 78, channels: 18, rings: 3, bore: 26, rows: 3, columns: 3, stagger: 40,
-  thickness: 35, tubeHeight: 560, gap: 35, initialDensity: 0.2, route: 'bottom',
+  thickness: 35, tubeHeight: 560, gap: 35, initialDensity: 0.2, fiberRadiusUm: 4.5, route: 'bottom',
   gas: 'methane', carrier: 'nitrogen', fraction: 35, flow: 5,
   temperature: 1050, pressure: 10, hours: 60,
   gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance',
@@ -441,7 +442,7 @@ export const MAX_FRAMES = 61;
 
 const ranges: Partial<Record<keyof Config, [number, number]>> = {
   diameter: [80, 1400], height: [300, 2000], layers: [1, 12],
-  thickness: [10, 80], tubeHeight: [100, 1600], gap: [5, 100], initialDensity: [0.1, 0.6],
+  thickness: [10, 80], tubeHeight: [100, 1600], gap: [5, 100], initialDensity: [0.1, 0.6], fiberRadiusUm: [2, 15],
   loadingDiameter: [55, 92], rings: [2, 5], bore: [10, 60],
   channels: [5, 40], rows: [2, 4], columns: [2, 4], stagger: [0, 50],
   fraction: [0, 100], flow: [0.5, 20], temperature: [800, 1300],
