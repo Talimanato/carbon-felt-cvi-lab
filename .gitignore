@@ -15,3 +15,4 @@ venv/
 *.key
 *.p12
 *.pfx
+.vercel
