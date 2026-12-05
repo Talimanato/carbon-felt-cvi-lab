@@ -47,16 +47,23 @@ export function chart(result: Simulation, frameIndex: number, baseline: Simulati
   );
   const w = 310;
   const h = 132;
-  const x = (t: number) => 28 + (t / maxTime) * (w - 40);
-  const y = (d: number) => h - 18 - (Math.min(2, d) / 2) * (h - 28);
+  const densities = [...result.frames, ...bFrames].map(f => f.mean);
+  const observedMin = Math.min(...densities);
+  const observedMax = Math.max(...densities);
+  const pad = Math.max(0.012, (observedMax - observedMin) * 0.18);
+  const minD = Math.max(0, observedMin - pad);
+  const maxD = observedMax + pad + 0.006;
+  const x = (t: number) => 34 + (t / maxTime) * (w - 46);
+  const y = (d: number) => h - 18 - ((d - minD) / Math.max(maxD - minD, 0.01)) * (h - 28);
   const line = (frames: Frame[]) => frames.map(f => `${x(f.time).toFixed(1)},${y(f.mean).toFixed(1)}`).join(' ');
   const tx = x(frame.time).toFixed(1);
   const ty = y(frame.mean).toFixed(1);
-  const grid = [0.5, 1.0, 1.5, 2.0]
+  const grid = [0, 1, 2, 3]
+    .map(i => minD + ((maxD - minD) * i) / 3)
     .map(
       v =>
-        `<line x1="28" y1="${y(v).toFixed(1)}" x2="${w - 10}" y2="${y(v).toFixed(1)}" class="chart-grid" />
-         <text x="4" y="${(y(v) + 3).toFixed(1)}">${v.toFixed(1)}</text>`,
+        `<line x1="34" y1="${y(v).toFixed(1)}" x2="${w - 10}" y2="${y(v).toFixed(1)}" class="chart-grid" />
+         <text x="4" y="${(y(v) + 3).toFixed(1)}">${v.toFixed(2)}</text>`,
     )
     .join('');
 
@@ -71,7 +78,7 @@ export function chart(result: Simulation, frameIndex: number, baseline: Simulati
       <polyline points="${line(result.frames)}" class="line-b" />
       <line x1="${tx}" y1="10" x2="${tx}" y2="${h - 18}" class="time-marker" />
       <circle cx="${tx}" cy="${ty}" r="3.5" class="chart-point" />
-      <text x="28" y="${h - 4}">0 h</text>
+      <text x="34" y="${h - 4}">0 h</text>
       <text x="${w - 10}" y="${h - 4}" text-anchor="end">${maxTime} h</text>
     </svg>
     ${baseline ? '<div class="chart-key"><span><i class="key-a"></i>方案 A · 对照</span><span><i class="key-b"></i>方案 B · 当前</span></div>' : ''}`;

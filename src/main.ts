@@ -119,11 +119,13 @@ let selectedObjectId = arrangement.find(item => item.role === 'porous')?.id ?? a
 
 renderApp(storedConfig);
 
-const panelMedia = matchMedia('(max-width: 740px)');
+const panelMedia = matchMedia('(max-width: 1200px)');
 type Panel = 'settings' | 'results';
+const workbenchEl = document.querySelector<HTMLElement>('.workbench');
 function togglePanel(panel: Panel, open: boolean): void {
   element(`#${panel}-panel`).hidden = !open;
   element(`#toggle-${panel}`).setAttribute('aria-expanded', String(open));
+  workbenchEl?.classList.toggle(`${panel}-collapsed`, !open);
 }
 for (const panel of ['settings', 'results'] as const) {
   element(`#toggle-${panel}`).addEventListener('click', () => {
@@ -445,7 +447,9 @@ function updateDiagnosticsStrip(): void {
       convEl.classList.toggle('is-ok', d.converged !== false);
       convEl.classList.toggle('is-warn', d.converged === false);
     } else {
-      convEl.textContent = '等待收敛诊断...';
+      convEl.textContent = result?.engine === 'worker-reduced'
+        ? '离线精简核不输出收敛/传输诊断；连接 Python FVM 后端后显示完整量。'
+        : '等待收敛诊断...';
       convEl.classList.remove('is-ok', 'is-warn');
     }
   }
@@ -464,7 +468,12 @@ function renderResults(): void {
     return;
   }
   if (!result) {
-    host.innerHTML = '<div class="compare-empty"><p>尚未运行仿真。请设置工况和保温时长，然后点击「运行耦合仿真」。</p></div>';
+    host.innerHTML = `<div class="compare-empty empty-state">
+      <strong>尚未运行仿真</strong>
+      <p>先在左侧选择配方或调整工况，然后点击底部命令台的「运行仿真」。求解完成后这里会自动展示密度演化、分层质量、结壳风险、探针读数、参数扫描和论文标定。</p>
+      <button type="button" class="button primary-action" id="empty-run">${icon('play')}<span>立即运行默认工况</span></button>
+    </div>`;
+    host.querySelector<HTMLButtonElement>('#empty-run')?.addEventListener('click', () => startSimulation());
     return;
   }
   if (view === 'trend') host.innerHTML = chart(result, frameIndex, baseline);
@@ -923,13 +932,16 @@ async function startSimulation(): Promise<void> {
     if (runId !== simRunCounter) return;
 
     result = sim;
+    if (!panelMedia.matches) togglePanel('results', true);
     updateEngineBadge(sim.engine === 'python-fvm-coupled', sim.engine);
     const engineTag =
       sim.solverModeUsed === '3d' ? '全 3D FVM' : sim.solverModeUsed === 'axisymmetric' ? '2D-RZ FVM' : 'Worker';
     const isHit = Boolean(sim.diagnostics?.cacheHit);
+    const elapsedMs = sim.elapsedMs ?? 0;
+    const elapsedLabel = elapsedMs >= 1 ? `${elapsedMs.toFixed(0)} ms` : '快速完成';
     element('#result-meta').textContent = isHit
       ? `${engineTag} · 缓存命中`
-      : `${engineTag} · ${(sim.elapsedMs ?? 0).toFixed(0)} ms`;
+      : `${engineTag} · ${elapsedLabel}`;
     scene?.setSimulation(sim);
     scene?.setSensors(sim.sensors, sensorsVisible);
     scene?.setStreamlinesVisible(streamlinesVisible);
@@ -942,7 +954,7 @@ async function startSimulation(): Promise<void> {
       formRevision === revAtStart
         ? isHit
           ? '耦合求解完成 (缓存命中)'
-          : `耦合求解完成 (${(sim.elapsedMs ?? 0).toFixed(0)} ms)`
+          : `耦合求解完成 (${elapsedLabel})`
         : '求解完成（表单有未运行改动）';
     statusEl.classList.toggle('pending', formRevision !== revAtStart);
     persist();
@@ -1033,6 +1045,12 @@ element('#arrangement-reset').addEventListener('click', () => {
 });
 
 // Form events, recipe selection & config import/export
+let formInputTimer: number | undefined;
+element('#config-form').addEventListener('input', ev => {
+  if (!(ev.target instanceof HTMLInputElement) || ev.target.type !== 'number' || ev.target.dataset.arrField) return;
+  window.clearTimeout(formInputTimer);
+  formInputTimer = window.setTimeout(() => onFormChanged(), 240);
+});
 element('#config-form').addEventListener('change', onFormChanged);
 element('#run-simulation').addEventListener('click', () => startSimulation());
 element('#cancel-simulation').addEventListener('click', () => {
@@ -1094,9 +1112,12 @@ function defaultColormapForView(viewMode: ViewMode, heating: Config['heatingMode
 }
 
 function syncSubbars(): void {
-  element('#species-subbar').hidden = mode !== 'species';
+  const showSpecies = mode === 'species';
   const showEm = mode === 'magnetic' && storedConfig.heatingMode !== 'resistance';
+  element('#species-subbar').hidden = !showSpecies;
   element('#em-subbar').hidden = !showEm;
+  const options = document.querySelector<HTMLDetailsElement>('#scene-options');
+  if (options && (showSpecies || showEm)) options.open = true;
   document.querySelectorAll<HTMLButtonElement>('[data-em]').forEach(b => {
     b.classList.toggle('active', b.dataset.em === emView);
   });
@@ -1363,6 +1384,11 @@ element('#close-dialog').addEventListener('click', () => dialog.close());
 // Keyboard Shortcuts (ignored inside inputs/selects/modals or when modifiers held)
 const SHORTCUT_VIEWS: ViewMode[] = ['density', 'porosity', 'temperature', 'pressure', 'species', 'magnetic', 'flow'];
 window.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    e.preventDefault();
+    startSimulation();
+    return;
+  }
   if (e.ctrlKey || e.metaKey || e.altKey || dialog.open) return;
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;

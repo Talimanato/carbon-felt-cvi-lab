@@ -208,6 +208,10 @@ function isDirectApiErrorStatus(status: number): boolean {
   return status === 400 || status === 422 || status === 429 || status === 500;
 }
 
+function isProxyTransportFailure(resp: Response): boolean {
+  return resp.status === 500 && !(resp.headers.get('content-type') ?? '').includes('application/json');
+}
+
 function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === 'AbortError';
 }
@@ -287,11 +291,11 @@ export async function calculate(
         signal,
       });
 
-      if (isDirectApiErrorStatus(resp.status)) {
+      if (isProxyTransportFailure(resp)) {
+        fallbackToWorker = true;
+      } else if (isDirectApiErrorStatus(resp.status)) {
         throw await parseApiError(resp, `请求失败 (HTTP ${resp.status})`);
-      }
-
-      if (resp.ok && resp.body) {
+      } else if (resp.ok && resp.body) {
         const contentType = resp.headers.get('content-type') ?? '';
         if (contentType.includes('text/event-stream')) {
           const rawResult = await readSseEvents<unknown>(
@@ -334,10 +338,11 @@ export async function calculate(
         if (resp2.ok) {
           return hydrateBackendSimulation(await resp2.json());
         }
-        if (isDirectApiErrorStatus(resp2.status)) {
+        if (isProxyTransportFailure(resp2)) {
+          fallbackToWorker = true;
+        } else if (isDirectApiErrorStatus(resp2.status)) {
           throw await parseApiError(resp2, `后端求解失败 (HTTP ${resp2.status})`);
-        }
-        if (isUnreachableStatus(resp2.status)) {
+        } else if (isUnreachableStatus(resp2.status)) {
           fallbackToWorker = true;
         } else {
           throw await parseApiError(resp2, `后端响应异常 (HTTP ${resp2.status})`);
