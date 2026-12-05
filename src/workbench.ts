@@ -345,7 +345,7 @@ export function renderApp(config: Config): void {
         <div class="playback glass">
           <button id="play" class="play-button" type="button" aria-label="播放时间演化">${icon('play')}</button>
           <div class="time-slider">
-            <input id="timeline" aria-label="保温时间轴" type="range" min="0" max="60" value="60" step="1" />
+            <input id="timeline" aria-label="保温时间轴" type="range" min="0" max="60" value="0" step="1" />
             <div><span>0 h</span><span id="timeline-end">${config.hours} h</span></div>
           </div>
           <div class="time-readout"><strong id="current-time">${config.hours}.0</strong><span id="playback-stage">h / 保温时间</span></div>
