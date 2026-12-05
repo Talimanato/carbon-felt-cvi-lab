@@ -362,3 +362,20 @@ def test_zero_inner_diameter_annular_heater_is_filled_not_hollow():
     center_iz = int(np.argmin(np.abs(grid.z_centers)))
     mid_y = grid.region.shape[1] // 2
     assert grid.region[center_iz, mid_y, center_ix] == HEATER
+
+
+def test_adjacent_annular_heaters_keep_both_centerline_bores_open():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    tubes = [
+        ArrangementObject(
+            id=f"tube-{sign}", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+            x=6.0 * sign, y=0.0, z=0.0, diameter=10.0, innerDiameter=6.0, height=60.0,
+        )
+        for sign in (-1.0, 1.0)
+    ]
+    grid = build_3d_grid(cfg, tubes)
+    mid_y = grid.region.shape[1] // 2
+    for tube in tubes:
+        ix = int(np.argmin(np.abs(grid.x_centers * 1000.0 - tube.x)))
+        iz = int(np.argmin(np.abs(grid.z_centers * 1000.0 - tube.z)))
+        assert grid.region[iz, mid_y, ix] == GAS

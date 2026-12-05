@@ -404,6 +404,23 @@ def build_3d_grid(
     pz_2d, px_2d = np.meshgrid(z_mm, x_mm, indexing="ij")  # (nz, nx)
     radial_2d = np.hypot(px_2d, pz_2d)
 
+    # Reserve the centerline bore of every annular heated tube before drawing
+    # any wall. Coarse-grid wall compensation for one tube must never occupy
+    # the distinct bore of an adjacent tube.
+    reserved_bore_2d = np.zeros_like(radial_2d, dtype=bool)
+    for bore_item in objects:
+        if bore_item.role != "heater" or bore_item.shape != "annulus":
+            continue
+        bore_inner = max(((bore_item.innerDiameter if bore_item.innerDiameter is not None else max((bore_item.diameter or 18.0) - 2.0, 0.0)) / 2.0), 0.0)
+        if bore_inner <= 0.0:
+            continue
+        bore_dist = np.hypot(px_2d - bore_item.x, pz_2d - bore_item.z)
+        bore_mask = bore_dist < bore_inner
+        bore_dist_valid = np.where(radial_2d <= (config.diameter / 2.0), bore_dist, 1.0e9)
+        izb, ixb = np.unravel_index(np.argmin(bore_dist_valid), bore_dist_valid.shape)
+        bore_mask[izb, ixb] = True
+        reserved_bore_2d |= bore_mask
+
     region = np.full((nz, ny, nx), GAS, dtype=np.int32)
     outside_2d = radial_2d > (config.diameter / 2.0)
     region[:, :, :] = np.where(outside_2d[:, None, :], OUTSIDE, GAS)
@@ -489,7 +506,7 @@ def build_3d_grid(
                         candidates = []
                         for dzc, dxc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                             jzc, jxc = izc + dzc, ixc + dxc
-                            if 0 <= jzc < h_cov.shape[0] and 0 <= jxc < h_cov.shape[1] and not outside_2d[jzc, jxc] and not bore_center[jzc, jxc]:
+                            if 0 <= jzc < h_cov.shape[0] and 0 <= jxc < h_cov.shape[1] and not outside_2d[jzc, jxc] and not bore_center[jzc, jxc] and not reserved_bore_2d[jzc, jxc]:
                                 candidates.append((dist_h[jzc, jxc], jzc, jxc))
                         if candidates:
                             _, jzc, jxc = max(candidates)
