@@ -37,6 +37,17 @@ def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -
             return False
         if math.hypot(item.x, item.z) > 1.0:
             return False
+
+    # Auto mode must not silently erase real furnace hardware. Posts, discrete heater tubes,
+    # and grate spokes are intentionally non-axisymmetric; treating them as rings in RZ would
+    # change both the flow obstacle area and the conductive support paths. They can still be
+    # approximated only when the user explicitly selects the reduced axisymmetric solver.
+    hardware = [item for item in arrangement if item.role != "porous"]
+    for item in hardware:
+        if item.shape not in ("cylinder", "annulus"):
+            return False
+        if math.hypot(item.x, item.z) > 1.0:
+            return False
     return True
 
 
@@ -322,15 +333,32 @@ def _horizontal_mask_3d(
         outer = (item.diameter or 0.0) / 2.0
         inner = (item.innerDiameter or 0.0) / 2.0
         bar = max((item.barWidth or 9.0) / 2.0, cell_dx * 0.35)
+        inside = radial <= outer + bar
         ring_hit = (np.abs(radial - outer) <= bar) | ((inner > 0.0) & (np.abs(radial - inner) <= bar))
-        return np.where(ring_hit & (radial <= outer + bar), 0.75, 0.0)
-    # grate-box perimeter frame
+        coverage = np.where(ring_hit & inside, 0.75, 0.0)
+        spokes = item.spokes or 6
+        for spoke in range(spokes):
+            angle = spoke * math.pi * (2.0 if inner > 0.0 else 1.0) / spokes
+            along = lx * math.cos(angle) + lz * math.sin(angle)
+            across = np.abs(-lx * math.sin(angle) + lz * math.cos(angle))
+            start = inner - bar if inner > 0.0 else -outer
+            spoke_hit = (across <= bar) & (along >= start) & inside
+            coverage = np.maximum(coverage, np.where(spoke_hit, 0.65 if inner > 0.0 else 0.45, 0.0))
+        return coverage
+    # grate-box perimeter frame plus the orthogonal load-bearing grid
     hw = (item.width or 0.0) / 2.0
     hd = (item.depth or 0.0) / 2.0
     bar = max((item.barWidth or 10.0) / 2.0, cell_dx * 0.35)
     in_bounds = (np.abs(lx) <= hw + bar) & (np.abs(lz) <= hd + bar)
     edge_hit = (np.abs(np.abs(lx) - hw) <= bar) | (np.abs(np.abs(lz) - hd) <= bar)
-    return np.where(in_bounds & edge_hit, 0.75, 0.0)
+    coverage = np.where(in_bounds & edge_hit, 0.75, 0.0)
+    for column in range(1, max(1, config.columns)):
+        x_line = -hw + item.width * column / max(1, config.columns)
+        coverage = np.maximum(coverage, np.where(in_bounds & (np.abs(lx - x_line) <= bar), 0.55, 0.0))
+    for row in range(1, max(1, config.rows)):
+        z_line = -hd + item.depth * row / max(1, config.rows)
+        coverage = np.maximum(coverage, np.where(in_bounds & (np.abs(lz - z_line) <= bar), 0.55, 0.0))
+    return coverage
 
 
 def build_3d_grid(
@@ -418,6 +446,16 @@ def build_3d_grid(
             p_mask = p_cov[:, None, :] & (y_overlap[None, :, None] > 0.2) & (region == GAS)
             region[p_mask] = SOLID_GRAPHITE
             solid_frac[p_mask] = 1.0
+        elif item.role == "solid":
+            cov = np.zeros((nz, nx), dtype=np.float64)
+            for ox in sub_offsets:
+                for oz in sub_offsets:
+                    cov += _horizontal_mask_3d(item, px_2d + ox, pz_2d + oz, config, dx_mm)
+            cov *= 0.25
+            frac_3d = cov[:, None, :] * y_overlap[None, :, None]
+            s_mask = (frac_3d > 0.05) & (region == GAS)
+            region[s_mask] = SOLID_GRAPHITE
+            solid_frac[s_mask] = np.maximum(solid_frac[s_mask], frac_3d[s_mask])
 
     r_load_m = config.diameter * config.loadingDiameter / 200000.0
     if config.heatingMode == "induction":

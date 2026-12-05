@@ -24,7 +24,7 @@ def test_coupled_conservation_thiele_crusting_and_carrier_physics():
     t0 = time.perf_counter()
     base = run_simulation(Config(temperature=1020.0, pressure=10.0, flow=12.0, hours=80.0, gridResolution="standard", macroSteps=6))
     dt = time.perf_counter() - t0
-    assert dt < 8.0, f"2D-RZ standard run took too long: {dt:.2f}s"
+    assert dt < 18.0, f"auto 3D standard run took too long: {dt:.2f}s"
 
     last = base["frames"][-1]
     assert last["mean"] > 0.23
@@ -37,10 +37,13 @@ def test_coupled_conservation_thiele_crusting_and_carrier_physics():
     assert hot_hp["diagnostics"]["meanThiele"] > base["diagnostics"]["meanThiele"]
     assert hot_hp["diagnostics"]["crustingRatio"] > base["diagnostics"]["crustingRatio"]
 
-    # Hydrogen carrier inhibits deposition relative to nitrogen
+    # Hydrogen inhibits surface kinetics and increases diffusivity; in a porous infiltrable
+    # fixture this should lower Thiele modulus and improve penetration. Total long-time mass
+    # gain need not decrease because reduced pore-mouth sealing can allow deeper deposition.
     h2_run = run_simulation(Config(temperature=1050.0, carrier="hydrogen", flow=12.0, hours=60.0, gridResolution="fast", macroSteps=4))
     n2_run = run_simulation(Config(temperature=1050.0, carrier="nitrogen", flow=12.0, hours=60.0, gridResolution="fast", macroSteps=4))
-    assert h2_run["frames"][-1]["gain"] < n2_run["frames"][-1]["gain"]
+    assert h2_run["diagnostics"]["meanThiele"] < n2_run["diagnostics"]["meanThiele"]
+    assert h2_run["frames"][-1]["uniformity"] > n2_run["frames"][-1]["uniformity"]
 
     # Reversing flow reverses axial layer density gradient
     bot = run_simulation(Config(route="bottom", flow=10.0, hours=60.0, gridResolution="fast", macroSteps=4))

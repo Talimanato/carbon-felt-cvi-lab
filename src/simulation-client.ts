@@ -435,3 +435,13 @@ export async function runSweep(
 
   throw new Error('参数扫描响应不完整');
 }
+
+export async function runLiteratureValidation(fitSharedScale: boolean): Promise<any> {
+  const response = await fetch(`/api/validation/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fitSharedScale, gridResolution: 'fast', macroSteps: 2 }),
+  });
+  if (!response.ok) throw await parseApiError(response, '文献交叉验证失败');
+  return response.json();
+}
