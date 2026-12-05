@@ -534,3 +534,11 @@ def test_li_flow_matches_reported_inlet_velocity():
     q_slm = q_hot_m3s * (20.0 / 101.325) * (273.15 / 1368.0) * 60000.0
     assert q_slm == pytest.approx(0.752, rel=0.01)
     assert cfg.flow == pytest.approx(q_slm, rel=0.01)
+
+
+def test_li_hydrogen_cases_scale_flow_to_preserve_inlet_velocity():
+    pure = benchmarks._benchmark_config("li2006-felt-h2-0kpa")
+    mid = benchmarks._benchmark_config("li2006-felt-h2-4kpa")
+    high = benchmarks._benchmark_config("li2006-felt-h2-10kpa")
+    assert mid.flow == pytest.approx(pure.flow * 24.0 / 20.0)
+    assert high.flow == pytest.approx(pure.flow * 30.0 / 20.0)

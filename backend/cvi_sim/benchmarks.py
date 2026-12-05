@@ -239,8 +239,10 @@ def _li2006_config(case_id: str) -> Config:
         pressure=total_pressure,
         # Li/Norinaga/Deutschmann report an inlet velocity of 0.45 m/s for the
         # same annular reactor. For R=25 mm / felt R=20 mm at 1368 K and 20 kPa
-        # this is about 0.752 SLM; using 0.5 SLM was an unnecessary proxy.
-        flow=0.752,
+        # this is about 0.752 SLM. Because methane remains 20 kPa and hydrogen is
+        # additional, preserving that hot inlet velocity requires scaling total
+        # standard flow by total pressure in the hydrogen-mixture cases.
+        flow=0.752 * total_pressure / 20.0,
         heatingMode="resistance",
         solverMode="axisymmetric",
         gridResolution="standard",
