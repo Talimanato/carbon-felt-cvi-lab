@@ -85,6 +85,12 @@ class Config(BaseModel):
     # Multiplier on the reduced surface-reaction activation temperatures used for
     # cross-temperature literature inversion. 1 preserves the published constants.
     surfaceActivationScale: float = Field(default=1.0, ge=0.5, le=1.5)
+    # Surface-assisted methane activation multiplier. Hu et al. (Science China
+    # Materials 2019) show that pyrocarbon deposition/active sites enhance methane
+    # consumption; a purely homogeneous mechanism therefore misses the dominant
+    # initiation path inside a high-area felt. 1 uses the calibrated nominal
+    # surface-assisted contribution; 0 leaves only homogeneous GRI-Mech initiation.
+    methaneActivationScale: float = Field(default=1.0, ge=0.0, le=10.0)
 
     # New multiphysics backend controls
     solverMode: SolverMode = "auto"
