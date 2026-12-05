@@ -167,9 +167,14 @@ export class LatticeBoltzmannFlow {
       let total = 0;
       for (let a = 0; a < (boundary.axis === 'x' ? this.ny : this.nx); a++) {
         for (let b = 0; b < (boundary.axis === 'z' ? this.ny : this.nz); b++) {
-          const x = boundary.axis === 'x' ? plane : a;
+          let x = boundary.axis === 'x' ? plane : a;
           const y = boundary.axis === 'y' ? plane : (boundary.axis === 'x' ? a : b);
           const z = boundary.axis === 'z' ? plane : b;
+          if (boundary.axis === 'x') {
+            const inward = plane === 0 ? 1 : -1;
+            while (x >= 0 && x < this.nx && this.solid[this.cellIndex(x, y, z)]) x += inward;
+          }
+          if (x < 0 || x >= this.nx) continue;
           const cell = this.cellIndex(x, y, z);
           if (!this.solid[cell]) total += this.velocity[cell * 3 + { x: 0, y: 1, z: 2 }[boundary.axis]];
         }
