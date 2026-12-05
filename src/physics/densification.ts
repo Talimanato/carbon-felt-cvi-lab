@@ -1,4 +1,4 @@
-import { SOLID_DENSITY, validateConfig, type Config } from '../model.ts';
+import { validateConfig, type Config } from '../model.ts';
 import type { VoxelGrid } from './voxelize.ts';
 
 export interface VoxelDensificationResult {
@@ -64,6 +64,7 @@ export function densifyVoxels(
   let suppliedCarbon = 0;
   let depositedCarbon = 0;
   const initialPorosity = Math.max(0.02, 1 - config.initialDensity / config.fiberDensity);
+  const pyrocarbonDensity = config.pyrocarbonDensity;
 
   const snapshot = (time: number): void => {
     densityFrames.push(new Float32Array(densities));
@@ -79,7 +80,7 @@ export function densifyVoxels(
     mean.push(meanDensity);
     uniformity.push(Math.max(0, 100 * (1 - Math.sqrt(variance) / Math.max(meanDensity, 1e-9))));
     gainSeries.push(gain);
-    porositySeries.push(100 * Math.max(0, initialPorosity - (meanDensity - storedInitialDensity) / SOLID_DENSITY));
+    porositySeries.push(100 * Math.max(0, initialPorosity - (meanDensity - storedInitialDensity) / pyrocarbonDensity));
     suppliedSeries.push(suppliedCarbon);
   };
 
@@ -91,7 +92,7 @@ export function densifyVoxels(
     if (kineticScale > 0) {
       for (let id = 0; id < count; id++) {
         if (!materialVolumes[id] || grid.solid[id]) continue;
-        const porosity = Math.max(0, initialPorosity - (densities[id] - storedInitialDensity) / SOLID_DENSITY);
+        const porosity = Math.max(0, initialPorosity - (densities[id] - storedInitialDensity) / pyrocarbonDensity);
         const surfaceFactor = (Math.max(0, porosity / initialPorosity) ** 0.67) * (4.5 / config.fiberRadiusUm);
         const localActivation = temperatureField
           ? Math.exp(-125000 / 8.314 * (1 / (temperatureField[id] + 273.15) - 1 / 1323.15)) / uniformActivation
@@ -105,7 +106,7 @@ export function densifyVoxels(
     for (let id = 0; id < count; id++) {
       if (!rates[id]) continue;
       const before = densities[id];
-      densities[id] = Math.min(SOLID_DENSITY, densities[id] + rates[id] * scale * dt);
+      densities[id] = Math.min(config.initialDensity + pyrocarbonDensity * initialPorosity, densities[id] + rates[id] * scale * dt);
       depositedCarbon += (densities[id] - before) * materialVolumes[id];
     }
     if (step % 10 === 0) snapshot(step * dt);
