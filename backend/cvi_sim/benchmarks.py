@@ -516,7 +516,12 @@ def _evaluate_case_row(
     if transient_target:
         target_density = float(transient_target[-1]["densityGcm3"])
     else:
-        target_density = RHO_PYC * (1.0 - target_porosity / 100.0)
+        # Porosity is a volume fraction, not a bulk-density measurement. Convert it
+        # to deposited mass by adding only the pore-volume reduction times the
+        # pyrocarbon density to the already present fiber mass; counting the fibers
+        # as 2.10 g/cm3 pyrocarbon would overstate the target gain.
+        initial_porosity = float(meta["sample"].get("initialPorosityPct", 100.0 * (1.0 - initial_density / max(config.fiberDensity, 1.0e-9))))
+        target_density = initial_density + RHO_PYC * max(initial_porosity - target_porosity, 0.0) / 100.0
     density_error_pct = (predicted_density - target_density) / max(target_density - initial_density, 1e-9) * 100.0
 
     transient_rows: list[dict[str, float]] = []

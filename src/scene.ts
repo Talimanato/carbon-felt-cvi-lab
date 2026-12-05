@@ -1855,7 +1855,9 @@ export class FurnaceScene {
         return interpolateStageValue(voxel.porosityStages, frameIdx, trilinear, 80);
       }
       const rho = interpolateStageValue(voxel.densityFrames, frameIdx, trilinear, cfg.initialDensity);
-      return Math.max(0, Math.min(95, (1 - rho / 2.1) * 100));
+      const eps0 = Math.max(0.02, 1 - cfg.initialDensity / cfg.fiberDensity);
+      const depositedPorosity = Math.max(0, rho - cfg.initialDensity) / 2.1;
+      return Math.max(0, Math.min(95, (eps0 - depositedPorosity) * 100));
     }
     if (mode === 'temperature') {
       if (voxel.temperatureStages?.length) {
