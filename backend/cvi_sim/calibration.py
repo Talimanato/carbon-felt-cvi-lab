@@ -9,6 +9,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .config import ArrangementObject, Config, generate_arrangement
+from .geometry import build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 from .runtime import SimulationCancelledError
 
 CalibrationMetric = Literal["massGainG", "relativeMassGainPct", "meanDensity"]
@@ -60,6 +61,15 @@ class CalibrationRequest(BaseModel):
             if p.meanDensity is not None and p.meanDensity < self.config.initialDensity:
                 raise ValueError("meanDensity 标定点低于初始密度，物理上不可用于增密标定")
         return self
+
+
+def _resolved_porous_volume_m3(config: Config, arrangement: Optional[list[ArrangementObject]]) -> float:
+    objects = arrangement if arrangement is not None else generate_arrangement(config)
+    if is_axisymmetric_case(config, objects):
+        grid = build_axisymmetric_grid(config, objects)
+        return float(np.sum(grid.porous_frac * grid.vol))
+    grid = build_3d_grid(config, objects)
+    return float(np.sum(grid.porous_frac) * grid.cell_vol)
 
 
 def _interpolate(frames: list[dict[str, Any]], times: np.ndarray, key: str, at_hours: np.ndarray) -> np.ndarray:
@@ -169,10 +179,21 @@ def fit_kinetic_scale(
     max_time = max(p.timeHours for p in request.points)
     raw = request.config.model_dump()
     raw["hours"] = max_time
+    arrangement = request.arrangement
+    surrogate_resolution: Optional[str] = None
     if request.useFastSurrogate:
         raw["gridResolution"] = "fast"
         raw["macroSteps"] = min(4, max(2, request.config.macroSteps))
-    arrangement = request.arrangement
+        for candidate_resolution in ("fast", "standard", "fine"):
+            trial = Config(**{**raw, "gridResolution": candidate_resolution})
+            if _resolved_porous_volume_m3(trial, arrangement) > 1.0e-12:
+                surrogate_resolution = candidate_resolution
+                break
+        if surrogate_resolution is None:
+            raise ValueError("即使 fine 网格也无法解析有效碳毡体积，请检查装填几何或样品尺寸")
+        raw["gridResolution"] = surrogate_resolution
+        if surrogate_resolution != "fast":
+            raw["macroSteps"] = request.config.macroSteps
 
     evaluations: list[dict[str, Any]] = []
     cache: dict[float, tuple[float, list[dict[str, Any]], np.ndarray, np.ndarray, np.ndarray]] = {}
@@ -274,7 +295,10 @@ def fit_kinetic_scale(
         "标定使用快速网格代理时，应再用 standard/fine 网格做一次正向验证",
     ]
     if request.useFastSurrogate:
-        warnings.append("本次逆演默认强制 fast 网格与最多 4 个双向耦合步，属于工程标定而非高保真参数辨识")
+        if surrogate_resolution == "fast":
+            warnings.append("本次逆演默认使用 fast 网格与最多 4 个双向耦合步，属于工程标定而非高保真参数辨识")
+        else:
+            warnings.append(f"fast 网格无法解析当前碳毡，逆演已自动改用 {surrogate_resolution} 网格；仍建议做一次独立正向网格收敛检查")
     if quality == "poor-fit-do-not-use-quantitatively":
         warnings.append("残差仍过大：优先核对论文单位、总流量是否为标况、样品几何、保温时间和是否含氢气")
 
@@ -292,6 +316,7 @@ def fit_kinetic_scale(
             for ev in evaluations
         ],
         "points": best_rows,
+        "inverseGridResolution": raw["gridResolution"],
         "calibratedConfig": final_config.model_dump(),
         "modelMeaning": {
             "fittedParameter": "heterogeneous surface deposition kinetic multiplier",

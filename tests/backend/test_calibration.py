@@ -1,5 +1,6 @@
 import pytest
 
+import backend.cvi_sim.calibration as calibration_module
 from backend.cvi_sim.calibration import (
     CalibrationPoint,
     CalibrationRequest,
@@ -111,6 +112,24 @@ def test_unresolved_felt_volume_fails_instead_of_zero_error_fit():
     )
     with pytest.raises(ValueError, match="未解析到有效碳毡体积"):
         fit_kinetic_scale(req, sim_runner=empty_runner)
+
+
+def test_fast_surrogate_falls_back_when_coarse_grid_misses_felt(monkeypatch):
+    monkeypatch.setattr(
+        calibration_module,
+        "_resolved_porous_volume_m3",
+        lambda cfg, arrangement: 0.0 if cfg.gridResolution == "fast" else 1.0e-5,
+    )
+    req = CalibrationRequest(
+        config=Config(hours=40.0, gridResolution="fast", macroSteps=8),
+        points=[CalibrationPoint(timeHours=40.0, massGainG=40.0)],
+        maxEvaluations=3,
+    )
+    out = fit_kinetic_scale(req, sim_runner=fake_sim_runner)
+    assert out["inverseGridResolution"] == "standard"
+    assert out["calibratedConfig"]["gridResolution"] == "standard"
+    assert out["calibratedConfig"]["macroSteps"] == 8
+    assert any("自动改用 standard" in warning for warning in out["warnings"])
 
 
 def test_literature_benchmark_endpoint_and_kinetic_validation():
