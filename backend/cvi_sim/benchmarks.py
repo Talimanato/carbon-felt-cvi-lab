@@ -587,13 +587,17 @@ def _mean_abs_error(rows: list[dict[str, Any]]) -> float:
     return sum(abs_errors) / len(abs_errors) if abs_errors else 0.0
 
 
+def _unique_preserving_order(values: list[str]) -> list[str]:
+    return list(dict.fromkeys(values))
+
+
 def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multiplier: float = 1.0) -> tuple[list[dict[str, Any]], float]:
     selected = {case["id"]: case for case in QUANTITATIVE_BENCHMARKS}
     if req.caseIds:
         missing = [case_id for case_id in req.caseIds if case_id not in selected]
         if missing:
             raise ValueError("未知文献基准: " + ", ".join(missing))
-        selected = {case_id: selected[case_id] for case_id in req.caseIds}
+        selected = {case_id: selected[case_id] for case_id in _unique_preserving_order(req.caseIds)}
 
     payloads = [
         (case_id, req.gridResolution, req.macroSteps, kinetic_scale, flow_multiplier, req.hydrogenInhibitionScale, req.surfaceActivationScale)
@@ -614,7 +618,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         # selected literature cases. Coarse candidates are evaluated in parallel first;
         # a bounded continuous refinement then removes the arbitrary grid spacing.
         candidates = [0.05, 0.1, 0.14, 0.18, 0.25, 0.5, 1.0]
-        case_ids = req.caseIds or [case["id"] for case in QUANTITATIVE_BENCHMARKS]
+        case_ids = _unique_preserving_order(req.caseIds or [case["id"] for case in QUANTITATIVE_BENCHMARKS])
         known_ids = {case["id"] for case in QUANTITATIVE_BENCHMARKS}
         missing = [case_id for case_id in case_ids if case_id not in known_ids]
         if missing:

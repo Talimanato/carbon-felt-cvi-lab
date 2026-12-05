@@ -430,3 +430,14 @@ def test_axisymmetric_cylindrical_plate_does_not_recenter_offaxis_posts():
     offaxis_post = ArrangementObject(id="post", kind="post", shape="cylinder", role="solid", material="graphite", x=20.0, y=0.0, z=0.0, diameter=8.0, height=60.0)
     grid = build_axisymmetric_grid(cfg, [porous, offaxis_post])
     assert int((grid.region == SOLID_GRAPHITE).sum()) == 0
+
+
+def test_duplicate_benchmark_cases_do_not_double_weight_shared_fit(monkeypatch):
+    def fake_runner(config, arrangement):
+        eps = 0.2
+        return {"solverModeUsed": "axisymmetric", "frames": [{"porosity": eps * 100.0, "mean": 2.1 * (1 - eps), "gain": 1.0}]}
+    monkeypatch.setattr(benchmarks, "run_simulation", fake_runner)
+    result = run_quantitative_benchmarks(
+        BenchmarkRunRequest(caseIds=["benzinger1999-felt-i", "benzinger1999-felt-i"], gridResolution="fast", macroSteps=2, fitSharedScale=False)
+    )
+    assert len(result["quantitativeCases"]) == 1
