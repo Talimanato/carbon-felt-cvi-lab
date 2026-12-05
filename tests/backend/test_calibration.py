@@ -139,6 +139,23 @@ def test_multipoint_inverse_minimizes_squared_error_without_signed_cancellation(
     assert 1.5 < out["kineticScale"] < 3.0
 
 
+def test_low_scale_nonlinear_curve_is_bracketed_and_calibrated():
+    true_scale = 0.3
+    target_factor = true_scale / (true_scale + 0.5)
+    req = CalibrationRequest(
+        config=Config(hours=40.0, gridResolution="fast", macroSteps=2),
+        points=[
+            CalibrationPoint(timeHours=20.0, massGainG=target_factor * 10.0),
+            CalibrationPoint(timeHours=40.0, massGainG=target_factor * 20.0),
+        ],
+        maxEvaluations=6,
+    )
+    out = fit_kinetic_scale(req, sim_runner=nonlinear_saturating_runner)
+    assert out["quality"] == "narrow-window-calibrated"
+    assert 0.2 < out["kineticScale"] < 0.6
+    assert any(ev["scale"] < 0.5 for ev in out["evaluations"])
+
+
 def test_fast_surrogate_falls_back_when_coarse_grid_misses_felt(monkeypatch):
     monkeypatch.setattr(
         calibration_module,
