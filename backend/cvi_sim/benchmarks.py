@@ -437,12 +437,21 @@ def _radial_density_rows(result: dict[str, Any], target_points: list[dict[str, f
         return []
     nx, ny, nz = int(voxel["nx"]), int(voxel["ny"]), int(voxel["nz"])
     arr = _decode_f32(stages[-1]).reshape((nz, ny, nx))
-    dx, dz = float(voxel["dx"]), float(voxel["dz"])
+    dx, dy, dz = float(voxel["dx"]), float(voxel["dy"]), float(voxel["dz"])
     r_f = (nx * dx) / 2.0
+    height = ny * dy
     x = -r_f + (np.arange(nx) + 0.5) * dx
     z = -r_f + (np.arange(nz) + 0.5) * dz
+    y = -height / 2.0 + (np.arange(ny) + 0.5) * dy
     zz, xx = np.meshgrid(z, x, indexing="ij")
     radial_mm = np.hypot(xx, zz)
+    # Rendering voxels interpolate porous density against zero-valued gas cells at
+    # the felt ends. Restrict the profile comparison to the central third in y so
+    # boundary interpolation cannot masquerade as a radial density error.
+    central_y = np.abs(y) <= height / 6.0
+    if not np.any(central_y):
+        central_y[int(ny // 2)] = True
+    arr = arr[:, central_y, :]
     rows = []
     tol = max(dx, dz) * 0.8
     for point in target_points:
@@ -450,9 +459,8 @@ def _radial_density_rows(result: dict[str, Any], target_points: list[dict[str, f
         radial_sel = np.abs(radial_mm - target_r) <= tol
         vals = arr[radial_sel[:, None, :] & (arr > 0.05)]
         if vals.size == 0:
-            flat = arr.reshape(nz, ny, nx)
             iz, ix = np.unravel_index(np.argmin(np.abs(radial_mm - target_r)), radial_mm.shape)
-            vals = flat[iz, :, ix][flat[iz, :, ix] > 0.05]
+            vals = arr[iz, :, ix][arr[iz, :, ix] > 0.05]
         pred = float(np.mean(vals)) if vals.size else 0.0
         target = float(point["densityGcm3"])
         rows.append({
