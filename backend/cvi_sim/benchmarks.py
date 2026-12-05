@@ -129,6 +129,8 @@ class BenchmarkRunRequest(BaseModel):
     gridResolution: Literal["fast", "standard", "fine"] = "standard"
     macroSteps: int = Field(default=4, ge=2, le=8)
     fitSharedScale: bool = False
+    includeHoldoutValidation: bool = True
+    includeGridSensitivity: bool = False
 
 
 def _sample_volume_m3() -> float:
@@ -196,22 +198,62 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         # fitting each paper condition independently.
         candidates = [0.2, 0.35, 0.5, 0.7, 1.0]
         scored = []
+        rows_by_scale: dict[float, dict[str, dict[str, Any]]] = {}
         for candidate in candidates:
             trial_req = req.model_copy(update={"fitSharedScale": False})
             trial_rows, trial_mean_abs = _evaluate_rows(trial_req, candidate)
             trial_mean_sq = sum(row["error"]["densityGainRelativePct"] ** 2 for row in trial_rows) / max(len(trial_rows), 1)
             scored.append((trial_mean_sq, candidate, trial_rows, trial_mean_abs))
+            rows_by_scale[candidate] = {row["id"]: row for row in trial_rows}
             scale_trials.append({"kineticScale": candidate, "meanAbsDensityGainRelativeErrorPct": trial_mean_abs})
         _, kinetic_scale, rows, mean_abs = min(scored, key=lambda item: item[0])
     else:
         rows, mean_abs = _evaluate_rows(req, kinetic_scale)
 
-    if mean_abs <= 10.0:
+    holdout_rows: list[dict[str, Any]] = []
+    if req.fitSharedScale and req.includeHoldoutValidation and len(rows) >= 3:
+        for held_out in rows:
+            training_ids = [row["id"] for row in rows if row["id"] != held_out["id"]]
+            best_scale = min(
+                rows_by_scale,
+                key=lambda scale: sum(rows_by_scale[scale][case_id]["error"]["densityGainRelativePct"] ** 2 for case_id in training_ids),
+            )
+            validation_row = rows_by_scale[best_scale][held_out["id"]]
+            holdout_rows.append({
+                "caseId": held_out["id"],
+                "trainingCases": training_ids,
+                "kineticScale": best_scale,
+                "predictedFinalPorosityPct": validation_row["prediction"]["finalPorosityPct"],
+                "targetFinalPorosityPct": validation_row["target"]["finalTotalPorosityPct"],
+                "densityGainRelativeErrorPct": validation_row["error"]["densityGainRelativePct"],
+            })
+
+    holdout_mean_abs = (
+        sum(abs(row["densityGainRelativeErrorPct"]) for row in holdout_rows) / len(holdout_rows)
+        if holdout_rows else None
+    )
+    conservative_error = max(mean_abs, holdout_mean_abs or 0.0)
+    if conservative_error <= 10.0:
         time_scale_status = "endpoint-time-scale-close-under-proxy"
-    elif mean_abs <= 30.0:
+    elif conservative_error <= 30.0:
         time_scale_status = "endpoint-time-scale-moderate-proxy"
     else:
         time_scale_status = "endpoint-time-scale-not-validated"
+
+    grid_sensitivity: dict[str, Any] | None = None
+    if req.includeGridSensitivity and req.gridResolution != "standard":
+        standard_req = req.model_copy(update={"gridResolution": "standard", "fitSharedScale": False, "includeGridSensitivity": False})
+        standard_rows, standard_mean_abs = _evaluate_rows(standard_req, kinetic_scale)
+        grid_sensitivity = {
+            "referenceGrid": "standard",
+            "meanAbsDensityGainRelativeErrorPct": standard_mean_abs,
+            "meanAbsoluteErrorShiftPctPoints": standard_mean_abs - mean_abs,
+            "casePorosityShiftPctPoints": {
+                row["id"]: row["prediction"]["finalPorosityPct"] - next(base for base in rows if base["id"] == row["id"])["prediction"]["finalPorosityPct"]
+                for row in standard_rows
+            },
+        }
+
     return {
         "status": "ok",
         "timeScaleStatus": time_scale_status,
@@ -220,6 +262,9 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         "sharedScaleFitted": req.fitSharedScale,
         "scaleTrials": scale_trials,
         "quantitativeCases": rows,
+        "holdoutValidation": holdout_rows,
+        "holdoutMeanAbsDensityGainRelativeErrorPct": holdout_mean_abs,
+        "gridSensitivity": grid_sensitivity,
         "contextualPapers": CONTEXTUAL_PAPER_DATA,
         "interpretation": "这是跨论文/跨工况端点代理验证，不是严格原始数据复现；误差大时表示时间尺度、氢气抑制、流动穿透或几何边界仍有物理缺口。",
     }

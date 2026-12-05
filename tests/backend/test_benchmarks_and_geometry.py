@@ -55,3 +55,24 @@ def test_shared_literature_scale_uses_all_endpoint_cases(monkeypatch):
         "endpoint-time-scale-moderate-proxy",
         "endpoint-time-scale-not-validated",
     }
+
+
+def test_vertical_tube_layout_volume_and_solver_mode_are_three_dimensional():
+    cfg = Config(
+        layout="tube", diameter=1300.0, height=900.0, loadingDiameter=91.0,
+        thickness=30.0, tubeHeight=560.0, gridResolution="fast", solverMode="3d",
+        hours=1.0, macroSteps=2,
+    )
+    arrangement = generate_arrangement(cfg)
+    felt = next(obj for obj in arrangement if obj.role == "porous")
+    assert felt.height == pytest.approx(560.0)
+    assert felt.diameter == pytest.approx(1183.0)
+    assert felt.innerDiameter == pytest.approx(1123.0)
+    assert not is_axisymmetric_case(cfg, arrangement)
+    tray = next(obj for obj in arrangement if obj.kind == "tray")
+    assert tray.diameter > felt.diameter
+
+    grid = build_3d_grid(cfg, arrangement)
+    volume_mm3 = float((grid.porous_frac * grid.cell_vol).sum()) * 1e9
+    theoretical = math.pi * ((felt.diameter / 2) ** 2 - (felt.innerDiameter / 2) ** 2) * felt.height
+    assert volume_mm3 == pytest.approx(theoretical, rel=0.08)

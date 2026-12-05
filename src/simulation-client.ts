@@ -440,7 +440,7 @@ export async function runLiteratureValidation(fitSharedScale: boolean): Promise<
   const response = await fetch(`/api/validation/run`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fitSharedScale, gridResolution: 'fast', macroSteps: 2 }),
+    body: JSON.stringify({ fitSharedScale, gridResolution: 'standard', macroSteps: 2 }),
   });
   if (!response.ok) throw await parseApiError(response, '文献交叉验证失败');
   return response.json();

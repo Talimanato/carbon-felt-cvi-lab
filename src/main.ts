@@ -208,6 +208,7 @@ function arrangementKey(config: Config): string {
     config.layout,
     config.layers,
     config.thickness,
+    config.tubeHeight,
     config.gap,
     config.bore,
     config.rings,
