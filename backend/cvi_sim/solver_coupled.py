@@ -852,7 +852,7 @@ def run_simulation(
             })
 
         record_stage(stage_t, micro, em_res, flow_prev, therm_res, spec_res, rho_felt_kg, eps, allocation_thiele)
-        allocation_thiele = spec_res.thiele.copy()
+        allocation_thiele = (spec_res.thiele_allocation if spec_res.thiele_allocation is not None else spec_res.thiele).copy()
 
         # Evaluate virtual sensors on final macro state
         if step_idx == n_macro or config.hours == 0.0:

@@ -41,6 +41,7 @@ class SpeciesResult:
     carbon_efficiency: float    # fraction of supplied carbon deposited [0..1]
     effectiveness: np.ndarray | None = None  # subgrid reaction-diffusion effectiveness factor
     c5: np.ndarray | None = None       # C2H2 acetylene intermediate [mol/m^3]
+    thiele_allocation: np.ndarray | None = None  # pre-effectiveness Thiele for subgrid mass allocation
 
 
 def _gas_void_fraction(region: np.ndarray, porous_frac: np.ndarray, eps_felt: np.ndarray) -> np.ndarray:
@@ -240,20 +241,25 @@ def _surface_terms(
     i5 = _ratio_inhibition(c4, c5, 4.497)
     i3 = _ratio_inhibition(c4, c3, 0.519)
 
-    def branch(k_s: np.ndarray, inhib: np.ndarray, d_eff: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def branch(k_s: np.ndarray, inhib: np.ndarray, d_eff: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         k_app = micro.s_v * inhib * kin["i_h2o"] * kin["f_ecvi"] * k_s
         _, eta = _effectiveness_factor(k_app, d_eff, half_thick, subgrid_mask)
-        return p_porous * inhib * eta, eta
+        base = p_porous * inhib
+        return base * eta, eta, base
 
-    surf1, eta1 = branch(kin["k_s1"], i1, micro.d_eff[0])
-    surf2, eta2 = branch(kin["k_s2"], i2, micro.d_eff[1])
-    surf5, eta5 = branch(kin["k_s5"], i5, micro.d_eff[4])
-    surf3, eta3 = branch(kin["k_s3"], i3, micro.d_eff[2])
+    surf1, eta1, base1 = branch(kin["k_s1"], i1, micro.d_eff[0])
+    surf2, eta2, base2 = branch(kin["k_s2"], i2, micro.d_eff[1])
+    surf5, eta5, base5 = branch(kin["k_s5"], i5, micro.d_eff[4])
+    surf3, eta3, base3 = branch(kin["k_s3"], i3, micro.d_eff[2])
     return {
         "surf1": surf1,
         "surf2": surf2,
         "surf3": surf3,
         "surf5": surf5,
+        "base1": base1,
+        "base2": base2,
+        "base3": base3,
+        "base5": base5,
         "eta1": eta1,
         "eta2": eta2,
         "eta3": eta3,
@@ -295,12 +301,7 @@ def solve_species_2d(
     idx = np.arange(n_tot, dtype=np.int32).reshape(ny, nr)
 
     p_pa = config.pressure * 1000.0
-    # The species equation is solved on the hot-zone grid with the present
-    # incompressible flow field. Using the cold inlet temperature here would
-    # overstate molar density after thermal expansion by roughly T_hot/T_in;
-    # paper CVI conditions specify the reaction-zone temperature, so use it as
-    # the preheat/reference temperature for inlet molar concentration.
-    t_in_k = max(float(config.temperature) + 273.15, 300.0)
+    t_in_k = float(np.mean(T_K[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
     c_tot_in = p_pa / (R_GAS * t_in_k)
     x_prec_in = 0.0 if config.gas == "argon" else config.fraction / 100.0
     x_h2_in = (1.0 - x_prec_in) if config.carrier == "hydrogen" else 0.0
@@ -329,7 +330,9 @@ def solve_species_2d(
     void = _gas_void_fraction(grid.region, grid.porous_frac, micro.eps)
     kin = _reaction_rates(config, T_K, micro, j_mag)
 
-    # Advective volume fluxes [m^3/s] on faces
+    # Keep the species inlet concentration and the incompressible flow boundary
+    # at the same inlet temperature. This preserves the imposed molar feed flux;
+    # hot-zone thermal expansion remains a documented compressibility limitation.
     u_e = 0.5 * (ur[:, :-1] + ur[:, 1:])
     u_n = 0.5 * (uy[:-1, :] + uy[1:, :])
     q_e = u_e * grid.area_r[:, 1:-1]
@@ -457,7 +460,9 @@ def solve_species_2d(
         )
         c4 = solve_scalar_2d(3, src_4, np.zeros((ny, nr)), c4_in)
 
-    terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
+    # Keep the exact surface linearization used in the final species balance.
+    # Recomputing inhibition here would make deposition inconsistent with the carbon
+    # removed from the gas phase when the nonlinear H2/precursor ratio is still evolving.
     effectiveness = terms["eta2"]
     r_c = (
         terms["surf1"] * n_c1 * kin["k_s1"] * c1
@@ -467,9 +472,17 @@ def solve_species_2d(
     )
 
     # Thiele modulus & Weisz-Prater inside porous region
+    r_c_intrinsic = (
+        terms["base1"] * n_c1 * kin["k_s1"] * c1
+        + terms["base2"] * 2.0 * kin["k_s2"] * c2
+        + terms["base5"] * 2.0 * kin["k_s5"] * c5
+        + terms["base3"] * 6.0 * kin["k_s3"] * c3
+    )
     c_ref_wp = np.maximum(c1 + 2.0 * (c2 + c5) + 6.0 * c3, 1.0e-9)
     k_app = np.where(grid.region == POROUS, r_c / c_ref_wp, 0.0)
+    k_app_intrinsic = np.where(grid.region == POROUS, r_c_intrinsic / c_ref_wp, 0.0)
     thiele = np.where(grid.region == POROUS, half_thick * np.sqrt(k_app / np.maximum(micro.d_eff[1], 1.0e-10)), 0.0)
+    thiele_allocation = np.where(grid.region == POROUS, half_thick * np.sqrt(k_app_intrinsic / np.maximum(micro.d_eff[1], 1.0e-10)), 0.0)
     weisz_prater = np.where(
         grid.region == POROUS,
         (half_thick ** 2) * r_c / np.maximum(micro.d_eff[1] * c_ref_wp, 1.0e-12),
@@ -492,6 +505,7 @@ def solve_species_2d(
         carbon_efficiency=efficiency,
         effectiveness=effectiveness,
         c5=c5,
+        thiele_allocation=thiele_allocation,
     )
 
 
@@ -512,12 +526,7 @@ def solve_species_3d(
     idx = np.arange(n_tot, dtype=np.int32).reshape(nz, ny, nx)
 
     p_pa = config.pressure * 1000.0
-    # The species equation is solved on the hot-zone grid with the present
-    # incompressible flow field. Using the cold inlet temperature here would
-    # overstate molar density after thermal expansion by roughly T_hot/T_in;
-    # paper CVI conditions specify the reaction-zone temperature, so use it as
-    # the preheat/reference temperature for inlet molar concentration.
-    t_in_k = max(float(config.temperature) + 273.15, 300.0)
+    t_in_k = float(np.mean(T_K[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
     c_tot_in = p_pa / (R_GAS * t_in_k)
     x_prec_in = 0.0 if config.gas == "argon" else config.fraction / 100.0
     x_h2_in = (1.0 - x_prec_in) if config.carrier == "hydrogen" else 0.0
@@ -550,6 +559,8 @@ def solve_species_3d(
     fy_o = opaque[:, :-1, :] | opaque[:, 1:, :]
     fz_o = opaque[:-1, :, :] | opaque[1:, :, :]
 
+    # Use the same incompressible velocity basis as the inlet concentration so
+    # the imposed carbon molar feed is not artificially diluted or amplified.
     q_x = np.where(fx_o, 0.0, 0.5 * (ux[:, :, :-1] + ux[:, :, 1:]) * ax)
     q_y = np.where(fy_o, 0.0, 0.5 * (uy[:, :-1, :] + uy[:, 1:, :]) * ay)
     q_z = np.where(fz_o, 0.0, 0.5 * (uz[:-1, :, :] + uz[1:, :, :]) * az)
@@ -677,7 +688,9 @@ def solve_species_3d(
         )
         c4 = solve_scalar_3d(3, src_4, np.zeros((nz, ny, nx)), c4_in, c4)
 
-    terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
+    # Keep the exact surface linearization used in the final species balance.
+    # Recomputing inhibition here would make deposition inconsistent with the carbon
+    # removed from the gas phase when the nonlinear H2/precursor ratio is still evolving.
     effectiveness = terms["eta2"]
     r_c = (
         terms["surf1"] * n_c1 * kin["k_s1"] * c1
@@ -686,9 +699,17 @@ def solve_species_3d(
         + terms["surf3"] * 6.0 * kin["k_s3"] * c3
     )
 
+    r_c_intrinsic = (
+        terms["base1"] * n_c1 * kin["k_s1"] * c1
+        + terms["base2"] * 2.0 * kin["k_s2"] * c2
+        + terms["base5"] * 2.0 * kin["k_s5"] * c5
+        + terms["base3"] * 6.0 * kin["k_s3"] * c3
+    )
     c_ref_wp = np.maximum(c1 + 2.0 * (c2 + c5) + 6.0 * c3, 1.0e-9)
     k_app = np.where(grid.region == POROUS, r_c / c_ref_wp, 0.0)
+    k_app_intrinsic = np.where(grid.region == POROUS, r_c_intrinsic / c_ref_wp, 0.0)
     thiele = np.where(grid.region == POROUS, half_thick * np.sqrt(k_app / np.maximum(micro.d_eff[1], 1.0e-10)), 0.0)
+    thiele_allocation = np.where(grid.region == POROUS, half_thick * np.sqrt(k_app_intrinsic / np.maximum(micro.d_eff[1], 1.0e-10)), 0.0)
     weisz_prater = np.where(
         grid.region == POROUS,
         (half_thick ** 2) * r_c / np.maximum(micro.d_eff[1] * c_ref_wp, 1.0e-12),
@@ -711,4 +732,5 @@ def solve_species_3d(
         carbon_efficiency=efficiency,
         effectiveness=effectiveness,
         c5=c5,
+        thiele_allocation=thiele_allocation,
     )
