@@ -1,4 +1,4 @@
-import { validateConfig, type Config } from '../model.ts';
+import { CLOSED_POROSITY_FRACTION, validateConfig, type Config } from '../model.ts';
 import type { VoxelGrid } from './voxelize.ts';
 
 export interface VoxelDensificationResult {
@@ -106,7 +106,7 @@ export function densifyVoxels(
     for (let id = 0; id < count; id++) {
       if (!rates[id]) continue;
       const before = densities[id];
-      densities[id] = Math.min(config.initialDensity + pyrocarbonDensity * initialPorosity, densities[id] + rates[id] * scale * dt);
+      densities[id] = Math.min(config.initialDensity + pyrocarbonDensity * Math.max(0, initialPorosity - CLOSED_POROSITY_FRACTION), densities[id] + rates[id] * scale * dt);
       depositedCarbon += (densities[id] - before) * materialVolumes[id];
     }
     if (step % 10 === 0) snapshot(step * dt);

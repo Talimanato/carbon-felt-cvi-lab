@@ -1,3 +1,5 @@
+export const CLOSED_POROSITY_FRACTION = 0.06;
+
 export const LAYOUT_NAMES = {
   stack: '实心叠层', channel: '中心气道', single: '单件装填',
   annular: '同心环装填', rack: '分块料架', staggered: '错列装填', tube: '竖直圆筒',
@@ -632,7 +634,7 @@ export function simulate(input: Config): Simulation {
   const paths = makePaths(cells, config);
   const masses = cells.map(() => 0);
   const initialPorosity = Math.max(0.04, 1 - config.initialDensity / config.fiberDensity);
-  const maxDensity = config.initialDensity + config.pyrocarbonDensity * initialPorosity;
+  const maxDensity = config.initialDensity + config.pyrocarbonDensity * Math.max(0, initialPorosity - CLOSED_POROSITY_FRACTION);
   const inletFraction = config.gas === 'argon' ? 0 : config.fraction / 100;
   const concentrations = cells.map(() => inletFraction);
   const speeds = cells.map(() => 0);
