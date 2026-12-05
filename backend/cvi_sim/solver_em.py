@@ -449,7 +449,9 @@ def solve_em_3d(config: Config, grid: CartesianGrid3D, sigma_felt: np.ndarray) -
     ).tocsr()
     inv_diag = 1.0 / np.maximum(diag.ravel(), 1e-18)
     m_pre = spla.LinearOperator((n_tot, n_tot), matvec=lambda v: inv_diag * v)
-    phi_unit_flat, _ = spla.bicgstab(mat, rhs.ravel(), M=m_pre, rtol=1e-7, maxiter=500)
+    phi_unit_flat, em_info = spla.bicgstab(mat, rhs.ravel(), M=m_pre, rtol=1e-7, maxiter=500)
+    if em_info != 0:
+        raise RuntimeError(f"三维电势求解未收敛 (bicgstab info={em_info})，不能继续计算 E-CVI 焦耳热")
     phi_unit = phi_unit_flat.reshape(nz, ny, nx)
 
     # Current leaving ELECTRODE_TOP
