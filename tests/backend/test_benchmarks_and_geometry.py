@@ -441,3 +441,12 @@ def test_duplicate_benchmark_cases_do_not_double_weight_shared_fit(monkeypatch):
         BenchmarkRunRequest(caseIds=["benzinger1999-felt-i", "benzinger1999-felt-i"], gridResolution="fast", macroSteps=2, fitSharedScale=False)
     )
     assert len(result["quantitativeCases"]) == 1
+
+
+def test_li_bottom_support_preserves_felt_volume_at_contact_plane():
+    cfg = benchmarks._benchmark_config("li2006-felt-h2-0kpa")
+    cfg.gridResolution = "fast"
+    grid = build_axisymmetric_grid(cfg, benchmarks._benchmark_arrangement("li2006-felt-h2-0kpa", cfg))
+    volume_mm3 = float((grid.porous_frac * grid.vol).sum()) * 1e9
+    theoretical = math.pi * 20.0**2 * 40.0
+    assert volume_mm3 == pytest.approx(theoretical, rel=0.01)
