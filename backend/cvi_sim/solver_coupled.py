@@ -702,6 +702,7 @@ def run_simulation(
         spec_curr: SpeciesResult,
         rho_kg_curr: np.ndarray,
         eps_curr: np.ndarray,
+        profile_thiele: Optional[np.ndarray] = None,
     ) -> None:
         rho_g_curr = np.where(porous_mask, rho_kg_curr / 1000.0, 0.0)
         por_pct = np.where(porous_mask, eps_curr * 100.0, 0.0)
@@ -769,9 +770,10 @@ def run_simulation(
             thickness_profiles.append(_thickness_profile_2d(config, grid, rho_g_curr, spec_curr.thiele))
         else:
             streamlines_stages.append(_compute_streamlines_3d(config, grid, flow_curr.ux, flow_curr.uy, flow_curr.uz))
-            thickness_profiles.append(_thickness_profile_3d(config, grid, rho_g_curr, spec_curr.thiele, thickness_profiles[-1] if thickness_profiles else None))
+            thickness_profiles.append(_thickness_profile_3d(config, grid, rho_g_curr, profile_thiele if profile_thiele is not None else spec_curr.thiele, thickness_profiles[-1] if thickness_profiles else None))
 
     # Main coupled loop: solve fields at macro step m, integrate densification over dt_macro_s
+    allocation_thiele: Optional[np.ndarray] = None
     for step_idx in range(n_macro + 1):
         _check_cancel()
         gas_props = mixture_gas_properties(T_k, p_pa, config.gas, config.carrier, config.fraction)
@@ -842,7 +844,8 @@ def run_simulation(
                 "meanSubgridEffectiveness": float(np.mean((spec_res.effectiveness if spec_res.effectiveness is not None else np.ones_like(spec_res.thiele))[porous_mask])) if np.any(porous_mask) else 1.0,
             })
 
-        record_stage(stage_t, micro, em_res, flow_prev, therm_res, spec_res, rho_felt_kg, eps)
+        record_stage(stage_t, micro, em_res, flow_prev, therm_res, spec_res, rho_felt_kg, eps, allocation_thiele)
+        allocation_thiele = spec_res.thiele.copy()
 
         # Evaluate virtual sensors on final macro state
         if step_idx == n_macro or config.hours == 0.0:
@@ -901,13 +904,10 @@ def run_simulation(
             cumulative_supplied_g += inlet_c_rate_g_s * dt_sub
             sub_t = stage_t + ((sub + 1) / n_sub) * (config.hours / n_macro)
 
-            # Re-evaluate surface area accessibility ratio as porosity drops during macro step
-            f_open_sub = np.clip((eps - EPS_CLOSED) / max(eps0 - EPS_CLOSED, 0.05), 0.0, 1.0)
-            s_v_sub = np.where(
-                porous_mask,
-                (2.0 * eps / max(config.fiberRadiusUm * 1.0e-6, 2.0e-6)) * np.sqrt(np.maximum((-np.log(np.clip(eps, EPS_CLOSED, 0.96))) * (-math.log(eps0)), 1e-12)) * (f_open_sub ** 0.35),
-                0.0,
-            )
+            # Re-evaluate the same literature-derived felt microstructure used by the
+            # species solve as porosity drops during the macro step.
+            micro_substep = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
+            s_v_sub = np.where(porous_mask, micro_substep.s_v, 0.0)
             r_c_sub = r_c_base * (s_v_sub / s_v_base)
 
             d_rho_pot = np.where(porous_mask, r_c_sub * M_CARBON * dt_sub, 0.0)
