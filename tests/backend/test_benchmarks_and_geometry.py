@@ -379,3 +379,20 @@ def test_adjacent_annular_heaters_keep_both_centerline_bores_open():
         ix = int(np.argmin(np.abs(grid.x_centers * 1000.0 - tube.x)))
         iz = int(np.argmin(np.abs(grid.z_centers * 1000.0 - tube.z)))
         assert grid.region[iz, mid_y, ix] == GAS
+
+
+def test_vertically_offset_annular_heaters_do_not_reserve_bores_outside_their_height():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d", route="side")
+    tubes = [
+        ArrangementObject(
+            id=f"offset-tube-{sign}", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+            x=6.0 * sign, y=25.0 * sign, z=0.0, diameter=10.0, innerDiameter=6.0, height=20.0,
+        )
+        for sign in (-1.0, 1.0)
+    ]
+    grid = build_3d_grid(cfg, tubes)
+    for tube in tubes:
+        ix = int(np.argmin(np.abs(grid.x_centers * 1000.0 - tube.x)))
+        iz = int(np.argmin(np.abs(grid.z_centers * 1000.0 - tube.z)))
+        iy = int(np.argmin(np.abs(grid.y_centers * 1000.0 - tube.y)))
+        assert grid.region[iz, iy, ix] == GAS

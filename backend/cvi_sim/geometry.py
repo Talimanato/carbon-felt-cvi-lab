@@ -407,7 +407,7 @@ def build_3d_grid(
     # Reserve the centerline bore of every annular heated tube before drawing
     # any wall. Coarse-grid wall compensation for one tube must never occupy
     # the distinct bore of an adjacent tube.
-    reserved_bore_2d = np.zeros_like(radial_2d, dtype=bool)
+    bore_reservations = []
     for bore_item in objects:
         if bore_item.role != "heater" or bore_item.shape != "annulus":
             continue
@@ -419,7 +419,8 @@ def build_3d_grid(
         bore_dist_valid = np.where(radial_2d <= (config.diameter / 2.0), bore_dist, 1.0e9)
         izb, ixb = np.unravel_index(np.argmin(bore_dist_valid), bore_dist_valid.shape)
         bore_mask[izb, ixb] = True
-        reserved_bore_2d |= bore_mask
+        bore_v_size = bore_item.thickness if bore_item.thickness is not None else (bore_item.height or 0.0)
+        bore_reservations.append((bore_mask, bore_item.y - bore_v_size / 2.0, bore_item.y + bore_v_size / 2.0))
 
     region = np.full((nz, ny, nx), GAS, dtype=np.int32)
     outside_2d = radial_2d > (config.diameter / 2.0)
@@ -471,6 +472,12 @@ def build_3d_grid(
             dist_h = np.hypot(px_2d - item.x, pz_2d - item.z)
             h_cov = dist_h <= rad_h
             if item.shape == "annulus":
+                item_y_min = item.y - v_size / 2.0
+                item_y_max = item.y + v_size / 2.0
+                reserved_bore_2d = np.zeros_like(radial_2d, dtype=bool)
+                for bore_mask, bore_y_min, bore_y_max in bore_reservations:
+                    if bore_y_min <= item_y_max and bore_y_max >= item_y_min:
+                        reserved_bore_2d |= bore_mask
                 # Mark every Cartesian cell whose horizontal square intersects the
                 # annular band. Point stencils can still miss a thin wall between
                 # samples; this closest/farthest radial test is conservative and
