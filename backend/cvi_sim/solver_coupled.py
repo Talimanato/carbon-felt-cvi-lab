@@ -556,7 +556,20 @@ def run_simulation(
     objects = arrangement if arrangement is not None else generate_arrangement(config)
     use_rz = is_axisymmetric_case(config, objects)
     if config.solverMode == "axisymmetric" and not use_rz:
-        raise ValueError("轴对称求解只适用于居中圆柱/环形碳毡和轴对称工装；分块料架、偏心支撑柱或离散加热管请使用三维求解")
+        raise ValueError("轴对称求解只适用于居中圆柱/环形碳毡；分块料架或偏心碳毡请使用三维求解")
+
+    solver_warnings: list[str] = []
+    if config.solverMode == "axisymmetric" and use_rz:
+        reduced_objects = [
+            item for item in objects
+            if item.role == "porous" or (
+                item.shape in ("cylinder", "annulus") and math.hypot(item.x, item.z) <= 1.0
+            )
+        ]
+        dropped_hardware = len(objects) - len(reduced_objects)
+        if dropped_hardware > 0:
+            solver_warnings.append(f"轴对称降阶模型省略了 {dropped_hardware} 个非轴对称离散工装/加热管；自动模式不会进行这种近似")
+            objects = reduced_objects
 
     nx_exp, ny_exp, nz_exp = 24, 36, 24
     p_pa = config.pressure * 1000.0
@@ -1038,6 +1051,7 @@ def run_simulation(
     return {
         "engine": "python-fvm-coupled",
         "solverModeUsed": "axisymmetric" if use_rz else "3d",
+        "solverWarnings": solver_warnings,
         "elapsedMs": round(elapsed_ms, 1),
         "config": config.model_dump(),
         "cells": [],

@@ -43,12 +43,13 @@ def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -
     # and grate spokes are intentionally non-axisymmetric; treating them as rings in RZ would
     # change both the flow obstacle area and the conductive support paths. They can still be
     # approximated only when the user explicitly selects the reduced axisymmetric solver.
-    hardware = [item for item in arrangement if item.role != "porous"]
-    for item in hardware:
-        if item.shape not in ("cylinder", "annulus"):
-            return False
-        if math.hypot(item.x, item.z) > 1.0:
-            return False
+    if config.solverMode != "axisymmetric":
+        hardware = [item for item in arrangement if item.role != "porous"]
+        for item in hardware:
+            if item.shape not in ("cylinder", "annulus"):
+                return False
+            if math.hypot(item.x, item.z) > 1.0:
+                return False
     return True
 
 
