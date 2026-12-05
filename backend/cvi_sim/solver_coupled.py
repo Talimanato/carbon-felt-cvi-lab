@@ -555,6 +555,8 @@ def run_simulation(
     t_start_wall = time.perf_counter()
     objects = arrangement if arrangement is not None else generate_arrangement(config)
     use_rz = is_axisymmetric_case(config, objects)
+    if config.solverMode == "axisymmetric" and not use_rz:
+        raise ValueError("轴对称求解只适用于居中圆柱/环形碳毡和轴对称工装；分块料架、偏心支撑柱或离散加热管请使用三维求解")
 
     nx_exp, ny_exp, nz_exp = 24, 36, 24
     p_pa = config.pressure * 1000.0
