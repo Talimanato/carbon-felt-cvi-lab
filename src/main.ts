@@ -782,12 +782,21 @@ function syncPreviewGeometry(config: Config): void {
   scene?.setLoading(config, cells, arrangement);
 }
 
+function clearCurrentResultForConfigChange(): void {
+  if (!result) return;
+  result = null;
+  frameIndex = 0;
+  playing = false;
+  element<HTMLButtonElement>('#play-btn').innerHTML = `${icon('play')}<span>播放</span>`;
+}
+
 function applyConfigState(
   cfg: Config,
   arr?: ArrangementObject[],
   opts?: { resetViewOverrides?: boolean; recipeId?: string },
 ): void {
   formRevision++;
+  clearCurrentResultForConfigChange();
   storedConfig = cfg;
   arrangementBasis = arrangementKey(cfg);
   arrangement = arr ? arr : generateArrangement(cfg);
@@ -831,6 +840,7 @@ function onFormChanged(ev?: Event): void {
       arrangement = generateArrangement(cfg);
       syncArrangementEditor(cfg);
     }
+    if (JSON.stringify(cfg) !== JSON.stringify(storedConfig)) clearCurrentResultForConfigChange();
     const prevHeating = storedConfig.heatingMode;
     storedConfig = cfg;
     if (cfg.heatingMode !== prevHeating) {
