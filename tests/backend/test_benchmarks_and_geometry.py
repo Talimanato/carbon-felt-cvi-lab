@@ -565,3 +565,8 @@ def test_benzinger_uses_carbon_fiber_not_pyrocarbon_density():
     assert cfg.fiberDensity == pytest.approx(1.80)
     assert cfg.initialDensity == pytest.approx(1.80 * 0.12)
     assert 1.0 - cfg.initialDensity / cfg.fiberDensity == pytest.approx(0.88)
+
+
+def test_benchmark_target_density_counts_only_deposited_carbon():
+    row = benchmarks._evaluate_case_row("benzinger1999-felt-i", "fast", 2, 1.0, 1.0)
+    assert row["targetDerived"]["finalDensityGcm3"] == pytest.approx(0.216 + 2.10 * (88.0 - 14.53) / 100.0)
