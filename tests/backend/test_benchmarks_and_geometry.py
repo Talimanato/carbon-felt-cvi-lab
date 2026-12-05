@@ -107,6 +107,7 @@ def test_axisymmetric_vertical_tube_preserves_full_height_and_samples_radial_wal
     assert volume_mm3 == pytest.approx(theoretical, rel=1e-6)
 
     from backend.cvi_sim.solver_coupled import run_simulation
+    from backend.cvi_sim.solver_coupled import run_simulation
     result = run_simulation(cfg)
     profile = result["thicknessProfiles"][-1]
     assert len(profile["positions"]) >= 2
@@ -162,3 +163,15 @@ def test_eccentric_ports_are_three_dimensional_and_custom_sensors_are_used():
     labels = {row["label"] for row in readings}
     assert {"自定义1", "自定义2", "自定义3"}.issubset(labels)
     assert any(row["x"] == pytest.approx(cfg.sensor1X) for row in readings)
+
+
+def test_tube_subgrid_profile_and_effectiveness_are_reported():
+    from backend.cvi_sim.solver_coupled import run_simulation
+    cfg = Config(layout="tube", solverMode="3d", gridResolution="fast", macroSteps=2, hours=1.0)
+    result = run_simulation(cfg)
+    profile = result["thicknessProfiles"][-1]
+    assert len(profile["positions"]) >= 5
+    assert profile.get("model") == "thin-shell-subgrid-first-order"
+    assert max(profile["densities"]) >= min(profile["densities"])
+    effectiveness = result["frames"][-1]["diagnostics"]["meanSubgridEffectiveness"]
+    assert 0.0 < effectiveness <= 1.0

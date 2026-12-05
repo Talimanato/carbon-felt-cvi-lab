@@ -382,6 +382,34 @@ def _thickness_profile_3d(
             porous_x = np.where(grid.region[iz_mid, iy_mid, :] == POROUS)[0].astype(int).tolist()
         if not porous_x:
             return {"positions": [], "densities": [], "thiele": [], "crustingRatio": 1.0}
+        if len(porous_x) == 1 and config.layout == "tube":
+            # Subgrid thin-shell reconstruction: the global Cartesian cell cannot resolve
+            # radial concentration across a tube wall. Use the first-order slab solution
+            # c(x)/cs=cosh(phi*x)/cosh(phi), normalized so its integral matches the
+            # resolved cell-mean density. This is a stated model reconstruction, not
+            # interpolation of nonexistent neighboring grid cells.
+            ix0 = porous_x[0]
+            mean_d = float(rho_g_cm3[iz_mid, iy_mid, ix0])
+            phi = max(float(thiele[iz_mid, iy_mid, ix0]), 0.0)
+            xs = np.linspace(-1.0, 1.0, 7)
+            if phi > 1.0e-8:
+                shape = np.cosh(phi * xs) / math.cosh(phi)
+                mean_shape = math.tanh(phi) / phi
+            else:
+                shape = np.ones_like(xs)
+                mean_shape = 1.0
+            gain = max(mean_d - config.initialDensity, 0.0)
+            dens_arr = config.initialDensity + gain * shape / max(mean_shape, 1.0e-12)
+            core_dens = float(dens_arr[len(xs) // 2])
+            surface_dens = float(max(dens_arr[0], dens_arr[-1]))
+            crusting_ratio = surface_dens / max(core_dens, 1.0e-6)
+            return {
+                "positions": [round(float(v), 3) for v in xs],
+                "densities": [round(float(d), 4) for d in dens_arr],
+                "thiele": [round(phi, 3) for _ in xs],
+                "crustingRatio": round(crusting_ratio, 4),
+                "model": "thin-shell-subgrid-first-order",
+            }
         pos_norm = np.linspace(-1.0, 1.0, len(porous_x)).tolist() if len(porous_x) > 1 else [0.0]
         dens = rho_g_cm3[iz_mid, iy_mid, porous_x].tolist()
         thi = thiele[iz_mid, iy_mid, porous_x].tolist()
@@ -783,6 +811,7 @@ def run_simulation(
                 "feltDeltaTempC": therm_res.felt_delta_c,
                 "thermalPowerKw": therm_res.thermal_power_w / 1000.0,
                 "emPowerKw": em_res.power_w / 1000.0,
+                "meanSubgridEffectiveness": float(np.mean((spec_res.effectiveness if spec_res.effectiveness is not None else np.ones_like(spec_res.thiele))[porous_mask])) if np.any(porous_mask) else 1.0,
             })
 
         record_stage(stage_t, micro, em_res, flow_prev, therm_res, spec_res, rho_felt_kg, eps)
@@ -891,6 +920,7 @@ def run_simulation(
                 "feltDeltaTempC": therm_res.felt_delta_c,
                 "thermalPowerKw": therm_res.thermal_power_w / 1000.0,
                 "emPowerKw": em_res.power_w / 1000.0,
+                "meanSubgridEffectiveness": float(np.mean((spec_res.effectiveness if spec_res.effectiveness is not None else np.ones_like(spec_res.thiele))[porous_mask])) if np.any(porous_mask) else 1.0,
             })
 
     # Sample exactly 61 frames along timeline [0..config.hours]

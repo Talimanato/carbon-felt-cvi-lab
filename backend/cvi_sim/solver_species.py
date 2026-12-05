@@ -39,6 +39,7 @@ class SpeciesResult:
     inlet_c_flux: float         # mol C/s entering reactor
     total_c_rate: float         # mol C/s depositing in reactor
     carbon_efficiency: float    # fraction of supplied carbon deposited [0..1]
+    effectiveness: np.ndarray | None = None  # subgrid reaction-diffusion effectiveness factor
 
 
 def _gas_void_fraction(region: np.ndarray, porous_frac: np.ndarray, eps_felt: np.ndarray) -> np.ndarray:
@@ -135,6 +136,24 @@ def _reaction_rates(
         "i_h2o": i_h2o,
         "f_ecvi": f_ecvi,
     }
+
+
+def _tube_subgrid_mask(config: Config, grid: CylindricalGrid | CartesianGrid3D) -> np.ndarray:
+    if config.layout != "tube":
+        return np.zeros(grid.region.shape, dtype=bool)
+    wall_m = max(config.thickness / 1000.0, 1.0e-6)
+    if hasattr(grid, "dx"):
+        cell_scale = min(float(grid.dx), float(grid.dz))
+    else:
+        cell_scale = float(grid.dr)
+    # Apply the thin-shell correction only when the wall is not resolved by multiple cells.
+    return (grid.region == POROUS) & (wall_m < 1.2 * cell_scale)
+
+
+def _effectiveness_factor(k_app: np.ndarray, d_eff: np.ndarray, half_thick: float, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    phi = np.where(mask, half_thick * np.sqrt(np.maximum(k_app, 0.0) / np.maximum(d_eff, 1.0e-10)), 0.0)
+    eta = np.where(mask, np.where(phi > 1.0e-8, np.tanh(phi) / np.maximum(phi, 1.0e-12), 1.0), 1.0)
+    return phi, np.clip(eta, 0.0, 1.0)
 
 
 def solve_species_2d(
@@ -270,11 +289,16 @@ def solve_species_2d(
     c4[opaque] = 0.0
 
     p_porous = np.where(grid.region == POROUS, grid.porous_frac * micro.s_v * kin["i_h2o"] * kin["f_ecvi"], 0.0)
+    subgrid_mask = _tube_subgrid_mask(config, grid)
+    half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
+    effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
     for _ in range(picard_iters):
         i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
         i_h2_gas = 1.0 / (1.0 + 2.2 * c4)
-        surf_factor = p_porous * i_h2
+        k_app_sub = micro.s_v * i_h2 * kin["i_h2o"] * kin["f_ecvi"] * kin["k_s2"]
+        _, effectiveness = _effectiveness_factor(k_app_sub, micro.d_eff[1], half_thick, subgrid_mask)
+        surf_factor = p_porous * i_h2 * effectiveness
 
         sink_1 = void * kin["k_g1"] * i_h2_gas + surf_factor * kin["k_s1"]
         c1 = solve_scalar_2d(0, np.zeros((ny, nr)), sink_1, c1_in)
@@ -294,11 +318,12 @@ def solve_species_2d(
         c4 = solve_scalar_2d(3, src_4, np.zeros((ny, nr)), c4_in)
 
     i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
-    surf_factor = p_porous * i_h2
+    k_app_sub = micro.s_v * i_h2 * kin["i_h2o"] * kin["f_ecvi"] * kin["k_s2"]
+    _, effectiveness = _effectiveness_factor(k_app_sub, micro.d_eff[1], half_thick, subgrid_mask)
+    surf_factor = p_porous * i_h2 * effectiveness
     r_c = surf_factor * (n_c1 * kin["k_s1"] * c1 + 2.0 * kin["k_s2"] * c2 + 6.0 * kin["k_s3"] * c3)
 
     # Thiele modulus & Weisz-Prater inside porous region
-    half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
     k_app = np.where(
         grid.region == POROUS,
         micro.s_v * i_h2 * kin["i_h2o"] * kin["f_ecvi"] * kin["k_s2"],
@@ -326,6 +351,7 @@ def solve_species_2d(
         inlet_c_flux=inlet_c_flux,
         total_c_rate=total_c_rate,
         carbon_efficiency=efficiency,
+        effectiveness=effectiveness,
     )
 
 
@@ -466,11 +492,16 @@ def solve_species_3d(
     c4 = np.where(opaque, 0.0, c4_in)
 
     p_porous = np.where(grid.region == POROUS, grid.porous_frac * micro.s_v * kin["i_h2o"] * kin["f_ecvi"], 0.0)
+    subgrid_mask = _tube_subgrid_mask(config, grid)
+    half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
+    effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
     for _ in range(picard_iters):
         i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
         i_h2_gas = 1.0 / (1.0 + 2.2 * c4)
-        surf_factor = p_porous * i_h2
+        k_app_sub = micro.s_v * i_h2 * kin["i_h2o"] * kin["f_ecvi"] * kin["k_s2"]
+        _, effectiveness = _effectiveness_factor(k_app_sub, micro.d_eff[1], half_thick, subgrid_mask)
+        surf_factor = p_porous * i_h2 * effectiveness
 
         sink_1 = void * kin["k_g1"] * i_h2_gas + surf_factor * kin["k_s1"]
         c1 = solve_scalar_3d(0, np.zeros((nz, ny, nx)), sink_1, c1_in, c1)
@@ -490,10 +521,11 @@ def solve_species_3d(
         c4 = solve_scalar_3d(3, src_4, np.zeros((nz, ny, nx)), c4_in, c4)
 
     i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
-    surf_factor = p_porous * i_h2
+    k_app_sub = micro.s_v * i_h2 * kin["i_h2o"] * kin["f_ecvi"] * kin["k_s2"]
+    _, effectiveness = _effectiveness_factor(k_app_sub, micro.d_eff[1], half_thick, subgrid_mask)
+    surf_factor = p_porous * i_h2 * effectiveness
     r_c = surf_factor * (n_c1 * kin["k_s1"] * c1 + 2.0 * kin["k_s2"] * c2 + 6.0 * kin["k_s3"] * c3)
 
-    half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
     k_app = np.where(
         grid.region == POROUS,
         micro.s_v * i_h2 * kin["i_h2o"] * kin["f_ecvi"] * kin["k_s2"],
@@ -521,4 +553,5 @@ def solve_species_3d(
         inlet_c_flux=inlet_c_flux,
         total_c_rate=total_c_rate,
         carbon_efficiency=efficiency,
+        effectiveness=effectiveness,
     )
