@@ -1,11 +1,12 @@
 import math
 
 import pytest
+import numpy as np
 
 from backend.cvi_sim import benchmarks
 from backend.cvi_sim.benchmarks import BenchmarkRunRequest, benzinger_arrangement, run_quantitative_benchmarks
-from backend.cvi_sim.config import Config, generate_arrangement
-from backend.cvi_sim.geometry import GRATE, SOLID_GRAPHITE, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
+from backend.cvi_sim.config import ArrangementObject, Config, generate_arrangement
+from backend.cvi_sim.geometry import GAS, GRATE, HEATER, SOLID_GRAPHITE, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 
 
 def test_auto_mode_does_not_erase_nonaxisymmetric_support_hardware():
@@ -56,6 +57,20 @@ def test_shared_literature_scale_uses_all_endpoint_cases(monkeypatch):
         "endpoint-time-scale-moderate-proxy",
         "endpoint-time-scale-not-validated",
     }
+
+
+def test_annular_heater_wall_preserves_open_bore():
+    cfg = Config(diameter=45.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=1.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    wall = ArrangementObject(
+        id="wall", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+        x=0.0, y=0.0, z=0.0, diameter=44.5, innerDiameter=42.5, height=80.0,
+    )
+    grid = build_3d_grid(cfg, [wall])
+    assert int((grid.region == HEATER).sum()) > 0
+    center_ix = int(np.argmin(np.abs(grid.x_centers)))
+    center_iz = int(np.argmin(np.abs(grid.z_centers)))
+    mid_y = grid.region.shape[1] // 2
+    assert grid.region[center_iz, mid_y, center_ix] == GAS
 
 
 def test_vertical_tube_layout_volume_and_solver_mode_are_three_dimensional():
