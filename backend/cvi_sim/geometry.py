@@ -451,8 +451,15 @@ def build_3d_grid(
             dist_h = np.hypot(px_2d - item.x, pz_2d - item.z)
             h_cov = dist_h <= rad_h
             if item.shape == "annulus":
-                wall_mm = max(((item.diameter or 0.0) - (item.innerDiameter or 0.0)) / 2.0, dx_mm * 0.65)
-                h_cov &= dist_h >= max(rad_h - wall_mm, 0.0)
+                # Center-only sampling can leave diagonal leaks in a one-cell-wide
+                # circular wall. Conservatively mark any cell intersected by the
+                # annulus using a 3x3 horizontal stencil; this slightly thickens
+                # the wall on coarse grids but preserves its impermeable closure.
+                h_cov = np.zeros_like(h_cov)
+                for ox in (-dx_mm / 3.0, 0.0, dx_mm / 3.0):
+                    for oz in (-dx_mm / 3.0, 0.0, dx_mm / 3.0):
+                        sample = _horizontal_mask_3d(item, px_2d + ox, pz_2d + oz, config, dx_mm) > 0.0
+                        h_cov |= sample
             if not np.any(h_cov & (~outside_2d)):
                 dist_2d = np.where(~outside_2d, np.abs(dist_h - max(rad_h - dx_mm * 0.5, 0.0)) if item.shape == "annulus" else dist_h, 1e9)
                 iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)
@@ -477,15 +484,35 @@ def build_3d_grid(
                     cov += _horizontal_mask_3d(item, px_2d + ox, pz_2d + oz, config, dx_mm)
             cov *= 0.25
             frac_3d = cov[:, None, :] * y_overlap[None, :, None]
-            s_mask = (frac_3d > 0.05) & (region == GAS)
+            # Baffles/holder walls are impermeable flow blockers. When a coarse
+            # cell straddles the wall/felt interface, giving precedence to the
+            # porous phase would silently delete the wall and overestimate direct
+            # gas access; resolve that ambiguity in favor of the solid blocker.
+            can_overwrite = (region == GAS) | ((region == POROUS) if item.kind == "baffle" else False)
+            s_mask = (frac_3d > 0.05) & can_overwrite
             is_grate = item.kind == "tray" and item.shape in ("grate-disc", "grate-box")
+            overwritten_porous = s_mask & (region == POROUS)
+            porous_frac[overwritten_porous] = 0.0
+            owner_layer[overwritten_porous] = -1
             region[s_mask] = GRATE if is_grate else SOLID_GRAPHITE
             solid_frac[s_mask] = np.maximum(solid_frac[s_mask], frac_3d[s_mask])
 
     r_load_m = config.diameter * config.loadingDiameter / 200000.0
     if config.heatingMode == "induction":
-        r_sus_in = max(r_load_m + max(dx, 0.008), r_furnace - max(2.2 * dx, 0.026))
-        r_sus_out = min(r_furnace - dx * 0.3, r_sus_in + max(dx * 1.2, 0.015))
+        # Scale the insulation gap and susceptor thickness to the actually
+        # available load-to-wall annulus. The fixed industrial spacing otherwise
+        # falls outside a lab-scale tube and silently deletes the susceptor.
+        annular_gap = max(r_furnace - r_load_m, 0.0)
+        inner_clear = min(max(dx, 0.008), 0.30 * annular_gap)
+        outer_clear = min(0.3 * dx, 0.15 * annular_gap)
+        nominal_thick = max(1.2 * dx, min(0.015, 0.45 * annular_gap))
+        r_sus_in = r_load_m + inner_clear
+        r_sus_out = min(r_furnace - outer_clear, r_sus_in + nominal_thick)
+        if r_sus_out - r_sus_in < 0.5 * dx:
+            r_sus_in = r_load_m + 0.20 * annular_gap
+            r_sus_out = r_furnace - 0.20 * annular_gap
+        if r_sus_out - r_sus_in < 0.4 * dx:
+            raise ValueError("炉膛与装填之间的环隙过小，无法布置三维感应石墨受感体")
         sus_xz = (radial_2d / 1000.0 >= r_sus_in) & (radial_2d / 1000.0 <= r_sus_out)
         sus_y = np.abs(y_centers) <= height * 0.42
         sus_mask = sus_xz[:, None, :] & sus_y[None, :, None] & (region == GAS)
