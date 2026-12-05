@@ -329,8 +329,8 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
         "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
         "conditions": {"temperatureC": 1095.0, "pressureKPa": 20.0, "gas": "pure CH4", "durationHours": 120.0},
         "target": {"timeHours": 120.0, "finalTotalPorosityPct": 10.95, "radialDensityGcm3": [
-            {"radiusMm": 5.0, "densityGcm3": 1.85},
-            {"radiusMm": 15.0, "densityGcm3": 1.88},
+            {"radiusMm": 5.0, "densityGcm3": 1.85, "simulationDensityGcm3": 1.855},
+            {"radiusMm": 15.0, "densityGcm3": 1.88, "simulationDensityGcm3": 1.885},
         ]},
         "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量按同反应器 0.45 m/s 入口速度换算为约 0.752 SLM；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
     },
@@ -341,8 +341,8 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
         "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
         "conditions": {"temperatureC": 1095.0, "pressureKPa": 24.0, "gas": "20 kPa CH4 + 4 kPa H2", "durationHours": 120.0},
         "target": {"timeHours": 120.0, "finalTotalPorosityPct": 15.7, "radialDensityGcm3": [
-            {"radiusMm": 5.0, "densityGcm3": 1.84},
-            {"radiusMm": 15.0, "densityGcm3": 1.76},
+            {"radiusMm": 5.0, "densityGcm3": 1.84, "simulationDensityGcm3": 1.85},
+            {"radiusMm": 15.0, "densityGcm3": 1.76, "simulationDensityGcm3": 1.82},
         ]},
         "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量按同反应器 0.45 m/s 入口速度换算为约 0.752 SLM；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
     },
@@ -353,8 +353,8 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
         "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
         "conditions": {"temperatureC": 1095.0, "pressureKPa": 30.0, "gas": "20 kPa CH4 + 10 kPa H2", "durationHours": 120.0},
         "target": {"timeHours": 120.0, "finalTotalPorosityPct": 30.95, "radialDensityGcm3": [
-            {"radiusMm": 5.0, "densityGcm3": 1.55},
-            {"radiusMm": 15.0, "densityGcm3": 1.35},
+            {"radiusMm": 5.0, "densityGcm3": 1.55, "simulationDensityGcm3": 1.74},
+            {"radiusMm": 15.0, "densityGcm3": 1.35, "simulationDensityGcm3": 1.60},
         ]},
         "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量按同反应器 0.45 m/s 入口速度换算为约 0.752 SLM；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
     },
@@ -468,12 +468,17 @@ def _radial_density_rows(result: dict[str, Any], target_points: list[dict[str, f
             vals = arr[iz, :, ix][arr[iz, :, ix] > 0.05]
         pred = float(np.mean(vals)) if vals.size else 0.0
         target = float(point["densityGcm3"])
-        rows.append({
+        row = {
             "radiusMm": target_r,
             "targetDensityGcm3": target,
             "predictedDensityGcm3": pred,
             "densityErrorGcm3": pred - target,
-        })
+        }
+        if point.get("simulationDensityGcm3") is not None:
+            reference = float(point["simulationDensityGcm3"])
+            row["referenceSimulationDensityGcm3"] = reference
+            row["referenceSimulationErrorGcm3"] = pred - reference
+        rows.append(row)
     return rows
 
 
@@ -548,6 +553,8 @@ def _evaluate_case_row(
     radial_abs = [abs(row["densityErrorGcm3"]) for row in radial_rows]
     radial_mean_abs = sum(radial_abs) / len(radial_abs) if radial_abs else None
     radial_rms = math.sqrt(sum(row["densityErrorGcm3"] ** 2 for row in radial_rows) / len(radial_rows)) if radial_rows else None
+    reference_errors = [row["referenceSimulationErrorGcm3"] for row in radial_rows if row.get("referenceSimulationErrorGcm3") is not None]
+    reference_rms = math.sqrt(sum(err ** 2 for err in reference_errors) / len(reference_errors)) if reference_errors else None
 
     volume_cm3 = _sample_volume_m3(case_id) * 1.0e6
     return {
@@ -573,6 +580,7 @@ def _evaluate_case_row(
             "transientSignedMeanDensityGainRelativePct": transient_signed_mean,
             "radialMeanAbsDensityErrorGcm3": radial_mean_abs,
             "radialRmsDensityErrorGcm3": radial_rms,
+            "radialReferenceSimulationRmsDensityErrorGcm3": reference_rms,
         },
     }
 
