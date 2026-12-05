@@ -293,7 +293,6 @@ def solve_species_2d(
     T_K: np.ndarray,
     ur: np.ndarray,
     uy: np.ndarray,
-    u_out_mag: np.ndarray,
     j_mag: np.ndarray,
     picard_iters: int = 5,
 ) -> SpeciesResult:
@@ -352,8 +351,15 @@ def solve_species_2d(
     inlet_r_mask = grid.inlet_mask[inlet_row, :]
     outlet_r_mask = grid.outlet_mask[outlet_row, :]
 
-    # Outlet advection outflow [m^3/s]
-    q_out_cells = np.abs(u_out_mag[outlet_row, outlet_r_mask]) * grid.area_y[outlet_row, outlet_r_mask]
+    # Outlet advection uses the inward-adjacent staggered normal face flux.
+    # Velocity magnitude cannot represent an outlet: it mixes tangential flow and
+    # loses the sign of backflow. Negative normal flow is not treated as a feed
+    # because the exhaust composition is unknown; it simply gives no outflow sink.
+    q_out_cells = np.zeros((ny, nr), dtype=np.float64)
+    if config.route == "bottom":
+        q_out_cells[-1, :] = np.maximum(q_n[-1, :], 0.0)
+    else:
+        q_out_cells[0, :] = np.maximum(-q_n[0, :], 0.0)
 
     rows = [idx.ravel(), idx[:, :-1].ravel(), idx[:, 1:].ravel(), idx[:-1, :].ravel(), idx[1:, :].ravel()]
     cols = [idx.ravel(), idx[:, 1:].ravel(), idx[:, :-1].ravel(), idx[1:, :].ravel(), idx[:-1, :].ravel()]
@@ -395,7 +401,7 @@ def solve_species_2d(
         # actually exact FVM integral of div(u c) is sum(q_out_face * c_upwind) - sum(q_in_face * c_upwind),
         # which already equals ae_row * c_P - sum(a_nb c_nb) + div_q * c_P!
         ap += div_q + np.maximum(sink_coeff, 0.0) * grid.vol
-        ap[outlet_row, outlet_r_mask] += q_out_cells
+        ap[grid.outlet_mask] += q_out_cells[grid.outlet_mask]
         ap = np.maximum(ap, 1.0e-18)
 
         rhs = source * grid.vol
@@ -524,7 +530,6 @@ def solve_species_3d(
     ux: np.ndarray,
     uy: np.ndarray,
     uz: np.ndarray,
-    u_out_mag: np.ndarray,
     j_mag: np.ndarray,
     picard_iters: int = 4,
 ) -> SpeciesResult:
@@ -578,7 +583,14 @@ def solve_species_3d(
     q_z = np.where(fz_o, 0.0, uz * az)
 
     out_face_area = ay if config.route in ("bottom", "top") else ax
-    q_out_field = np.where(grid.outlet_mask, u_out_mag * out_face_area, 0.0)
+    q_out_field = np.zeros((nz, ny, nx), dtype=np.float64)
+    for iz, iy, ix in np.argwhere(grid.outlet_mask):
+        if config.route == "bottom" and iy > 0:
+            q_out_field[iz, iy, ix] = max(float(uy[iz, iy - 1, ix]), 0.0) * out_face_area
+        elif config.route == "top" and iy < ny - 1:
+            q_out_field[iz, iy, ix] = max(-float(uy[iz, iy, ix]), 0.0) * out_face_area
+        elif config.route == "side" and ix > 0:
+            q_out_field[iz, iy, ix] = max(float(ux[iz, iy, ix - 1]), 0.0) * out_face_area
 
     row_cat = np.concatenate([
         idx.ravel(),
