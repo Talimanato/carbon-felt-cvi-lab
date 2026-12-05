@@ -71,6 +71,7 @@ try {
 }
 
 let result: Simulation | null = null;
+let needsSceneReset = false;
 let baseline: Simulation | null = null;
 let baselineGeneration = 0;
 let sweepResult: SweepResult | null = null;
@@ -741,6 +742,10 @@ function updateFrame(): void {
     element('#metric-gain').textContent = '—';
     element('#mass-description').textContent = '尚未开始仿真';
     element('#metric-porosity').textContent = '—';
+    if (needsSceneReset) {
+      needsSceneReset = false;
+      scene?.setLoading(storedConfig, createCells(storedConfig), arrangement);
+    }
     updateDiagnosticsStrip();
     updateLegend();
     renderResults();
@@ -785,6 +790,7 @@ function syncPreviewGeometry(config: Config): void {
 function clearCurrentResultForConfigChange(): void {
   if (!result) return;
   result = null;
+  needsSceneReset = true;
   frameIndex = 0;
   playing = false;
   element<HTMLButtonElement>('#play').innerHTML = `${icon('play')}<span>播放</span>`;
