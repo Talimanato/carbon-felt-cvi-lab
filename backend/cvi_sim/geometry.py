@@ -18,6 +18,7 @@ ELECTRODE_TOP = 6
 ELECTRODE_BOT = 7
 DISTRIBUTOR = 8
 CONDUCTIVE_SPACER = 9
+GRATE = 10
 
 
 def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -> bool:
@@ -317,7 +318,7 @@ def build_axisymmetric_grid(
         outlet_mask=outlet_mask,
         inlet_area=max(inlet_area, 1e-6),
         layer_centers_m=[y / 1000.0 for y in layer_ys],
-        layer_thickness_m=config.thickness / 1000.0,
+        layer_thickness_m=(loading_height(config) if config.layout == "tube" else config.thickness) / 1000.0,
         r_load_m=r_load_m,
     )
 
@@ -471,7 +472,8 @@ def build_3d_grid(
             cov *= 0.25
             frac_3d = cov[:, None, :] * y_overlap[None, :, None]
             s_mask = (frac_3d > 0.05) & (region == GAS)
-            region[s_mask] = SOLID_GRAPHITE
+            is_grate = item.kind == "tray" and item.shape in ("grate-disc", "grate-box")
+            region[s_mask] = GRATE if is_grate else SOLID_GRAPHITE
             solid_frac[s_mask] = np.maximum(solid_frac[s_mask], frac_3d[s_mask])
 
     r_load_m = config.diameter * config.loadingDiameter / 200000.0
@@ -562,6 +564,6 @@ def build_3d_grid(
         outlet_mask=outlet_mask,
         inlet_area=max(inlet_area, 1e-6),
         layer_centers_m=[y / 1000.0 for y in layer_ys],
-        layer_thickness_m=config.thickness / 1000.0,
+        layer_thickness_m=(loading_height(config) if config.layout == "tube" else config.thickness) / 1000.0,
         r_load_m=r_load_m,
     )

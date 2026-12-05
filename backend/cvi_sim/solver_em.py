@@ -10,6 +10,7 @@ from .config import Config
 from .geometry import (
     CONDUCTIVE_SPACER,
     DISTRIBUTOR,
+    GRATE,
     ELECTRODE_BOT,
     ELECTRODE_TOP,
     GAS,
@@ -46,6 +47,7 @@ def _build_sigma_field(region: np.ndarray, porous_frac: np.ndarray, sigma_felt: 
     sigma[region == SOLID_GRAPHITE] = 7.0e4
     sigma[region == DISTRIBUTOR] = 2.0e4
     sigma[region == CONDUCTIVE_SPACER] = 1.5e3
+    sigma[region == GRATE] = 8.0e3
     sigma[region == HEATER] = 6.5e4
     sigma[region == ELECTRODE_TOP] = 8.0e4
     sigma[region == ELECTRODE_BOT] = 8.0e4
