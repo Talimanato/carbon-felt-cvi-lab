@@ -43,6 +43,22 @@ test('pieces already inside the furnace are not pushed inward by an artificial w
   assert.ok(Math.abs(constrained.x - (radius - horizontal)) < 2e-6);
 });
 
+test('axis-aligned rectangular pieces are constrained by actual corners rather than centre circumradius', () => {
+  const objects = generateArrangement(DEFAULT);
+  const felt = objects.find(item => item.role === 'porous')!;
+  felt.shape = 'box';
+  felt.width = 20;
+  felt.depth = 20;
+  delete felt.diameter;
+  const radius = DEFAULT.diameter / 2;
+  const x = radius - Math.SQRT1_2 * 20;
+  const moved = moveArrangementObject(objects, felt.id, { x, z: 0 });
+  const result = constrainArrangement(moved, DEFAULT);
+  const constrained = result.objects.find(item => item.id === felt.id)!;
+  assert.ok(Math.abs(constrained.x - x) < 1e-6);
+  assert.ok(!result.issues.some(issue => issue.objectId === felt.id && issue.message.includes('水平位置')));
+});
+
 
 test('serialized arrangements are validated before use', () => {
   const valid = sanitizeArrangement(generateArrangement(DEFAULT));

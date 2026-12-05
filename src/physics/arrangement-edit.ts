@@ -9,6 +9,21 @@ export function objectRadius(item: ArrangementObject): number {
   return Math.hypot(item.width ?? 0, item.depth ?? 0) / 2;
 }
 
+
+function maxRadialExtent(item: ArrangementObject, x = item.x, z = item.z): number {
+  if (item.shape === 'cylinder' || item.shape === 'annulus' || item.shape === 'grate-disc') {
+    return Math.hypot(x, z) + (item.diameter ?? 0) / 2;
+  }
+  const hw = (item.width ?? 0) / 2;
+  const hd = (item.depth ?? 0) / 2;
+  return Math.max(
+    Math.hypot(x - hw, z - hd),
+    Math.hypot(x - hw, z + hd),
+    Math.hypot(x + hw, z - hd),
+    Math.hypot(x + hw, z + hd),
+  );
+}
+
 export function verticalSizeOf(item: ArrangementObject): number {
   return item.thickness ?? item.height ?? 0;
 }
@@ -44,11 +59,20 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
       vertical = verticalSizeOf(item);
       issues.push({ objectId: item.id, message: '物件高度已缩放至炉膛内' });
     }
-    const centreRadius = Math.hypot(item.x, item.z);
-    const maxCentre = Math.max(0, radius - horizontal - 1e-6);
-    if (centreRadius > maxCentre) {
-      const scale = centreRadius > 0 ? maxCentre / centreRadius : 0;
-      item.x *= scale; item.z *= scale;
+    if (maxRadialExtent(item) > radius + 1e-6) {
+      const centreRadius = Math.hypot(item.x, item.z);
+      if (centreRadius <= 1e-9) {
+        item.x = 0; item.z = 0;
+      } else {
+        let low = 0;
+        let high = 1;
+        for (let iter = 0; iter < 40; iter++) {
+          const mid = (low + high) / 2;
+          if (maxRadialExtent(item, item.x * mid, item.z * mid) <= radius - 1e-6) low = mid;
+          else high = mid;
+        }
+        item.x *= low; item.z *= low;
+      }
       issues.push({ objectId: item.id, message: '水平位置已限制在炉膛内' });
     }
     const maxY = Math.max(0, halfHeight - vertical / 2);

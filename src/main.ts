@@ -57,6 +57,7 @@ let storedConfig: Config = { ...DEFAULT };
 let baselineConfig: Config | null = null;
 let arrangement: ArrangementObject[] = generateArrangement(DEFAULT);
 let baselineArrangement: ArrangementObject[] | null = null;
+let resultArrangement: ArrangementObject[] | null = null;
 try {
   const saved = localStorage.getItem('cvi-lab-v1');
   if (saved) {
@@ -505,9 +506,11 @@ function renderResults(): void {
 
   if (view === 'compare') {
     element('#pin-baseline')?.addEventListener('click', () => {
-      baselineConfig = { ...storedConfig };
-      baselineArrangement = arrangement.map(o => ({ ...o }));
-      baseline = result;
+      const currentResult = result;
+      if (!currentResult) return;
+      baselineConfig = { ...currentResult.config };
+      baselineArrangement = (resultArrangement ?? effectiveArrangementFor(currentResult.config)).map(o => ({ ...o }));
+      baseline = currentResult;
       persist();
       updateBaselineCount();
       renderResults();
@@ -965,6 +968,7 @@ async function startSimulation(): Promise<void> {
     if (runId !== simRunCounter) return;
 
     result = sim;
+    resultArrangement = effectiveArrangement.map(o => ({ ...o }));
     if (!panelMedia.matches) togglePanel('results', true);
     updateEngineBadge(sim.engine === 'python-fvm-coupled', sim.engine);
     const engineTag =
