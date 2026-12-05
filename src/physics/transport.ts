@@ -39,11 +39,22 @@ function index(nx: number, ny: number, x: number, y: number, z: number): number 
   return (z * ny + y) * nx + x;
 }
 
-function boundaryCoordinates(grid: TransportGrid, boundary: FlowBoundary, plane: number): [number, number, number][] {
+function boundaryCoordinates(grid: TransportGrid, boundary: FlowBoundary, plane: number, inlet = true): [number, number, number][] {
   const result: [number, number, number][] = [];
   const aMax = boundary.axis === 'x' ? grid.ny : grid.nx;
   const bMax = boundary.axis === 'z' ? grid.ny : grid.nz;
+  const centerA = inlet ? boundary.inletA : boundary.outletA;
+  const centerB = inlet ? boundary.inletB : boundary.outletB;
+  const radiusA = inlet ? boundary.inletRadiusA : boundary.outletRadiusA;
+  const radiusB = inlet ? boundary.inletRadiusB : boundary.outletRadiusB;
   for (let a = 0; a < aMax; a++) for (let b = 0; b < bMax; b++) {
+    if (centerA != null && centerB != null) {
+      const fa = aMax > 1 ? a / (aMax - 1) : 0.5;
+      const fb = bMax > 1 ? b / (bMax - 1) : 0.5;
+      const ra = Math.max(radiusA ?? 0.18, 1 / Math.max(aMax - 1, 1));
+      const rb = Math.max(radiusB ?? 0.18, 1 / Math.max(bMax - 1, 1));
+      if (((fa - centerA) / ra) ** 2 + ((fb - centerB) / rb) ** 2 > 1) continue;
+    }
     const x = boundary.axis === 'x' ? plane : a;
     const y = boundary.axis === 'y' ? plane : (boundary.axis === 'x' ? a : b);
     const z = boundary.axis === 'z' ? plane : b;
@@ -73,12 +84,12 @@ export function solveSpeciesTransport(
   const outletPlane = boundary.inletAt === 'min' ? axisSize - 1 : 0;
 
   const applyBoundary = (field: Float32Array): void => {
-    for (const [x, y, z] of boundaryCoordinates(grid, boundary, inletPlane)) {
+    for (const [x, y, z] of boundaryCoordinates(grid, boundary, inletPlane, true)) {
       const id = index(grid.nx, grid.ny, x, y, z);
       if (!grid.solid[id]) field[id] = inletValue;
     }
     const offset = boundary.inletAt === 'min' ? -1 : 1;
-    for (const [x, y, z] of boundaryCoordinates(grid, boundary, outletPlane)) {
+    for (const [x, y, z] of boundaryCoordinates(grid, boundary, outletPlane, false)) {
       const id = index(grid.nx, grid.ny, x, y, z);
       const nx = boundary.axis === 'x' ? x + offset : x;
       const ny = boundary.axis === 'y' ? y + offset : y;
