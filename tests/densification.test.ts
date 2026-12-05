@@ -51,8 +51,8 @@ test('bottom-weighted concentration produces bottom-weighted densification', () 
 });
 
 test('smaller fiber radius increases offline surface densification', () => {
-  const coarseCfg = { ...DEFAULT, fiberRadiusUm: 9, hours: 30 };
-  const fineCfg = { ...DEFAULT, fiberRadiusUm: 3, hours: 30 };
+  const coarseCfg = { ...DEFAULT, fiberRadiusUm: 9, hours: 30, kineticScale: 0.1 };
+  const fineCfg = { ...DEFAULT, fiberRadiusUm: 3, hours: 30, kineticScale: 0.1 };
   const coarseFixture = fixture(coarseCfg);
   const fineFixture = fixture(fineCfg);
   const coarse = densifyVoxels(coarseCfg, coarseFixture.grid, coarseFixture.concentration);
@@ -60,3 +60,14 @@ test('smaller fiber radius increases offline surface densification', () => {
   assert.ok(fine.gain.at(-1)! > coarse.gain.at(-1)!);
 });
 
+
+
+test('pyrocarbon density controls offline pore filling', () => {
+  const denseCfg = { ...DEFAULT, hours: 30, kineticScale: 0.1, pyrocarbonDensity: 2.1 };
+  const lightCfg = { ...DEFAULT, hours: 30, kineticScale: 0.1, pyrocarbonDensity: 1.7 };
+  const denseFixture = fixture(denseCfg);
+  const lightFixture = fixture(lightCfg);
+  const dense = densifyVoxels(denseCfg, denseFixture.grid, denseFixture.concentration);
+  const light = densifyVoxels(lightCfg, lightFixture.grid, lightFixture.concentration);
+  assert.ok(light.porosity.at(-1)! < dense.porosity.at(-1)!);
+});

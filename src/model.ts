@@ -29,6 +29,7 @@ export interface Config {
   stagger: number;
   initialDensity: number;
   fiberDensity: number;
+  pyrocarbonDensity: number;
   fiberRadiusUm: number;
   route: Route;
   gas: Gas;
@@ -343,7 +344,7 @@ export interface SimulationProgress {
 export const DEFAULT: Config = {
   diameter: 600, height: 900, layout: 'stack', layers: 6,
   loadingDiameter: 78, channels: 18, rings: 3, bore: 26, rows: 3, columns: 3, stagger: 40,
-  thickness: 35, tubeHeight: 560, gap: 35, initialDensity: 0.2, fiberDensity: 1.8, fiberRadiusUm: 4.5, route: 'bottom',
+  thickness: 35, tubeHeight: 560, gap: 35, initialDensity: 0.2, fiberDensity: 1.8, pyrocarbonDensity: 2.1, fiberRadiusUm: 4.5, route: 'bottom',
   gas: 'methane', carrier: 'nitrogen', fraction: 35, flow: 5,
   temperature: 1050, pressure: 10, hours: 60,
   gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance',
@@ -452,14 +453,13 @@ export const PROCESS_RECIPES: ProcessRecipe[] = [
   },
 ];
 
-export const SOLID_DENSITY = 2.1;
 export const RINGS = 3;
 export const SECTORS = 12;
 export const MAX_FRAMES = 61;
 
 const ranges: Partial<Record<keyof Config, [number, number]>> = {
   diameter: [30, 1400], height: [80, 2000], layers: [1, 12],
-  thickness: [10, 80], tubeHeight: [100, 1600], gap: [5, 100], initialDensity: [0.1, 0.6], fiberDensity: [1.5, 2.3], fiberRadiusUm: [2, 15],
+  thickness: [10, 80], tubeHeight: [100, 1600], gap: [5, 100], initialDensity: [0.1, 0.6], fiberDensity: [1.5, 2.3], pyrocarbonDensity: [1.4, 2.25], fiberRadiusUm: [2, 15],
   loadingDiameter: [55, 92], rings: [2, 5], bore: [10, 60],
   channels: [5, 40], rows: [2, 4], columns: [2, 4], stagger: [0, 50],
   fraction: [0, 100], flow: [0.1, 20], temperature: [800, 1300],
@@ -632,7 +632,7 @@ export function simulate(input: Config): Simulation {
   const paths = makePaths(cells, config);
   const masses = cells.map(() => 0);
   const initialPorosity = Math.max(0.04, 1 - config.initialDensity / config.fiberDensity);
-  const maxDensity = config.initialDensity + SOLID_DENSITY * initialPorosity;
+  const maxDensity = config.initialDensity + config.pyrocarbonDensity * initialPorosity;
   const inletFraction = config.gas === 'argon' ? 0 : config.fraction / 100;
   const concentrations = cells.map(() => inletFraction);
   const speeds = cells.map(() => 0);
@@ -671,7 +671,7 @@ export function simulate(input: Config): Simulation {
     const variance = cells.reduce((sum, cell, index) => sum + (densities[index] - mean) ** 2 * cell.volume, 0) / volume;
     frames.push({ time, densities, concentrations: [...concentrations], speeds: [...speeds], mean,
       uniformity: Math.max(0, 100 * (1 - Math.sqrt(variance) / mean)), gain,
-      porosity: 100 * (initialPorosity - (mean - config.initialDensity) / SOLID_DENSITY), consumedCarbon: gain, suppliedCarbon });
+      porosity: 100 * (initialPorosity - (mean - config.initialDensity) / config.pyrocarbonDensity), consumedCarbon: gain, suppliedCarbon });
   };
   snapshot(0);
   for (let step = 1; step <= 600; step++) {

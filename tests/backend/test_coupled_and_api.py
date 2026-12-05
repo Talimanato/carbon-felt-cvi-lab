@@ -137,3 +137,11 @@ def test_propane_hydrogen_inhibits_gas_phase_cracking():
     mask_h = grid_h.region == POROUS
     assert hydrogen.c1[mask_h].mean() > nitrogen.c1[mask_n].mean()
     assert hydrogen.c2[mask_h].mean() < nitrogen.c2[mask_n].mean()
+
+
+def test_pyrocarbon_density_changes_backend_pore_filling():
+    base = dict(temperature=1050.0, flow=12.0, hours=20.0, gridResolution="fast", macroSteps=2)
+    dense = run_simulation(Config(**base, pyrocarbonDensity=2.1))
+    light = run_simulation(Config(**base, pyrocarbonDensity=1.7))
+    assert light["frames"][-1]["mean"] == pytest.approx(dense["frames"][-1]["mean"], rel=0.03)
+    assert light["frames"][-1]["porosity"] < dense["frames"][-1]["porosity"]

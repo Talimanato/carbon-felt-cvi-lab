@@ -80,6 +80,7 @@ function loadingControls(config: Config): string {
   const material = `<div class="field-grid">
     ${numeric(config, '初始密度', 'initialDensity', 'g/cm³', 0.1, 0.6, 0.01)}
     ${numeric(config, '纤维骨架密度', 'fiberDensity', 'g/cm³', 1.5, 2.3, 0.01)}
+    ${numeric(config, '热解碳表观密度', 'pyrocarbonDensity', 'g/cm³', 1.4, 2.25, 0.01)}
     ${numeric(config, '纤维半径', 'fiberRadiusUm', 'μm', 2, 15, 0.1)}
   </div>`;
 
