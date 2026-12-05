@@ -263,6 +263,8 @@ class BenchmarkRunRequest(BaseModel):
     includeHoldoutValidation: bool = True
     includeGridSensitivity: bool = False
     includeFlowSensitivity: bool = True
+    hydrogenInhibitionScale: float = Field(default=1.0, ge=0.1, le=10.0)
+    surfaceActivationScale: float = Field(default=1.0, ge=0.5, le=1.5)
 
 
 def _sample_volume_m3(case_id: str) -> float:
@@ -301,6 +303,8 @@ def _evaluate_case_row(
     macro_steps: int,
     kinetic_scale: float,
     flow_multiplier: float,
+    hydrogen_scale: float = 1.0,
+    activation_scale: float = 1.0,
 ) -> dict[str, Any]:
     meta = next(case for case in QUANTITATIVE_BENCHMARKS if case["id"] == case_id)
     config = _benchmark_config(case_id)
@@ -310,6 +314,8 @@ def _evaluate_case_row(
     data["kineticScale"] = kinetic_scale
     data["kineticScaleSource"] = "manual" if kinetic_scale != 1.0 else "nominal"
     data["flow"] = min(20.0, max(0.1, data["flow"] * flow_multiplier))
+    data["hydrogenInhibitionScale"] = hydrogen_scale
+    data["surfaceActivationScale"] = activation_scale
     config = Config(**data)
     arrangement = _benchmark_arrangement(case_id, config)
     result = run_simulation(config, arrangement)
@@ -381,11 +387,11 @@ def _evaluate_case_row(
     }
 
 
-def _evaluate_case_worker(payload: tuple[str, str, int, float, float]) -> dict[str, Any]:
+def _evaluate_case_worker(payload: tuple[str, str, int, float, float, float, float]) -> dict[str, Any]:
     return _evaluate_case_row(*payload)
 
 
-def _evaluate_payloads_parallel(payloads: list[tuple[str, str, int, float, float]]) -> list[dict[str, Any]]:
+def _evaluate_payloads_parallel(payloads: list[tuple[str, str, int, float, float, float, float]]) -> list[dict[str, Any]]:
     if len(payloads) <= 1:
         return [_evaluate_case_worker(payload) for payload in payloads]
     workers = min(len(payloads), max(1, min(8, (os.cpu_count() or 2) - 1)))
@@ -407,7 +413,7 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multipli
         selected = {case_id: selected[case_id] for case_id in req.caseIds}
 
     payloads = [
-        (case_id, req.gridResolution, req.macroSteps, kinetic_scale, flow_multiplier)
+        (case_id, req.gridResolution, req.macroSteps, kinetic_scale, flow_multiplier, req.hydrogenInhibitionScale, req.surfaceActivationScale)
         for case_id in selected
     ]
     rows = _evaluate_payloads_parallel(payloads)
@@ -431,7 +437,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         if missing:
             raise ValueError("未知文献基准: " + ", ".join(missing))
         payloads = [
-            (case_id, req.gridResolution, req.macroSteps, candidate, 1.0)
+            (case_id, req.gridResolution, req.macroSteps, candidate, 1.0, req.hydrogenInhibitionScale, req.surfaceActivationScale)
             for candidate in candidates
             for case_id in case_ids
         ]
@@ -451,7 +457,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             key = round(float(scale), 8)
             if key not in rows_by_scale:
                 trial_payloads = [
-                    (case_id, req.gridResolution, req.macroSteps, key, 1.0)
+                    (case_id, req.gridResolution, req.macroSteps, key, 1.0, req.hydrogenInhibitionScale, req.surfaceActivationScale)
                     for case_id in case_ids
                 ]
                 trial_rows = _evaluate_payloads_parallel(trial_payloads)
@@ -569,6 +575,8 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         "timeScaleStatus": time_scale_status,
         "meanAbsDensityGainRelativeErrorPct": mean_abs,
         "kineticScale": kinetic_scale,
+        "hydrogenInhibitionScale": req.hydrogenInhibitionScale,
+        "surfaceActivationScale": req.surfaceActivationScale,
         "sharedScaleFitted": req.fitSharedScale,
         "scaleTrials": scale_trials,
         "quantitativeCases": rows,
