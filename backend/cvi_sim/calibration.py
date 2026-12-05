@@ -244,6 +244,13 @@ def fit_kinetic_scale(
         second_scale = float(np.clip(linear_scale, request.minScale, request.maxScale))
         if abs(second_scale - 1.0) < 0.03:
             second_scale = float(np.clip(1.25 if linear_scale >= 1.0 else 0.8, request.minScale, request.maxScale))
+        if abs(second_scale - 1.0) <= max(1.0e-8, 1.0e-6 * (request.maxScale - request.minScale)):
+            span = request.maxScale - request.minScale
+            for frac in (0.382, 0.618, 0.236, 0.764):
+                probe = request.minScale + frac * span
+                if abs(probe - 1.0) > max(1.0e-8, 1.0e-6 * span):
+                    second_scale = probe
+                    break
         evaluate(second_scale)
 
     # Minimize the positive weighted squared-error objective. Signed residuals must not cancel
@@ -276,7 +283,12 @@ def fit_kinetic_scale(
                 edge = request.maxScale if direction > 0.0 else request.minScale
                 bracket = (min(anchor, edge), max(anchor, edge))
         else:
-            bracket = (min(x0, x1), max(x0, x1))
+            if abs(x1 - x0) <= 1.0e-12:
+                bracket = (request.minScale, request.maxScale)
+            elif x1 > x0:
+                bracket = (request.minScale, x1)
+            else:
+                bracket = (x1, request.maxScale)
 
         lo, hi = bracket
         if hi > lo and len(evaluations) < request.maxEvaluations:
