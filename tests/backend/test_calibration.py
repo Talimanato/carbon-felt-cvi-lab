@@ -114,6 +114,31 @@ def test_unresolved_felt_volume_fails_instead_of_zero_error_fit():
         fit_kinetic_scale(req, sim_runner=empty_runner)
 
 
+def nonlinear_saturating_runner(cfg, arrangement, cancel_event):
+    frames = []
+    for idx in range(41):
+        t = cfg.hours * idx / 40.0
+        gain = cfg.kineticScale / (cfg.kineticScale + 0.5) * 0.5 * t
+        frames.append({"time": t, "gain": gain, "mean": cfg.initialDensity + gain / 1000.0, "uniformity": 100.0, "porosity": 80.0})
+    return {"frames": frames, "volume": 1000.0, "initialMass": cfg.initialDensity * 1000.0, "config": cfg.model_dump()}
+
+
+def test_multipoint_inverse_minimizes_squared_error_without_signed_cancellation():
+    # Both target points are generated exactly at kineticScale=2 by the saturating surrogate.
+    # A signed-error root finder can cancel opposite residuals; the optimizer must instead reduce
+    # the positive squared-error objective enough to remain inside the calibrated quality band.
+    req = CalibrationRequest(
+        config=Config(hours=40.0, gridResolution="fast", macroSteps=2),
+        points=[CalibrationPoint(timeHours=20.0, massGainG=8.0), CalibrationPoint(timeHours=40.0, massGainG=16.0)],
+        maxEvaluations=6,
+    )
+    out = fit_kinetic_scale(req, sim_runner=nonlinear_saturating_runner)
+    first_cost = out["evaluations"][0]["cost"]
+    assert out["objective"] < first_cost
+    assert out["quality"] == "narrow-window-calibrated"
+    assert 1.5 < out["kineticScale"] < 3.0
+
+
 def test_fast_surrogate_falls_back_when_coarse_grid_misses_felt(monkeypatch):
     monkeypatch.setattr(
         calibration_module,

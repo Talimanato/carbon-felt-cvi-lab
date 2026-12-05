@@ -6,6 +6,7 @@ import time
 from typing import Any, Callable, Literal, Optional
 
 import numpy as np
+from scipy.optimize import minimize_scalar
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .config import ArrangementObject, Config, generate_arrangement
@@ -45,7 +46,7 @@ class CalibrationRequest(BaseModel):
     points: list[CalibrationPoint] = Field(min_length=1, max_length=12)
     minScale: float = Field(default=0.1, ge=0.02, le=50.0)
     maxScale: float = Field(default=10.0, ge=0.02, le=50.0)
-    maxEvaluations: int = Field(default=4, ge=3, le=5)
+    maxEvaluations: int = Field(default=6, ge=3, le=8)
     useFastSurrogate: bool = True
 
     @model_validator(mode="after")
@@ -235,14 +236,7 @@ def fit_kinetic_scale(
     target_fit = target[fit_mask]
     w_fit = weights[fit_mask]
 
-    def aggregate(ev: dict[str, Any]) -> float:
-        err = np.asarray(ev["normErr"], dtype=np.float64)
-        return float(np.sum(weights * err) / np.sum(weights))
-
-    if first["cost"] <= 1.0e-10:
-        second = first
-        second_scale = 1.0
-    else:
+    if first["cost"] > 1.0e-10:
         ratio_num = float(np.sum(w_fit * pred_fit * target_fit))
         ratio_den = float(np.sum(w_fit * pred_fit * pred_fit))
         linear_scale = ratio_num / max(ratio_den, 1.0e-18)
@@ -251,26 +245,29 @@ def fit_kinetic_scale(
         second_scale = float(np.clip(linear_scale, request.minScale, request.maxScale))
         if abs(second_scale - 1.0) < 0.03:
             second_scale = float(np.clip(1.25 if linear_scale >= 1.0 else 0.8, request.minScale, request.maxScale))
-        second = evaluate(second_scale)
+        evaluate(second_scale)
 
-    a1 = aggregate(first)
-    a2 = aggregate(second)
-    s1, s2 = 1.0, second_scale
+    # Minimize the positive weighted squared-error objective. Signed residuals must not cancel
+    # across time points. The first linear-response estimate is cheap and exact for truly linear
+    # surrogates; the bounded scalar minimizer then handles pore-closure/carbon-limited saturation.
+    class EvaluationBudgetExceeded(RuntimeError):
+        pass
 
-    # One secant step followed by one bracketing/projection step when allowed. The response is
-    # usually monotone but sub-linear because pore closure and carbon budget feedback saturate growth.
-    while len(evaluations) < request.maxEvaluations and min(e["cost"] for e in evaluations) > 1.0e-8:
-        if abs(a2 - a1) < 1.0e-10:
-            candidate = 0.5 * (request.minScale + request.maxScale) if abs(s2 - 0.5 * (request.minScale + request.maxScale)) > 0.05 else s2 * 1.35
-        else:
-            candidate = s2 - a2 * (s2 - s1) / (a2 - a1)
-        if not math.isfinite(candidate) or abs(candidate - s2) < 0.025:
-            candidate = s2 * (1.18 if a2 < 0.0 else 0.85)
-        candidate = float(np.clip(candidate, request.minScale, request.maxScale))
-        if any(abs(candidate - e["scale"]) < 0.02 for e in evaluations):
-            break
-        newer = evaluate(candidate)
-        a1, a2, s1, s2 = a2, aggregate(newer), s2, candidate
+    def objective(scale: float) -> float:
+        if len(evaluations) >= request.maxEvaluations:
+            raise EvaluationBudgetExceeded()
+        return float(evaluate(float(scale))["cost"])
+
+    if len(evaluations) < request.maxEvaluations and min(e["cost"] for e in evaluations) > 1.0e-10:
+        try:
+            minimize_scalar(
+                objective,
+                bounds=(request.minScale, request.maxScale),
+                method="bounded",
+                options={"maxiter": request.maxEvaluations - len(evaluations), "xatol": 1.0e-3},
+            )
+        except EvaluationBudgetExceeded:
+            pass
 
     best = min(evaluations, key=lambda e: e["cost"])
     best_rows = best["rows"]
