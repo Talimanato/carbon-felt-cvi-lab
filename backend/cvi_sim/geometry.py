@@ -318,7 +318,7 @@ def build_axisymmetric_grid(
         outlet_mask=outlet_mask,
         inlet_area=max(inlet_area, 1e-6),
         layer_centers_m=[y / 1000.0 for y in layer_ys],
-        layer_thickness_m=(loading_height(config) if config.layout == "tube" else config.thickness) / 1000.0,
+        layer_thickness_m=config.thickness / 1000.0,
         r_load_m=r_load_m,
     )
 
@@ -461,7 +461,7 @@ def build_3d_grid(
                 dist_2d = np.where(~outside_2d, np.hypot(px_2d - item.x, pz_2d - item.z), 1e9)
                 iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)
                 p_cov[iz_b, ix_b] = True
-            p_mask = p_cov[:, None, :] & (y_overlap[None, :, None] > 0.2) & (region == GAS)
+            p_mask = p_cov[:, None, :] & (y_overlap[None, :, None] > 0.2) & ((region == GAS) | (region == GRATE))
             region[p_mask] = SOLID_GRAPHITE
             solid_frac[p_mask] = 1.0
         elif item.role == "solid":
@@ -564,6 +564,6 @@ def build_3d_grid(
         outlet_mask=outlet_mask,
         inlet_area=max(inlet_area, 1e-6),
         layer_centers_m=[y / 1000.0 for y in layer_ys],
-        layer_thickness_m=(loading_height(config) if config.layout == "tube" else config.thickness) / 1000.0,
+        layer_thickness_m=config.thickness / 1000.0,
         r_load_m=r_load_m,
     )

@@ -60,7 +60,7 @@ def _opaque_mask(region: np.ndarray) -> np.ndarray:
     )
 
 
-def _darcy_drag(region: np.ndarray, porous_frac: np.ndarray, mu: np.ndarray, kappa_felt: np.ndarray) -> np.ndarray:
+def _darcy_drag(region: np.ndarray, porous_frac: np.ndarray, solid_frac: np.ndarray, mu: np.ndarray, kappa_felt: np.ndarray) -> np.ndarray:
     """Compute mu / kappa volumetric Darcy drag coefficient [kg/(m^3*s)]."""
     drag = np.zeros(region.shape, dtype=np.float64)
     p_mask = region == POROUS
@@ -68,7 +68,7 @@ def _darcy_drag(region: np.ndarray, porous_frac: np.ndarray, mu: np.ndarray, kap
     d_mask = (region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)
     drag[d_mask] = mu[d_mask] / 2.0e-9
     g_mask = region == GRATE
-    drag[g_mask] = mu[g_mask] / 1.0e-8
+    drag[g_mask] = np.clip(solid_frac[g_mask], 0.0, 1.0) * mu[g_mask] / 1.0e-8
     drag[_opaque_mask(region)] = 1.0e10
     return drag
 
@@ -87,7 +87,7 @@ def solve_flow_2d(
     rho = gas.rho
     mu = gas.mu
     opaque = _opaque_mask(grid.region)
-    drag = _darcy_drag(grid.region, grid.porous_frac, mu, kappa_felt)
+    drag = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt)
 
     q_std = config.flow / 60000.0
     rho_std = 101325.0 * gas.molar_mass / (R_GAS * 273.15)
@@ -448,7 +448,7 @@ def solve_flow_3d(
     rho = gas.rho
     mu = gas.mu
     opaque = _opaque_mask(grid.region)
-    drag = _darcy_drag(grid.region, grid.porous_frac, mu, kappa_felt)
+    drag = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt)
 
     q_std = config.flow / 60000.0
     rho_std = 101325.0 * gas.molar_mass / (R_GAS * 273.15)
