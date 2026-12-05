@@ -120,15 +120,13 @@ def tang_arrangement(config: Config) -> list[ArrangementObject]:
             height=height,
         )
 
-    # Graphite holder cup proxy: 2 mm walls around the 36 x 16 x 58 mm felt,
-    # open at the top. The paper states the holder but not its dimensions; these
-    # minimum-clearance dimensions are an explicit inference, not reported data.
+    # Graphite holder support proxy. Fig. 1 shows the preform lying in the lower
+    # part of the tube with the gas channel above it; it does not justify a
+    # sealed cup around the side walls. A bottom graphite support therefore
+    # blocks underside bypass while leaving the exposed top/side surfaces open.
+    # Its exact shape is not printed, so this remains an explicit inference.
     holder = [
         holder_box("tang2018-holder-bottom", 0.0, -30.0, 0.0, 40.0, 20.0, 2.0),
-        holder_box("tang2018-holder-xneg", -19.0, 0.0, 0.0, 2.0, 20.0, 60.0),
-        holder_box("tang2018-holder-xpos", 19.0, 0.0, 0.0, 2.0, 20.0, 60.0),
-        holder_box("tang2018-holder-zneg", 0.0, 0.0, -9.0, 40.0, 2.0, 60.0),
-        holder_box("tang2018-holder-zpos", 0.0, 0.0, 9.0, 40.0, 2.0, 60.0),
     ]
     return [felt, wall] + holder
 
@@ -224,7 +222,7 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
                 {"timeHours": 120.0, "densityGcm3": 1.66},
             ],
         },
-        "knownGap": "曲线点从论文 Fig. 8 数字化读取，约有图像读数误差；原文给出停留时间但未印出石墨管内径/长度和样品 holder 的精确通道截面；50×100 mm、0.5 SLM 和最小间隙石墨 holder 杯是按 Fig. 1 窄通道结构和停留时间推断的透明代理边界。",
+        "knownGap": "曲线点从论文 Fig. 8 数字化读取，约有图像读数误差；原文给出停留时间但未印出石墨管内径/长度和样品 holder 的精确通道截面；50×100 mm、0.5 SLM 和底部石墨 holder 支撑是按 Fig. 1 窄通道结构和停留时间推断的透明代理边界。",
     },
 ]
 
