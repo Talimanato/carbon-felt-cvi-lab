@@ -45,7 +45,7 @@ def test_shared_literature_scale_uses_all_endpoint_cases(monkeypatch):
 
     monkeypatch.setattr(benchmarks, "run_simulation", fake_runner)
     result = run_quantitative_benchmarks(
-        BenchmarkRunRequest(gridResolution="fast", macroSteps=2, fitSharedScale=True)
+        BenchmarkRunRequest(caseIds=["benzinger1999-felt-i", "benzinger1999-felt-ii", "benzinger1999-felt-iii"], gridResolution="fast", macroSteps=2, fitSharedScale=True)
     )
     assert result["sharedScaleFitted"] is True
     assert result["kineticScale"] == pytest.approx(0.5)
@@ -147,3 +147,18 @@ def test_flow_sensitivity_range_includes_nominal_prediction(monkeypatch):
     assert 1.0 in factors
     nominal = next(row["finalPorosityPct"] for row in case["factorResults"] if row["flowMultiplier"] == 1.0)
     assert min(case["finalPorosityRangePct"]) <= nominal <= max(case["finalPorosityRangePct"])
+
+
+def test_eccentric_ports_are_three_dimensional_and_custom_sensors_are_used():
+    cfg = Config(route="bottom", inletX=100.0, outletZ=-80.0, gridResolution="fast", solverMode="auto", sensorLayout="custom")
+    arrangement = generate_arrangement(cfg)
+    assert not is_axisymmetric_case(cfg, arrangement)
+    grid = build_3d_grid(cfg, arrangement)
+    assert int(grid.inlet_mask.sum()) > 0
+    assert int(grid.outlet_mask.sum()) > 0
+
+    from backend.cvi_sim.solver_coupled import _evaluate_sensors
+    readings = _evaluate_sensors(cfg, lambda x, y, z: (1000.0, 10.0, 0.1, 1.0))
+    labels = {row["label"] for row in readings}
+    assert {"自定义1", "自定义2", "自定义3"}.issubset(labels)
+    assert any(row["x"] == pytest.approx(cfg.sensor1X) for row in readings)

@@ -48,6 +48,7 @@ function loadingControls(config: Config): string {
       ${numeric(config, '碳毡/筒壁厚度', 'thickness', 'mm', 10, 80)}
       ${numeric(config, '竖直圆筒高度', 'tubeHeight', 'mm', 100, 1600)}
       ${numeric(config, '初始密度', 'initialDensity', 'g/cm³', 0.1, 0.6, 0.01)}
+          ${numeric(config, '纤维骨架密度', 'fiberDensity', 'g/cm³', 1.5, 2.3, 0.01)}
       ${numeric(config, '纤维半径', 'fiberRadiusUm', 'μm', 2, 15, 0.1)}
       ${numeric(config, '装填外径占比', 'loadingDiameter', '%', 55, 92)}
       ${numeric(config, '中心气道直径比', 'bore', '%', 10, 60)}
@@ -230,6 +231,15 @@ export function renderApp(config: Config): void {
               ${numeric(config, '绝对压力', 'pressure', 'kPa', 1, 100)}
               ${numeric(config, '气氛水分', 'humidityPpm', 'ppm', 0, 5000)}
             </div>
+            <div class="field-grid">
+              ${numeric(config, '进气口 X', 'inletX', 'mm', -700, 700, 5)}
+              ${numeric(config, '进气口 Y', 'inletY', 'mm', -1000, 1000, 5)}
+              ${numeric(config, '进气口 Z', 'inletZ', 'mm', -700, 700, 5)}
+              ${numeric(config, '出气口 X', 'outletX', 'mm', -700, 700, 5)}
+              ${numeric(config, '出气口 Y', 'outletY', 'mm', -1000, 1000, 5)}
+              ${numeric(config, '出气口 Z', 'outletZ', 'mm', -700, 700, 5)}
+            </div>
+            <p class="field-hint">底部/顶部流路使用 X/Z 偏心位置；侧向流路使用 Y/Z 位置，求解器自动约束在炉体边界。</p>
           </section>
 
           <section class="config-section">
@@ -237,7 +247,7 @@ export function renderApp(config: Config): void {
             ${select(config, '加热方式', 'heatingMode', [['resistance', '电阻加热管'], ['induction', '感应加热'], ['ecvi', '直接通电 E-CVI']])}
             <div class="field-grid">
               ${numeric(config, '炉控温度', 'temperature', '°C', 800, 1300, 'any')}
-              ${numeric(config, '保温时长', 'hours', 'h', 0, 200, 'any')}
+              ${numeric(config, '保温时长', 'hours', 'h', 0, 500, 'any')}
               ${numeric(config, '重力加速度', 'gravity', 'm/s²', 0, 20, 0.01)}
               ${numeric(config, '线圈电流', 'coilCurrent', 'A', 0, 1200)}
               ${numeric(config, '线圈频率', 'coilFrequency', 'kHz', 1, 100)}
@@ -251,12 +261,23 @@ export function renderApp(config: Config): void {
               ${select(config, '求解维度', 'solverMode', [['auto', '自动 (2D-RZ / 3D)'], ['axisymmetric', '2D 轴对称 FVM'], ['3d', '全三维 FVM']])}
               ${select(config, '网格密度', 'gridResolution', [['fast', '快速 (粗网)'], ['standard', '均衡 (推荐)'], ['fine', '精细 (高分辨)']])}
               ${numeric(config, '双向耦合步数', 'macroSteps', '步', 2, 16, 1)}
-              ${select(config, '传感器布点', 'sensorLayout', [['none', '不启用'], ['wall', '炉壁三点'], ['load', '装填芯部'], ['distributed', '壁面 + 芯部六点']])}
+              ${select(config, '传感器布点', 'sensorLayout', [['none', '不启用'], ['wall', '炉壁三点'], ['load', '装填芯部'], ['distributed', '壁面 + 芯部六点'], ['custom', '自定义三点']])}
             </div>
             <div class="field-grid">
               ${numeric(config, '综合不确定度', 'sensorAccuracy', '%', 0.1, 10, 0.1)}
               ${numeric(config, '沉积动力学系数', 'kineticScale', '×', 0.02, 50, 0.01)}
               <input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/>
+            </div>
+            <div class="field-grid">
+              ${numeric(config, '传感器1 X', 'sensor1X', 'mm', -700, 700, 5)}
+              ${numeric(config, '传感器1 Y', 'sensor1Y', 'mm', -1000, 1000, 5)}
+              ${numeric(config, '传感器1 Z', 'sensor1Z', 'mm', -700, 700, 5)}
+              ${numeric(config, '传感器2 X', 'sensor2X', 'mm', -700, 700, 5)}
+              ${numeric(config, '传感器2 Y', 'sensor2Y', 'mm', -1000, 1000, 5)}
+              ${numeric(config, '传感器2 Z', 'sensor2Z', 'mm', -700, 700, 5)}
+              ${numeric(config, '传感器3 X', 'sensor3X', 'mm', -700, 700, 5)}
+              ${numeric(config, '传感器3 Y', 'sensor3Y', 'mm', -1000, 1000, 5)}
+              ${numeric(config, '传感器3 Z', 'sensor3Z', 'mm', -700, 700, 5)}
             </div>
           </section>
 
@@ -282,7 +303,7 @@ export function renderApp(config: Config): void {
           <article class="metric"><span>平均体积密度</span><div><strong id="metric-density">—</strong><small>g/cm³</small></div><p id="density-change">相对初始密度</p></article>
           <article class="metric"><span>致密均匀性</span><div><strong id="metric-uniformity">—</strong><small>%</small></div><p>体积加权 · 1 − 变异系数</p></article>
           <article class="metric"><span>累计沉积碳</span><div><strong id="metric-gain">—</strong><small>g</small></div><p id="mass-description">碳源消耗质量守恒</p></article>
-          <article class="metric"><span>剩余开孔率</span><div><strong id="metric-porosity">—</strong><small>%</small></div><p>骨架密度 2.10 g/cm³</p></article>
+          <article class="metric"><span>剩余开孔率</span><div><strong id="metric-porosity">—</strong><small>%</small></div><p>纤维骨架密度按工况输入</p></article>
         </section>
 
         <div class="diag-strip" id="diag-strip">

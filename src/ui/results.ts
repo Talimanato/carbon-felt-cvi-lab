@@ -375,16 +375,16 @@ export function calibrationPanel(result: CalibrationResult | null, state: Calibr
 function literatureValidationPanel(result: any, state: CalibrationFormState): string {
   if (state.literatureError) return `<p class="form-error" role="alert">${escapeHtml(state.literatureError)}</p>`;
   if (!result) {
-    return `<details class="validation-details"><summary>跨论文端点验证</summary><p>使用 Benzinger 1999 三个甲烷/氢气端点，并要求同一个 kineticScale 同时解释全部工况；Zhang 2002 与 Zhou 2024 作为几何/工况边界交叉检查，不伪造缺失数据。</p></details>`;
+    return `<details class="validation-details"><summary>跨论文瞬态/端点验证</summary><p>使用 Benzinger 1999 三个端点和 Tang 2018 碳毡 0–120 h 瞬态密度曲线，并要求同一个 kineticScale 同时解释全部工况；Zhang 2002 与 Zhou 2024 作为几何/工况边界交叉检查，不伪造缺失数据。</p></details>`;
   }
   const rows = result.quantitativeCases.map((row: any) => `<tr>
     <td>${escapeHtml(row.id.replace('benzinger1999-', ''))}</td>
     <td>${row.target.timeHours.toFixed(0)}</td>
     <td>${row.target.finalTotalPorosityPct.toFixed(2)}%</td>
     <td>${row.prediction.finalPorosityPct.toFixed(2)}%</td>
-    <td class="delta">${row.error.densityGainRelativePct >= 0 ? '+' : ''}${row.error.densityGainRelativePct.toFixed(1)}%</td>
+    <td class="delta">${row.error.densityGainRelativePct >= 0 ? '+' : ''}${row.error.densityGainRelativePct.toFixed(1)}%${row.error.transientMeanAbsDensityGainRelativePct != null ? `<br><small>曲线平均 ${row.error.transientMeanAbsDensityGainRelativePct.toFixed(1)}%</small>` : ''}</td>
   </tr>`).join('');
-  return `<details class="validation-details" open><summary>跨论文端点验证</summary>
+  return `<details class="validation-details" open><summary>跨论文瞬态/端点验证</summary>
     <div class="comparison-summary"><span>共享系数 <strong>${result.kineticScale.toFixed(2)}×</strong></span><span>平均密度增益误差 ${result.meanAbsDensityGainRelativeErrorPct.toFixed(1)}%</span></div>
     <div class="table-wrap"><table><thead><tr><th>案例</th><th>t h</th><th>论文孔隙率</th><th>预测孔隙率</th><th>密度增益误差</th></tr></thead><tbody>${rows}</tbody></table></div>
     ${Array.isArray(result.holdoutValidation) && result.holdoutValidation.length ? `<p class="field-hint">留一独立验证（平均 ${result.holdoutMeanAbsDensityGainRelativeErrorPct == null ? '—' : result.holdoutMeanAbsDensityGainRelativeErrorPct.toFixed(1) + '%'}）：${result.holdoutValidation.map((row: any) => `${escapeHtml(row.caseId.replace('benzinger1999-', ''))} ${row.densityGainRelativeErrorPct >= 0 ? '+' : ''}${row.densityGainRelativeErrorPct.toFixed(1)}%`).join('；')}</p>` : ''}

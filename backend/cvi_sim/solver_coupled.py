@@ -446,6 +446,12 @@ def _evaluate_sensors(
     if config.sensorLayout in ("load", "distributed"):
         for idx_p, frac in enumerate([-0.34, 0.0, 0.34]):
             positions.append((f"装填{idx_p + 1}", 0.0, frac * load_h_mm, 0.0))
+    if config.sensorLayout == "custom":
+        positions.extend([
+            ("自定义1", config.sensor1X, config.sensor1Y, config.sensor1Z),
+            ("自定义2", config.sensor2X, config.sensor2Y, config.sensor2Z),
+            ("自定义3", config.sensor3X, config.sensor3Y, config.sensor3Z),
+        ])
 
     readings: list[dict[str, Any]] = []
     for pos_idx, (label, px, py, pz) in enumerate(positions):
@@ -494,9 +500,9 @@ def run_simulation(
 
     nx_exp, ny_exp, nz_exp = 24, 36, 24
     p_pa = config.pressure * 1000.0
-    eps0 = max(0.08, 1.0 - config.initialDensity / 2.10)
+    eps0 = float(np.clip(1.0 - config.initialDensity / config.fiberDensity, 0.08, 0.96))
     rho0_kg = config.initialDensity * 1000.0
-    rho_max_kg = RHO_PYC * (1.0 - EPS_CLOSED)
+    rho_max_kg = rho0_kg + RHO_PYC * max(eps0 - EPS_CLOSED, 0.0)
 
     n_macro = config.macroSteps if config.hours > 0.0 else 1
     dt_macro_s = (config.hours * 3600.0) / n_macro if config.hours > 0.0 else 0.0
@@ -552,7 +558,7 @@ def run_simulation(
     sub_means: list[float] = [config.initialDensity]
     sub_uniformities: list[float] = [100.0]
     sub_gains: list[float] = [0.0]
-    sub_porosities: list[float] = [100.0 * (1.0 - config.initialDensity / 2.10)]
+    sub_porosities: list[float] = [100.0 * eps0]
     sub_supplied: list[float] = [0.0]
     sub_layer_stats: list[list[dict[str, float]]] = []
     sub_diagnostics: list[dict[str, float]] = []
@@ -602,14 +608,14 @@ def run_simulation(
 
     def compute_scalar_summary(rho_g: np.ndarray) -> tuple[float, float, float, float]:
         if total_felt_vol_m3 <= 0.0:
-            return config.initialDensity, 100.0, 0.0, 100.0 * (1.0 - config.initialDensity / 2.10)
+            return config.initialDensity, 100.0, 0.0, 100.0 * eps0
         d_p = rho_g[porous_mask]
         w_p = felt_vol[porous_mask]
         mean_d = float(np.sum(d_p * w_p) / total_felt_vol_m3)
         var = float(np.sum(((d_p - mean_d) ** 2) * w_p) / total_felt_vol_m3)
         unif = max(0.0, 100.0 * (1.0 - math.sqrt(var) / max(mean_d, 1.0e-9)))
         gain_g = (mean_d - config.initialDensity) * total_felt_vol_m3 * 1e6
-        por = 100.0 * (1.0 - mean_d / 2.10)
+        por = 100.0 * (eps0 - (mean_d - config.initialDensity) / 2.10)
         return mean_d, unif, gain_g, por
 
     flow_prev: Any = None
@@ -859,7 +865,7 @@ def run_simulation(
 
             rho_felt_kg += d_rho
             cumulative_deposited_g += step_mass_g
-            eps = np.where(porous_mask, np.clip(1.0 - rho_felt_kg / RHO_PYC, EPS_CLOSED, 0.96), 1.0)
+            eps = np.where(porous_mask, np.clip(eps0 - (rho_felt_kg - rho0_kg) / RHO_PYC, EPS_CLOSED, 0.96), 1.0)
 
             # Record smooth trajectory point
             rho_g_sub = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)

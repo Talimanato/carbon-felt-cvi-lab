@@ -28,6 +28,8 @@ def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -
         return False
     if config.route == "side":
         return False
+    if any(abs(v) > 1.0e-9 for v in (config.inletX, config.inletZ, config.outletX, config.outletZ)):
+        return False
     if config.layout in ("rack", "staggered", "tube"):
         return False
     porous_items = [item for item in arrangement if item.role == "porous"]
@@ -515,31 +517,52 @@ def build_3d_grid(
 
     if config.route in ("bottom", "top"):
         r_nozzle = max(1.5 * dx, 0.24 * r_furnace)
-        noz_xz = (radial_2d / 1000.0 <= r_nozzle) & (~outside_2d)
-        if not np.any(noz_xz):
-            noz_xz[nz // 2, nx // 2] = True
+        nozzle_mm = r_nozzle * 1000.0
+        radial_limit = config.diameter * 0.42
+        in_x = float(np.clip(config.inletX, -radial_limit, radial_limit))
+        in_z = float(np.clip(config.inletZ, -radial_limit, radial_limit))
+        out_x = float(np.clip(config.outletX, -radial_limit, radial_limit))
+        out_z = float(np.clip(config.outletZ, -radial_limit, radial_limit))
+        inlet_xz = ((px_2d - in_x) ** 2 + (pz_2d - in_z) ** 2 <= nozzle_mm ** 2) & (~outside_2d)
+        outlet_xz = ((px_2d - out_x) ** 2 + (pz_2d - out_z) ** 2 <= nozzle_mm ** 2) & (~outside_2d)
+        if not np.any(inlet_xz):
+            iz0 = int(np.argmin(np.abs(z_mm - in_z)))
+            ix0 = int(np.argmin(np.abs(x_mm - in_x)))
+            inlet_xz[iz0, ix0] = not outside_2d[iz0, ix0]
+        if not np.any(outlet_xz):
+            iz0 = int(np.argmin(np.abs(z_mm - out_z)))
+            ix0 = int(np.argmin(np.abs(x_mm - out_x)))
+            outlet_xz[iz0, ix0] = not outside_2d[iz0, ix0]
         if config.route == "bottom":
-            inlet_mask[:, 0, :] = noz_xz & (region[:, 0, :] == GAS)
-            outlet_mask[:, -1, :] = noz_xz & (region[:, -1, :] == GAS)
+            inlet_mask[:, 0, :] = inlet_xz & (region[:, 0, :] == GAS)
+            outlet_mask[:, -1, :] = outlet_xz & (region[:, -1, :] == GAS)
             y_dist = max(-height / 2.0 + 2.0 * dy, -load_h_m / 2.0 - config.thickness / 2000.0 - 0.04 * height)
             iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
         else:
-            inlet_mask[:, -1, :] = noz_xz & (region[:, -1, :] == GAS)
-            outlet_mask[:, 0, :] = noz_xz & (region[:, 0, :] == GAS)
+            inlet_mask[:, -1, :] = inlet_xz & (region[:, -1, :] == GAS)
+            outlet_mask[:, 0, :] = outlet_xz & (region[:, 0, :] == GAS)
             y_dist = min(height / 2.0 - 2.0 * dy, load_h_m / 2.0 + config.thickness / 2000.0 + 0.04 * height)
             iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
         dist_xz = (radial_2d / 1000.0 <= 0.86 * r_furnace) & (~outside_2d)
         region[:, iy_dist, :] = np.where(dist_xz & (region[:, iy_dist, :] == GAS), DISTRIBUTOR, region[:, iy_dist, :])
         inlet_area = float(np.sum(inlet_mask)) * dx * dz
     else:  # 'side' inlet on -x wall -> outlet on +x wall
-        in_z = np.abs(z_centers) <= max(1.5 * dz, 0.26 * r_furnace)
-        in_y = np.abs(y_centers) <= max(2.0 * dy, 0.30 * height)
-        # Find leftmost gas cell along x for each (z, y) in the port window
-        for iz in np.where(in_z)[0]:
-            for iy in np.where(in_y)[0]:
+        z_halfwidth = max(1.5 * dz, 0.26 * r_furnace)
+        y_halfwidth = max(2.0 * dy, 0.30 * height)
+        inlet_z = np.abs(z_centers - config.inletZ / 1000.0) <= z_halfwidth
+        inlet_y = np.abs(y_centers - config.inletY / 1000.0) <= y_halfwidth
+        outlet_z = np.abs(z_centers - config.outletZ / 1000.0) <= z_halfwidth
+        outlet_y = np.abs(y_centers - config.outletY / 1000.0) <= y_halfwidth
+        # Find leftmost/rightmost gas cells along x for independent port windows.
+        for iz in np.where(inlet_z)[0]:
+            for iy in np.where(inlet_y)[0]:
                 gas_xs = np.where(region[iz, iy, :] == GAS)[0]
-                if len(gas_xs) >= 2:
+                if len(gas_xs) >= 1:
                     inlet_mask[iz, iy, gas_xs[0]] = True
+        for iz in np.where(outlet_z)[0]:
+            for iy in np.where(outlet_y)[0]:
+                gas_xs = np.where(region[iz, iy, :] == GAS)[0]
+                if len(gas_xs) >= 1:
                     outlet_mask[iz, iy, gas_xs[-1]] = True
         inlet_area = float(np.sum(inlet_mask)) * dy * dz
 
