@@ -4,7 +4,7 @@ import math
 from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-Layout = Literal["stack", "channel", "single", "annular", "rack", "staggered"]
+Layout = Literal["stack", "channel", "single", "annular", "rack", "staggered", "tube"]
 Route = Literal["bottom", "top", "side"]
 Gas = Literal["methane", "propane", "argon"]
 Carrier = Literal["nitrogen", "hydrogen", "argon"]
@@ -23,6 +23,7 @@ class Config(BaseModel):
     layout: Layout = "stack"
     layers: int = Field(default=6, ge=1, le=12)
     thickness: float = Field(default=35.0, ge=10.0, le=80.0)
+    tubeHeight: float = Field(default=560.0, ge=100.0, le=1600.0)
     gap: float = Field(default=35.0, ge=5.0, le=100.0)
     loadingDiameter: float = Field(default=78.0, ge=55.0, le=92.0)
     channels: float = Field(default=18.0, ge=5.0, le=40.0)
@@ -64,6 +65,10 @@ class Config(BaseModel):
     def validate_loading_height(self) -> "Config":
         if loading_height(self) * 100.0 > self.height * 82.0:
             raise ValueError("装填高度超出炉膛有效区域，请减少层数、厚度或层间距")
+        if self.layout == "tube":
+            outer = self.diameter * self.loadingDiameter / 100.0
+            if outer - 2.0 * self.thickness < 20.0:
+                raise ValueError("竖直圆筒壁厚过大，内径必须至少保留 20 mm")
         return self
 
 
@@ -172,10 +177,12 @@ class SweepRequest(BaseModel):
 
 
 def layer_count(config: Config) -> int:
-    return 1 if config.layout == "single" else config.layers
+    return 1 if config.layout in ("single", "tube") else config.layers
 
 
 def loading_height(config: Config) -> float:
+    if config.layout == "tube":
+        return config.tubeHeight
     count = layer_count(config)
     return count * config.thickness + (count - 1) * config.gap
 
@@ -191,6 +198,8 @@ def is_rack(config: Config) -> bool:
 def support_radius(config: Config) -> float:
     furnace_radius = config.diameter / 2.0
     loading_radius = config.diameter * config.loadingDiameter / 200.0
+    if config.layout == "tube":
+        return min(furnace_radius * 0.93, loading_radius + 12.0)
     return min(furnace_radius * 0.86, loading_radius * 1.08 + 15.0)
 
 
@@ -230,6 +239,24 @@ def generate_felt_objects(config: Config) -> list[ArrangementObject]:
                             thickness=config.thickness,
                         )
                     )
+        elif config.layout == "tube":
+            outer = loading_radius * 2.0
+            inner = outer - 2.0 * config.thickness
+            objects.append(
+                ArrangementObject(
+                    id="felt-vertical-tube",
+                    kind="felt",
+                    shape="annulus",
+                    role="porous",
+                    material="carbon-felt",
+                    x=0.0,
+                    y=0.0,
+                    z=0.0,
+                    diameter=outer,
+                    innerDiameter=inner,
+                    height=config.tubeHeight,
+                )
+            )
         elif config.layout == "annular":
             pitch = loading_radius / config.rings
             channel = pitch * config.channels / 100.0
@@ -282,7 +309,7 @@ def generate_support_objects(
     layer_ys = sorted({item.y for item in felt_objects})
     loading_radius = config.diameter * config.loadingDiameter / 200.0
     for layer, y in enumerate(layer_ys):
-        tray_y = y - config.thickness / 2.0 - tray_t / 2.0
+        tray_y = y - (config.tubeHeight if config.layout == "tube" else config.thickness) / 2.0 - tray_t / 2.0
         if is_rack(config):
             pieces = [item for item in felt_objects if abs(item.y - y) < 1e-6]
             min_x = min(item.x - (item.width or 0.0) / 2.0 for item in pieces)
@@ -324,7 +351,7 @@ def generate_support_objects(
                 )
             )
     bottom_y = -config.height / 2.0 + 16.8
-    top_tray = max([y - config.thickness / 2.0 - tray_t / 2.0 for y in layer_ys] + [bottom_y + 24.0])
+    top_tray = max([y - (config.tubeHeight if config.layout == "tube" else config.thickness) / 2.0 - tray_t / 2.0 for y in layer_ys] + [bottom_y + 24.0])
     for post in range(3):
         angle = post * math.pi * 2.0 / 3.0 + math.pi / 6.0
         objects.append(

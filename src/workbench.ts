@@ -26,6 +26,7 @@ const layoutDrawings: Record<Layout, string> = {
   annular: 'annular',
   rack: 'rack',
   staggered: 'staggered',
+  tube: 'annular',
 };
 
 function loadingControls(config: Config): string {
@@ -44,7 +45,8 @@ function loadingControls(config: Config): string {
     <div class="field-grid">
       ${numeric(config, '层数', 'layers', '层', 1, 12)}
       ${numeric(config, '层间距', 'gap', 'mm', 5, 100)}
-      ${numeric(config, '碳毡厚度', 'thickness', 'mm', 10, 80)}
+      ${numeric(config, '碳毡/筒壁厚度', 'thickness', 'mm', 10, 80)}
+      ${numeric(config, '竖直圆筒高度', 'tubeHeight', 'mm', 100, 1600)}
       ${numeric(config, '初始密度', 'initialDensity', 'g/cm³', 0.1, 0.6, 0.01)}
       ${numeric(config, '装填外径占比', 'loadingDiameter', '%', 55, 92)}
       ${numeric(config, '中心气道直径比', 'bore', '%', 10, 60)}

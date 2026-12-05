@@ -180,7 +180,7 @@ function buildVertexCoordsMm(
 export function createFeltPieces(objects: ArrangementObject[], material: THREE.MeshStandardMaterial): FieldPiece[] {
   const pieces: FieldPiece[] = [];
   for (const item of objects.filter(object => object.role === 'porous')) {
-    const thickness = item.thickness ?? 0;
+    const thickness = item.thickness ?? item.height ?? 0;
     if (item.shape === 'box') {
       const width = (item.width ?? 0) / 2;
       const depth = (item.depth ?? 0) / 2;

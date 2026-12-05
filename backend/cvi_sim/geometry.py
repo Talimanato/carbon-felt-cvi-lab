@@ -27,7 +27,7 @@ def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -
         return False
     if config.route == "side":
         return False
-    if config.layout in ("rack", "staggered"):
+    if config.layout in ("rack", "staggered", "tube"):
         return False
     porous_items = [item for item in arrangement if item.role == "porous"]
     if not porous_items:

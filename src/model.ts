@@ -1,6 +1,6 @@
 export const LAYOUT_NAMES = {
   stack: '实心叠层', channel: '中心气道', single: '单件装填',
-  annular: '同心环装填', rack: '分块料架', staggered: '错列装填',
+  annular: '同心环装填', rack: '分块料架', staggered: '错列装填', tube: '竖直圆筒',
 } as const;
 export type Layout = keyof typeof LAYOUT_NAMES;
 export type Route = 'bottom' | 'top' | 'side';
@@ -18,6 +18,7 @@ export interface Config {
   layout: Layout;
   layers: number;
   thickness: number;
+  tubeHeight: number;
   gap: number;
   loadingDiameter: number;
   channels: number;
@@ -328,7 +329,7 @@ export interface SimulationProgress {
 export const DEFAULT: Config = {
   diameter: 600, height: 900, layout: 'stack', layers: 6,
   loadingDiameter: 78, channels: 18, rings: 3, bore: 26, rows: 3, columns: 3, stagger: 40,
-  thickness: 35, gap: 35, initialDensity: 0.2, route: 'bottom',
+  thickness: 35, tubeHeight: 560, gap: 35, initialDensity: 0.2, route: 'bottom',
   gas: 'methane', carrier: 'nitrogen', fraction: 35, flow: 5,
   temperature: 1050, pressure: 10, hours: 60,
   gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance',
@@ -411,6 +412,26 @@ export const PROCESS_RECIPES: ProcessRecipe[] = [
       hours: 40,
     },
   },
+  {
+    id: 'industrial-vertical-tube',
+    name: '直立圆筒工业炉 (全3D)',
+    description: 'Zhou 2024 类直立薄壁圆筒工件，底部进气与真 3D 支撑/绕流耦合',
+    config: {
+      ...DEFAULT,
+      diameter: 1300,
+      height: 900,
+      layout: 'tube',
+      loadingDiameter: 91,
+      thickness: 30,
+      tubeHeight: 560,
+      layers: 1,
+      route: 'bottom',
+      solverMode: '3d',
+      gridResolution: 'fast',
+      macroSteps: 4,
+      flow: 12,
+    },
+  },
 ];
 
 export const SOLID_DENSITY = 2.1;
@@ -420,7 +441,7 @@ export const MAX_FRAMES = 61;
 
 const ranges: Partial<Record<keyof Config, [number, number]>> = {
   diameter: [80, 1400], height: [300, 2000], layers: [1, 12],
-  thickness: [10, 80], gap: [5, 100], initialDensity: [0.1, 0.6],
+  thickness: [10, 80], tubeHeight: [100, 1600], gap: [5, 100], initialDensity: [0.1, 0.6],
   loadingDiameter: [55, 92], rings: [2, 5], bore: [10, 60],
   channels: [5, 40], rows: [2, 4], columns: [2, 4], stagger: [0, 50],
   fraction: [0, 100], flow: [0.5, 20], temperature: [800, 1300],
@@ -457,14 +478,19 @@ export function validateConfig(value: unknown): Config {
   if (loadingHeight(config) * 100 > config.height * 82) {
     throw new Error('装填高度超出炉膛有效区域，请减少层数、厚度或层间距');
   }
+  if (config.layout === 'tube') {
+    const outer = config.diameter * config.loadingDiameter / 100;
+    if (outer - 2 * config.thickness < 20) throw new Error('竖直圆筒壁厚过大，内径必须至少保留 20 mm');
+  }
   return config;
 }
 
 export function layerCount(config: Config): number {
-  return config.layout === 'single' ? 1 : config.layers;
+  return config.layout === 'single' || config.layout === 'tube' ? 1 : config.layers;
 }
 
 export function loadingHeight(config: Config): number {
+  if (config.layout === 'tube') return config.tubeHeight;
   const count = layerCount(config);
   return count * config.thickness + (count - 1) * config.gap;
 }
@@ -480,6 +506,20 @@ function radialBands(config: Config): number {
 export function createCells(config: Config): Cell[] {
   if (isRack(config)) return createRackCells(config);
   const cells: Cell[] = [];
+  if (config.layout === 'tube') {
+    const outer = config.diameter * config.loadingDiameter / 200;
+    const inner = outer - config.thickness;
+    for (let sector = 0; sector < SECTORS; sector++) {
+      const angle = (sector + 0.5) * Math.PI * 2 / SECTORS;
+      const mid = (inner + outer) / 2;
+      cells.push({
+        layer: 0, ring: 0, sector, shape: { kind: 'wedge', inner, outer },
+        x: mid * Math.cos(angle), y: 0, z: mid * Math.sin(angle),
+        volume: Math.PI * (outer ** 2 - inner ** 2) / SECTORS * config.tubeHeight / 1000,
+      });
+    }
+    return cells;
+  }
   const count = layerCount(config);
   const radius = config.diameter * config.loadingDiameter / 200;
   const hole = config.layout === 'channel' ? radius * config.bore / 100 : 0;
