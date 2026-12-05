@@ -450,3 +450,17 @@ def test_li_bottom_support_preserves_felt_volume_at_contact_plane():
     volume_mm3 = float((grid.porous_frac * grid.vol).sum()) * 1e9
     theoretical = math.pi * 20.0**2 * 40.0
     assert volume_mm3 == pytest.approx(theoretical, rel=0.01)
+
+
+def test_explicit_axisymmetric_centered_felt_runs_with_generated_hardware_as_disclosed_idealization():
+    from backend.cvi_sim.solver_coupled import run_simulation
+    cfg = Config(layout="single", solverMode="axisymmetric", hours=0.0, macroSteps=2, gridResolution="fast")
+    result = run_simulation(cfg)
+    assert result["solverModeUsed"] == "axisymmetric"
+    assert result["solverWarnings"]
+    assert "非轴对称离散工装" in result["solverWarnings"][0]
+
+
+def test_auto_mode_still_refuses_axisymmetric_reduction_with_generated_hardware():
+    cfg = Config(layout="single", solverMode="auto", hours=0.0, macroSteps=2, gridResolution="fast")
+    assert not is_axisymmetric_case(cfg, generate_arrangement(cfg))
