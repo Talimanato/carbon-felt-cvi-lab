@@ -128,7 +128,7 @@ GRI_METHANE_H2_CORRECTION = np.array([
 # the surface/radical-assisted methane consumption reported by Hu et al. (2019);
 # it is intentionally separate from the validated C2/PAH deposition constants.
 METHANE_SURFACE_ACTIVATION_VELOCITY_1343 = 0.35e-4
-METHANE_SURFACE_ACTIVATION_EA = 450000.0  # J/mol, methane C-H activation scale
+METHANE_SURFACE_ACTIVATION_EA = 471100.0  # J/mol, CRECK thermal active-site formation scale
 
 
 
