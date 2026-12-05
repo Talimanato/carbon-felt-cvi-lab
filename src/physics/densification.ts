@@ -57,7 +57,7 @@ export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentratio
   const dt = config.hours / 600;
   let suppliedCarbon = 0;
   let depositedCarbon = 0;
-  const initialPorosity = Math.max(0.02, 1 - config.initialDensity / SOLID_DENSITY);
+  const initialPorosity = Math.max(0.02, 1 - config.initialDensity / config.fiberDensity);
 
   const snapshot = (time: number): void => {
     densityFrames.push(new Float32Array(densities));
@@ -73,7 +73,7 @@ export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentratio
     mean.push(meanDensity);
     uniformity.push(Math.max(0, 100 * (1 - Math.sqrt(variance) / Math.max(meanDensity, 1e-9))));
     gainSeries.push(gain);
-    porositySeries.push(100 * (1 - meanDensity / SOLID_DENSITY));
+    porositySeries.push(100 * Math.max(0, initialPorosity - (meanDensity - storedInitialDensity) / SOLID_DENSITY));
     suppliedSeries.push(suppliedCarbon);
   };
 
@@ -85,7 +85,7 @@ export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentratio
     if (kineticScale > 0) {
       for (let id = 0; id < count; id++) {
         if (!materialVolumes[id] || grid.solid[id]) continue;
-        const porosity = Math.max(0, 1 - densities[id] / SOLID_DENSITY);
+        const porosity = Math.max(0, initialPorosity - (densities[id] - storedInitialDensity) / SOLID_DENSITY);
         const surfaceFactor = (Math.max(0, porosity / initialPorosity) ** 0.67) * (4.5 / config.fiberRadiusUm);
         const localActivation = temperatureField
           ? Math.exp(-125000 / 8.314 * (1 / (temperatureField[id] + 273.15) - 1 / 1323.15)) / uniformActivation
