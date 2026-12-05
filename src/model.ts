@@ -485,7 +485,7 @@ export function validateConfig(value: unknown): Config {
     || !['methane', 'propane', 'argon'].includes(config.gas)
     || !['nitrogen', 'hydrogen', 'argon'].includes(config.carrier)
     || !['resistance', 'induction', 'ecvi'].includes(config.heatingMode)
-    || !['none', 'wall', 'load', 'distributed'].includes(config.sensorLayout)
+    || !['none', 'wall', 'load', 'distributed', 'custom'].includes(config.sensorLayout)
     || !['auto', 'axisymmetric', '3d'].includes(config.solverMode)
     || !['fast', 'standard', 'fine'].includes(config.gridResolution)
     || !['nominal', 'manual', 'calibrated'].includes(config.kineticScaleSource)) {
