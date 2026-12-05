@@ -111,3 +111,39 @@ def test_axisymmetric_vertical_tube_preserves_full_height_and_samples_radial_wal
     profile = result["thicknessProfiles"][-1]
     assert len(profile["positions"]) >= 2
     assert len(profile["positions"]) == len(profile["densities"]) == len(profile["thiele"])
+
+
+def test_shifted_vertical_tube_profile_samples_object_height_not_furnace_midplane():
+    from backend.cvi_sim.solver_coupled import run_simulation
+    for solver in ("axisymmetric", "3d"):
+        cfg = Config(
+            layout="tube", diameter=1300.0, height=900.0, loadingDiameter=91.0,
+            thickness=30.0, tubeHeight=560.0, solverMode=solver,
+            gridResolution="fast", hours=0.0, macroSteps=2, flow=12.0,
+        )
+        arrangement = generate_arrangement(cfg)
+        for obj in arrangement:
+            if obj.role == "porous":
+                obj.y = 100.0
+        result = run_simulation(cfg, arrangement)
+        assert result["thicknessProfiles"][-1]["positions"]
+        assert result["thicknessProfiles"][-1]["densities"]
+
+
+def test_flow_sensitivity_range_includes_nominal_prediction(monkeypatch):
+    def fake_runner(config, arrangement):
+        eps = 0.20 - 0.01 * (config.flow / 10.0)
+        return {
+            "solverModeUsed": "axisymmetric",
+            "frames": [{"porosity": eps * 100.0, "mean": 2.1 * (1.0 - eps), "gain": 100.0}],
+        }
+
+    monkeypatch.setattr(benchmarks, "run_simulation", fake_runner)
+    result = run_quantitative_benchmarks(
+        BenchmarkRunRequest(caseIds=["benzinger1999-felt-i"], gridResolution="fast", macroSteps=2, fitSharedScale=False)
+    )
+    case = result["flowSensitivity"]["cases"][0]
+    factors = [row["flowMultiplier"] for row in case["factorResults"]]
+    assert 1.0 in factors
+    nominal = next(row["finalPorosityPct"] for row in case["factorResults"] if row["flowMultiplier"] == 1.0)
+    assert min(case["finalPorosityRangePct"]) <= nominal <= max(case["finalPorosityRangePct"])

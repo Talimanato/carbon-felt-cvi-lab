@@ -283,7 +283,12 @@ def _thickness_profile_2d(
     """Sample surface-to-core axial & radial profiles on the middle layer for crusting diagnostics."""
     if config.layout == "tube":
         # In RZ a vertical shell is already axisymmetric; its densification gradient is radial.
-        iy_mid = int(np.argmin(np.abs(grid.y_centers)))
+        layer_mid = len(grid.layer_centers_m) // 2
+        y_layer = grid.layer_centers_m[layer_mid]
+        iy_mid = int(np.argmin(np.abs(grid.y_centers - y_layer)))
+        if not np.any(grid.region[iy_mid, :] == POROUS):
+            counts = np.sum(grid.region == POROUS, axis=1)
+            iy_mid = int(np.argmax(counts))
         porous_r = np.where(grid.region[iy_mid, :] == POROUS)[0].astype(int).tolist()
         if not porous_r:
             return {"positions": [], "densities": [], "thiele": [], "crustingRatio": 1.0}
@@ -353,9 +358,22 @@ def _thickness_profile_3d(
     if config.layout == "tube":
         # Vertical shells densify through their radial wall, not along the furnace axis.
         # Sample the right-hand wall at the axial mid-plane in inner-to-outer order.
-        iy_mid = int(np.argmin(np.abs(grid.y_centers)))
-        iz_mid = int(np.argmin(np.abs(grid.z_centers)))
-        x_positive = np.where(grid.x_centers > 0.0)[0]
+        layer_mid = len(grid.layer_centers_m) // 2
+        y_layer = grid.layer_centers_m[layer_mid]
+        iy_mid = int(np.argmin(np.abs(grid.y_centers - y_layer)))
+        plane_porous = grid.region[:, iy_mid, :] == POROUS
+        if not np.any(plane_porous):
+            counts = np.sum(grid.region == POROUS, axis=(0, 2))
+            iy_mid = int(np.argmax(counts))
+            plane_porous = grid.region[:, iy_mid, :] == POROUS
+        if np.any(plane_porous):
+            zz_p, xx_p = np.where(plane_porous)
+            x_center = float(np.mean(grid.x_centers[xx_p]))
+            z_center = float(np.mean(grid.z_centers[zz_p]))
+        else:
+            x_center = z_center = 0.0
+        iz_mid = int(np.argmin(np.abs(grid.z_centers - z_center)))
+        x_positive = np.where(grid.x_centers > x_center)[0]
         porous_x = [
             int(ix) for ix in x_positive
             if grid.region[iz_mid, iy_mid, int(ix)] == POROUS
