@@ -2607,6 +2607,7 @@ export class FurnaceScene {
     }
 
     const rEdge = (this.config.diameter * 0.5) * SCALE;
+    let sensorTagIndex = 0;
     for (const [label, p] of seen) {
       const px = p.x * SCALE;
       const py = p.y * SCALE;
@@ -2632,7 +2633,8 @@ export class FurnaceScene {
         this.sensorGroup.add(stem);
       }
       const tag = makeLabelSprite(label, '#bae6fd');
-      tag.position.copy(stemEnd).add(new THREE.Vector3(0, 0.025, 0));
+      tag.position.copy(stemEnd).add(new THREE.Vector3(0, 0.025 + (sensorTagIndex % 3) * 0.024, (sensorTagIndex % 2 ? -1 : 1) * 0.018));
+      sensorTagIndex++;
       this.sensorGroup.add(tip, tag);
     }
   }
@@ -2642,6 +2644,11 @@ export class FurnaceScene {
       const obj = group.children.pop()!;
       group.remove(obj);
       obj.traverse(child => {
+        if (child instanceof THREE.Sprite) {
+          const material = child.material;
+          material.map?.dispose();
+          material.dispose();
+        }
         if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.LineLoop) {
           child.geometry.dispose();
           const m = child.material;
