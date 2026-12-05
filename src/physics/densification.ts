@@ -101,31 +101,34 @@ export function densifyVoxels(
     }
     let carbonBudget = Math.max(0, suppliedCarbon - depositedCarbon);
     const maxDensity = config.initialDensity + pyrocarbonDensity * Math.max(0, initialPorosity - CLOSED_POROSITY_FRACTION);
-    // Allocate the limited carbon supply iteratively. Voxels reaching the closed-pore
-    // cap are removed from subsequent rounds so their unused share is redistributed
-    // to still-unsaturated material instead of disappearing from the balance.
+    // Allocate the limited carbon supply iteratively. Each voxel keeps a
+    // remaining kinetic demand for this time step; redistribution may use only
+    // that unused demand, so carbon moving away from capped voxels cannot make
+    // other voxels exceed their own rate limit.
+    const kineticDemand = new Float64Array(count);
+    for (let id = 0; id < count; id++) {
+      if (rates[id] && densities[id] < maxDensity - 1e-12) kineticDemand[id] = rates[id] * materialVolumes[id] * dt;
+    }
     for (let round = 0; round < 8 && carbonBudget > 0; round++) {
       let demand = 0;
-      for (let id = 0; id < count; id++) {
-        if (!rates[id] || densities[id] >= maxDensity - 1e-12) continue;
-        demand += rates[id] * materialVolumes[id] * dt;
-      }
+      for (let id = 0; id < count; id++) demand += kineticDemand[id];
       if (demand <= 0) break;
       const scale = demand > carbonBudget ? carbonBudget / demand : 1;
       let saturated = false;
       let usedThisRound = 0;
       for (let id = 0; id < count; id++) {
-        if (!rates[id] || densities[id] >= maxDensity - 1e-12) continue;
+        const remainingDemand = kineticDemand[id];
+        if (remainingDemand <= 0) continue;
         const volume = materialVolumes[id];
-        const requested = rates[id] * scale * dt;
-        const capacity = Math.max(0, maxDensity - densities[id]);
-        const applied = Math.min(requested, capacity);
-        if (applied <= 0) continue;
-        densities[id] += applied;
-        const mass = applied * volume;
-        usedThisRound += mass;
-        if (capacity - applied <= 1e-12) {
-          rates[id] = 0;
+        const requestedMass = remainingDemand * scale;
+        const capacityMass = Math.max(0, (maxDensity - densities[id]) * volume);
+        const appliedMass = Math.min(requestedMass, capacityMass);
+        kineticDemand[id] = Math.max(0, remainingDemand - requestedMass);
+        if (appliedMass <= 0) continue;
+        densities[id] += appliedMass / volume;
+        usedThisRound += appliedMass;
+        if (capacityMass - appliedMass <= 1e-12) {
+          kineticDemand[id] = 0;
           saturated = true;
         }
       }
