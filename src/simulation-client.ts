@@ -75,6 +75,7 @@ function hydrateBackendSimulation(raw: any): Simulation {
   const c2Stages = decodeStageList(raw.voxel?.c2StagesB64);
   const c3Stages = decodeStageList(raw.voxel?.c3StagesB64);
   const c4Stages = decodeStageList(raw.voxel?.c4StagesB64);
+  const c5Stages = decodeStageList(raw.voxel?.c5StagesB64);
   const porosityStages = decodeStageList(raw.voxel?.porosityStagesB64);
   const thieleStages = decodeStageList(raw.voxel?.thieleStagesB64);
   const speedStages = decodeStageList(raw.voxel?.speedStagesB64);
@@ -95,6 +96,7 @@ function hydrateBackendSimulation(raw: any): Simulation {
     c2: decodeBase64Float32(s.c2),
     c3: decodeBase64Float32(s.c3),
     c4: decodeBase64Float32(s.c4),
+    c5: decodeBase64Float32(s.c5),
     thiele: decodeBase64Float32(s.thiele),
     speed: decodeBase64Float32(s.speed),
     pressure: decodeBase64Float32(s.pressure),
@@ -142,6 +144,7 @@ function hydrateBackendSimulation(raw: any): Simulation {
       c2Stages,
       c3Stages,
       c4Stages,
+      c5Stages,
       thieleStages,
       speedStages,
       pressureStages,

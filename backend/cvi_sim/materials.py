@@ -34,6 +34,7 @@ class SpeciesProps:
 SPECIES_DB: dict[str, SpeciesProps] = {
     "methane": SpeciesProps("CH4", 0.016043, 1.106e-5, 293.15, 197.8, 0.0343, 1.15, 2226.0, 2.20, 24.42),
     "propane": SpeciesProps("C3H8", 0.044096, 8.10e-6, 293.15, 240.0, 0.0183, 1.25, 1670.0, 2.05, 65.34),
+    "c2h4":    SpeciesProps("C2H4", 0.028054, 1.01e-5, 293.15, 220.0, 0.0210, 1.12, 1540.0, 1.50, 42.80),
     "c2h2":    SpeciesProps("C2H2", 0.026038, 1.02e-5, 293.15, 210.0, 0.0215, 1.12, 1690.0, 1.40, 41.00),
     "c6h6":    SpeciesProps("C6H6", 0.078114, 7.50e-6, 293.15, 290.0, 0.0120, 1.25, 1050.0, 1.80, 90.90),
     "hydrogen": SpeciesProps("H2",  0.002016, 8.76e-6, 293.15, 72.0,  0.1820, 0.74, 14307.0, 0.85, 7.07),
@@ -74,7 +75,7 @@ class GasMixtureFields:
     k_g: np.ndarray         # W/(m*K)
     cp: np.ndarray          # J/(kg*K)
     molar_mass: float       # kg/mol (inlet average)
-    d_mol: list[np.ndarray] # [precursor, c2, pah, h2] in m^2/s
+    d_mol: list[np.ndarray] # [precursor, c2h4, pah, h2, c2h2] in m^2/s
 
 
 def mixture_gas_properties(
@@ -112,8 +113,8 @@ def mixture_gas_properties(
     k_g = (w_g * k_sp_g + w_c * k_sp_c) / w_sum
     cp = (x_g * sp_g.molar_mass * cp_g + x_c * sp_c.molar_mass * cp_c) / max(m_mix, 1e-12)
 
-    # Effective mixture molecular diffusivity for [precursor, c2h2, c6h6, h2]
-    species_list = [sp_g, SPECIES_DB["c2h2"], SPECIES_DB["c6h6"], SPECIES_DB["hydrogen"]]
+    # Effective mixture molecular diffusivity for [precursor, c2h4, c6h6, h2, c2h2]
+    species_list = [sp_g, SPECIES_DB["c2h4"], SPECIES_DB["c6h6"], SPECIES_DB["hydrogen"], SPECIES_DB["c2h2"]]
     d_mol: list[np.ndarray] = []
     for sp_i in species_list:
         # Blanc's law mixture diffusion into (carrier + precursor) background
@@ -146,12 +147,32 @@ class FeltMicrostructure:
     sigma: np.ndarray        # effective electrical conductivity [S/m]
 
 
-SPECIES_MOLAR_MASSES_4 = [
+SPECIES_MOLAR_MASSES_5 = [
     None,  # replaced by precursor molar mass
-    SPECIES_DB["c2h2"].molar_mass,
+    SPECIES_DB["c2h4"].molar_mass,
     SPECIES_DB["c6h6"].molar_mass,
     SPECIES_DB["hydrogen"].molar_mass,
+    SPECIES_DB["c2h2"].molar_mass,
 ]
+
+
+def felt_surface_area(
+    eps: np.ndarray,
+    eps0: float,
+    fiber_radius_m: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return geometric and open-access specific surface area [1/m] for random carbon felt."""
+    eps_c = np.clip(np.asarray(eps, dtype=np.float64), EPS_CLOSED, 0.96)
+    eps0_c = float(np.clip(eps0, EPS_CLOSED + 0.02, 0.96))
+    f_open = np.clip((eps_c - EPS_CLOSED) / max(eps0_c - EPS_CLOSED, 0.05), 0.0, 1.0)
+    r_fiber_0 = float(np.clip(fiber_radius_m, 2.0e-6, 15.0e-6))
+    eps_for_shape = np.clip(eps_c, FELT_SV_EPS[0], FELT_SV_EPS[-1])
+    eps0_shape = min(max(eps0_c, FELT_SV_EPS[0]), FELT_SV_EPS[-1])
+    sv_ref = np.interp(eps_for_shape, FELT_SV_EPS, FELT_SV_REF)
+    sv_ref0 = float(np.interp(eps0_shape, FELT_SV_EPS, FELT_SV_REF))
+    sv_initial = 2.0 * max(1.0 - eps0_c, 1.0e-4) / r_fiber_0
+    s_v_geom = sv_initial * sv_ref / max(sv_ref0, 1.0)
+    return s_v_geom, s_v_geom * (f_open ** 0.35)
 
 
 def felt_microstructure(
@@ -175,18 +196,7 @@ def felt_microstructure(
     log_ratio = np.maximum(np.log(eps_c) / math.log(eps0_c), 1.0)
     r_f = r_fiber_0 * np.sqrt(log_ratio)
 
-    # Non-overlapping cylindrical fibers initially contribute S/V=2 phi_s/r.
-    # Tang's GeoDict felt curve then supplies the porosity-dependent overlap/shape
-    # factor: surface area first grows during deposition and eventually decreases
-    # as fibers coalesce. This replaces the incorrect porosity-weighted cylinder
-    # expression, which overestimated sparse-felt surface area severalfold.
-    eps_for_shape = np.clip(eps_c, FELT_SV_EPS[0], FELT_SV_EPS[-1])
-    eps0_shape = min(max(eps0_c, FELT_SV_EPS[0]), FELT_SV_EPS[-1])
-    sv_ref = np.interp(eps_for_shape, FELT_SV_EPS, FELT_SV_REF)
-    sv_ref0 = float(np.interp(eps0_shape, FELT_SV_EPS, FELT_SV_REF))
-    sv_initial = 2.0 * max(1.0 - eps0_c, 1.0e-4) / r_fiber_0
-    s_v_geom = sv_initial * sv_ref / max(sv_ref0, 1.0)
-    s_v = s_v_geom * (f_open ** 0.35)
+    s_v_geom, s_v = felt_surface_area(eps_c, eps0_c, r_fiber_0)
 
     d_p = np.clip(4.0 * eps_c / np.maximum(s_v_geom, 100.0), 1.0e-7, 2.0e-4)
 
@@ -199,9 +209,10 @@ def felt_microstructure(
 
     m_masses = [
         SPECIES_DB[precursor_gas].molar_mass,
-        SPECIES_DB["c2h2"].molar_mass,
+        SPECIES_DB["c2h4"].molar_mass,
         SPECIES_DB["c6h6"].molar_mass,
         SPECIES_DB["hydrogen"].molar_mass,
+        SPECIES_DB["c2h2"].molar_mass,
     ]
     d_eff: list[np.ndarray] = []
     for idx, m_i in enumerate(m_masses):

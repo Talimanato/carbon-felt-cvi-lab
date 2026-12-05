@@ -18,7 +18,7 @@ from .geometry import (
     is_axisymmetric_case,
 )
 from .calibration import simulation_validation_metadata
-from .materials import EPS_CLOSED, R_GAS, RHO_PYC, felt_microstructure, mixture_gas_properties
+from .materials import EPS_CLOSED, R_GAS, RHO_PYC, felt_microstructure, felt_surface_area, mixture_gas_properties
 from .runtime import SimulationCancelledError
 from .solver_em import EMResult, solve_em_2d, solve_em_3d
 from .solver_flow import FlowResult2D, FlowResult3D, solve_flow_2d, solve_flow_3d
@@ -598,6 +598,7 @@ def run_simulation(
     stage_c2_3d: list[str] = []
     stage_c3_3d: list[str] = []
     stage_c4_3d: list[str] = []
+    stage_c5_3d: list[str] = []
     stage_thiele_3d: list[str] = []
     stage_speed_3d: list[str] = []
     stage_pressure_3d: list[str] = []
@@ -714,6 +715,8 @@ def run_simulation(
         c2_pct = spec_curr.c2 / np.maximum(c_tot, 1e-9) * 100.0
         c3_pct = spec_curr.c3 / np.maximum(c_tot, 1e-9) * 100.0
         c4_pct = spec_curr.c4 / np.maximum(c_tot, 1e-9) * 100.0
+        c5_field = spec_curr.c5 if spec_curr.c5 is not None else np.zeros_like(spec_curr.c4)
+        c5_pct = c5_field / np.maximum(c_tot, 1e-9) * 100.0
 
         stage_times.append(stage_t)
         stage_density_3d.append(_encode_f32(project_to_3d(rho_g_curr, 0.0)))
@@ -723,6 +726,7 @@ def run_simulation(
         stage_c2_3d.append(_encode_f32(project_to_3d(c2_pct, 0.0)))
         stage_c3_3d.append(_encode_f32(project_to_3d(c3_pct, 0.0)))
         stage_c4_3d.append(_encode_f32(project_to_3d(c4_pct, 0.0)))
+        stage_c5_3d.append(_encode_f32(project_to_3d(c5_pct, 0.0)))
         stage_thiele_3d.append(_encode_f32(project_to_3d(spec_curr.thiele, 0.0)))
         stage_speed_3d.append(_encode_f32(project_to_3d(flow_curr.speed, 0.0)))
         stage_pressure_3d.append(_encode_f32(project_to_3d(flow_curr.p, 0.0)))
@@ -759,6 +763,7 @@ def run_simulation(
             "c2": _encode_f32(extract_slice(c2_pct)),
             "c3": _encode_f32(extract_slice(c3_pct)),
             "c4": _encode_f32(extract_slice(c4_pct)),
+            "c5": _encode_f32(extract_slice(c5_pct)),
             "thiele": _encode_f32(extract_slice(spec_curr.thiele)),
             "speed": _encode_f32(extract_slice(flow_curr.speed)),
             "pressure": _encode_f32(extract_slice(flow_curr.p)),
@@ -906,10 +911,10 @@ def run_simulation(
             cumulative_supplied_g += inlet_c_rate_g_s * dt_sub
             sub_t = stage_t + ((sub + 1) / n_sub) * (config.hours / n_macro)
 
-            # Re-evaluate the same literature-derived felt microstructure used by the
+            # Re-evaluate the same literature-derived surface-area curve used by the
             # species solve as porosity drops during the macro step.
-            micro_substep = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
-            s_v_sub = np.where(porous_mask, micro_substep.s_v, 0.0)
+            _, s_v_curve = felt_surface_area(eps, eps0, config.fiberRadiusUm * 1.0e-6)
+            s_v_sub = np.where(porous_mask, s_v_curve, 0.0)
             r_c_sub = r_c_base * (s_v_sub / s_v_base)
 
             d_rho_pot = np.where(porous_mask, r_c_sub * M_CARBON * dt_sub, 0.0)
@@ -1046,6 +1051,7 @@ def run_simulation(
             "c2StagesB64": stage_c2_3d,
             "c3StagesB64": stage_c3_3d,
             "c4StagesB64": stage_c4_3d,
+            "c5StagesB64": stage_c5_3d,
             "thieleStagesB64": stage_thiele_3d,
             "speedStagesB64": stage_speed_3d,
             "pressureStagesB64": stage_pressure_3d,
