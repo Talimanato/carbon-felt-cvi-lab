@@ -44,7 +44,7 @@ class SpeciesResult:
     thiele_allocation: np.ndarray | None = None  # pre-effectiveness Thiele for subgrid mass allocation
 
 
-def _gas_void_fraction(region: np.ndarray, porous_frac: np.ndarray, eps_felt: np.ndarray) -> np.ndarray:
+def _gas_void_fraction(region: np.ndarray, porous_frac: np.ndarray, eps_felt: np.ndarray, solid_frac: np.ndarray | None = None) -> np.ndarray:
     opaque = (
         (region == SOLID_GRAPHITE)
         | (region == HEATER)
@@ -55,7 +55,8 @@ def _gas_void_fraction(region: np.ndarray, porous_frac: np.ndarray, eps_felt: np
     )
     void = np.where(opaque, 0.0, 1.0)
     p_mask = region == POROUS
-    void[p_mask] = porous_frac[p_mask] * eps_felt[p_mask] + (1.0 - porous_frac[p_mask])
+    solid = np.zeros_like(porous_frac) if solid_frac is None else solid_frac
+    void[p_mask] = porous_frac[p_mask] * eps_felt[p_mask] + np.maximum(1.0 - porous_frac[p_mask] - solid[p_mask], 0.0)
     void[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)] = 0.45
     void[region == GRATE] = 0.72
     return void
@@ -329,7 +330,7 @@ def solve_species_2d(
         | (grid.region == ELECTRODE_BOT)
         | (grid.region == OUTSIDE)
     )
-    void = _gas_void_fraction(grid.region, grid.porous_frac, micro.eps)
+    void = _gas_void_fraction(grid.region, grid.porous_frac, micro.eps, grid.solid_frac)
     kin = _reaction_rates(config, T_K, micro, j_mag)
 
     # Keep the species inlet concentration and the incompressible flow boundary
@@ -570,7 +571,7 @@ def solve_species_3d(
         | (grid.region == ELECTRODE_BOT)
         | (grid.region == OUTSIDE)
     )
-    void = _gas_void_fraction(grid.region, grid.porous_frac, micro.eps)
+    void = _gas_void_fraction(grid.region, grid.porous_frac, micro.eps, grid.solid_frac)
     kin = _reaction_rates(config, T_K, micro, j_mag)
 
     ax, ay, az = grid.dy * grid.dz, grid.dx * grid.dz, grid.dx * grid.dy
