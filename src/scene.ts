@@ -558,7 +558,9 @@ export class FurnaceScene {
       0.08,
       40,
     );
-    this.camera.position.set(1.68, 0.88, 2.15);
+    const initialRadius = (this.config.diameter / 2) * SCALE;
+    const initialSpan = Math.max(initialRadius * 2.4, this.config.height * SCALE * 1.45, 1.4);
+    this.camera.position.set(initialSpan * 1.15, initialSpan * 0.58, initialSpan * 1.42);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
