@@ -28,6 +28,8 @@ from .materials import R_GAS, GasMixtureFields
 class FlowResult2D:
     ur: np.ndarray            # (ny, nr) radial velocity [m/s]
     uy: np.ndarray            # (ny, nr) axial velocity [m/s]
+    ur_face: np.ndarray       # (ny, nr-1) radial face velocity [m/s]
+    uy_face: np.ndarray       # (ny-1, nr) axial face velocity [m/s]
     speed: np.ndarray         # (ny, nr) |u| [m/s]
     p: np.ndarray             # (ny, nr) gauge pressure [Pa]
     pressure_drop_pa: float
@@ -41,6 +43,9 @@ class FlowResult3D:
     ux: np.ndarray            # (nz, ny, nx) [m/s]
     uy: np.ndarray            # (nz, ny, nx) [m/s]
     uz: np.ndarray            # (nz, ny, nx) [m/s]
+    ux_face: np.ndarray       # (nz, ny, nx-1) x-face velocity [m/s]
+    uy_face: np.ndarray       # (nz, ny-1, nx) y-face velocity [m/s]
+    uz_face: np.ndarray       # (nz-1, ny, nx) z-face velocity [m/s]
     speed: np.ndarray         # (nz, ny, nx) [m/s]
     p: np.ndarray             # (nz, ny, nx) gauge pressure [Pa]
     pressure_drop_pa: float
@@ -424,6 +429,8 @@ def solve_flow_2d(
     return FlowResult2D(
         ur=ur_c,
         uy=uy_c,
+        ur_face=ur_f.copy(),
+        uy_face=uy_f.copy(),
         speed=speed,
         p=p,
         pressure_drop_pa=p_in - p_out,
@@ -813,6 +820,9 @@ def solve_flow_3d(
         ux=ux_c,
         uy=uy_c,
         uz=uz_c,
+        ux_face=ux_f.copy(),
+        uy_face=uy_f.copy(),
+        uz_face=uz_f.copy(),
         speed=speed,
         p=p,
         pressure_drop_pa=p_in - p_out,

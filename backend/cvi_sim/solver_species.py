@@ -38,7 +38,7 @@ class SpeciesResult:
     weisz_prater: np.ndarray    # local Weisz-Prater criterion [-]
     inlet_c_flux: float         # mol C/s entering reactor
     total_c_rate: float         # mol C/s depositing in reactor
-    carbon_efficiency: float    # fraction of supplied carbon deposited [0..1]
+    carbon_efficiency: float    # fraction of supplied carbon deposited; unclipped mass-balance diagnostic
     effectiveness: np.ndarray | None = None  # subgrid reaction-diffusion effectiveness factor
     c5: np.ndarray | None = None       # C2H2 acetylene intermediate [mol/m^3]
     thiele_allocation: np.ndarray | None = None  # pre-effectiveness Thiele for subgrid mass allocation
@@ -293,6 +293,7 @@ def solve_species_2d(
     T_K: np.ndarray,
     ur: np.ndarray,
     uy: np.ndarray,
+    u_out_mag: np.ndarray,
     j_mag: np.ndarray,
     picard_iters: int = 5,
 ) -> SpeciesResult:
@@ -333,25 +334,26 @@ def solve_species_2d(
     # Keep the species inlet concentration and the incompressible flow boundary
     # at the same inlet temperature. This preserves the imposed molar feed flux;
     # hot-zone thermal expansion remains a documented compressibility limitation.
-    u_e = 0.5 * (ur[:, :-1] + ur[:, 1:])
-    u_n = 0.5 * (uy[:-1, :] + uy[1:, :])
-    q_e = u_e * grid.area_r[:, 1:-1]
-    q_n = u_n * grid.area_y[1:-1, :]
+    q_e = ur * grid.area_r[:, 1:-1]
+    q_n = uy * grid.area_y[1:-1, :]
     face_opaque_r = opaque[:, :-1] | opaque[:, 1:]
     face_opaque_y = opaque[:-1, :] | opaque[1:, :]
     q_e[face_opaque_r] = 0.0
     q_n[face_opaque_y] = 0.0
-
-    # Physical inlet volume flux into domain for Robin/Dirichlet inlet
+    # Imposed inlet volume flux for the mass-conserving boundary source
     q_in_total = (config.flow / 60000.0) * (101325.0 / p_pa) * (t_in_k / 273.15)
     inlet_row = 0 if config.route == "bottom" else ny - 1
+    boundary_area = np.zeros((ny, nr), dtype=np.float64)
+    boundary_area[inlet_row, :] = grid.area_y[0 if config.route == "bottom" else -1, :]
+    inlet_face_areas = boundary_area[grid.inlet_mask]
+    q_in_cell = np.zeros((ny, nr), dtype=np.float64)
+    q_in_cell[grid.inlet_mask] = q_in_total * inlet_face_areas / max(float(np.sum(inlet_face_areas)), 1.0e-18)
     outlet_row = ny - 1 if config.route == "bottom" else 0
     inlet_r_mask = grid.inlet_mask[inlet_row, :]
     outlet_r_mask = grid.outlet_mask[outlet_row, :]
 
     # Outlet advection outflow [m^3/s]
-    u_out_mag = np.abs(uy[outlet_row, outlet_r_mask])
-    q_out_cells = u_out_mag * grid.area_y[outlet_row, outlet_r_mask]
+    q_out_cells = np.abs(u_out_mag[outlet_row, outlet_r_mask]) * grid.area_y[outlet_row, outlet_r_mask]
 
     rows = [idx.ravel(), idx[:, :-1].ravel(), idx[:, 1:].ravel(), idx[:-1, :].ravel(), idx[1:, :].ravel()]
     cols = [idx.ravel(), idx[:, 1:].ravel(), idx[:, :-1].ravel(), idx[1:, :].ravel(), idx[:-1, :].ravel()]
@@ -374,6 +376,8 @@ def solve_species_2d(
         as_ = diff_n + np.maximum(q_n, 0.0)
 
         # Conservative divergence adjustment for thermal expansion: div(u) > 0
+        # Only interior face fluxes enter the variable-coefficient divergence
+        # correction; the inlet flux is a fixed boundary source in the RHS.
         div_q = np.zeros((ny, nr), dtype=np.float64)
         div_q[:, :-1] += q_e
         div_q[:, 1:] -= q_e
@@ -395,14 +399,16 @@ def solve_species_2d(
         ap = np.maximum(ap, 1.0e-18)
 
         rhs = source * grid.vol
-        fixed = opaque | grid.inlet_mask
+        # Danckwerts-style inlet flux: the feed rate is a boundary source,
+        # not a fixed concentration reservoir that can amplify feed by back-diffusion.
+        rhs[grid.inlet_mask] += q_in_cell[grid.inlet_mask] * c_in_val
+        fixed = opaque
         ae_m = np.where(fixed[:, :-1], 0.0, ae)
         aw_m = np.where(fixed[:, 1:], 0.0, aw)
         an_m = np.where(fixed[:-1, :], 0.0, an)
         as_m = np.where(fixed[1:, :], 0.0, as_)
         ap_m = np.where(fixed, 1.0, ap)
         rhs = np.where(opaque, 0.0, rhs)
-        rhs[grid.inlet_mask] = c_in_val
 
         mat = sp.coo_matrix(
             (np.concatenate([ap_m.ravel(), -ae_m.ravel(), -aw_m.ravel(), -an_m.ravel(), -as_m.ravel()]),
@@ -490,7 +496,7 @@ def solve_species_2d(
     )
 
     total_c_rate = float(np.sum(r_c * grid.vol))
-    efficiency = min(1.0, total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
+    efficiency = (total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
 
     return SpeciesResult(
         c1=c1,
@@ -518,6 +524,7 @@ def solve_species_3d(
     ux: np.ndarray,
     uy: np.ndarray,
     uz: np.ndarray,
+    u_out_mag: np.ndarray,
     j_mag: np.ndarray,
     picard_iters: int = 4,
 ) -> SpeciesResult:
@@ -537,6 +544,11 @@ def solve_species_3d(
     n_c1 = 3.0 if config.gas == "propane" else 1.0
     mol_tot_s = (config.flow / 60000.0) * (101325.0 / (R_GAS * 273.15))
     inlet_c_flux = mol_tot_s * x_prec_in * n_c1
+    q_in_total = (config.flow / 60000.0) * (101325.0 / p_pa) * (t_in_k / 273.15)
+    q_in_cell = np.zeros((nz, ny, nx), dtype=np.float64)
+    n_inlet = int(np.sum(grid.inlet_mask))
+    if n_inlet > 0:
+        q_in_cell[grid.inlet_mask] = q_in_total / n_inlet
 
     if config.gas == "argon" or config.fraction <= 0.0:
         zeros = np.zeros((nz, ny, nx), dtype=np.float64)
@@ -561,12 +573,11 @@ def solve_species_3d(
 
     # Use the same incompressible velocity basis as the inlet concentration so
     # the imposed carbon molar feed is not artificially diluted or amplified.
-    q_x = np.where(fx_o, 0.0, 0.5 * (ux[:, :, :-1] + ux[:, :, 1:]) * ax)
-    q_y = np.where(fy_o, 0.0, 0.5 * (uy[:, :-1, :] + uy[:, 1:, :]) * ay)
-    q_z = np.where(fz_o, 0.0, 0.5 * (uz[:-1, :, :] + uz[1:, :, :]) * az)
+    q_x = np.where(fx_o, 0.0, ux * ax)
+    q_y = np.where(fy_o, 0.0, uy * ay)
+    q_z = np.where(fz_o, 0.0, uz * az)
 
     out_face_area = ay if config.route in ("bottom", "top") else ax
-    u_out_mag = np.sqrt(ux ** 2 + uy ** 2 + uz ** 2)
     q_out_field = np.where(grid.outlet_mask, u_out_mag * out_face_area, 0.0)
 
     row_cat = np.concatenate([
@@ -587,6 +598,8 @@ def solve_species_3d(
         for i in range(5)
     ]
 
+    # Same here: prescribed inlet flux belongs to the RHS, not to the
+    # concentration-dependent divergence correction.
     div_q = np.zeros((nz, ny, nx), dtype=np.float64)
     div_q[:, :, :-1] += q_x
     div_q[:, :, 1:] -= q_x
@@ -595,7 +608,7 @@ def solve_species_3d(
     div_q[:-1, :, :] += q_z
     div_q[1:, :, :] -= q_z
 
-    fixed = opaque | grid.inlet_mask
+    fixed = opaque
 
     def solve_scalar_3d(sp_idx: int, source: np.ndarray, sink_coeff: np.ndarray, c_in_val: float, x0: np.ndarray) -> np.ndarray:
         d = d_eff_fields[sp_idx]
@@ -625,6 +638,8 @@ def solve_species_3d(
         ap = np.maximum(ap, 1.0e-18)
 
         rhs = source * grid.cell_vol
+        # Same imposed-feed boundary flux in 3D; inlet cells remain unknowns.
+        rhs[grid.inlet_mask] += q_in_cell[grid.inlet_mask] * c_in_val
         ae_m = np.where(fixed[:, :, :-1], 0.0, ae)
         aw_m = np.where(fixed[:, :, 1:], 0.0, aw)
         an_m = np.where(fixed[:, :-1, :], 0.0, an)
@@ -633,7 +648,6 @@ def solve_species_3d(
         ab_m = np.where(fixed[1:, :, :], 0.0, ab)
         ap_m = np.where(fixed, 1.0, ap)
         rhs = np.where(opaque, 0.0, rhs)
-        rhs[grid.inlet_mask] = c_in_val
 
         vals = np.concatenate([ap_m.ravel(), -ae_m.ravel(), -aw_m.ravel(), -an_m.ravel(), -as_m.ravel(), -af_m.ravel(), -ab_m.ravel()])
         mat = sp.coo_matrix((vals, (row_cat, col_cat)), shape=(n_tot, n_tot)).tocsr()
@@ -717,7 +731,7 @@ def solve_species_3d(
     )
 
     total_c_rate = float(np.sum(r_c) * grid.cell_vol)
-    efficiency = min(1.0, total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
+    efficiency = (total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
 
     return SpeciesResult(
         c1=c1,

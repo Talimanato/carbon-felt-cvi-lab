@@ -1,4 +1,7 @@
+import base64
 import time
+
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -75,6 +78,14 @@ def test_3d_side_inlet_and_rack_completes_cleanly():
     assert sim["diagnostics"]["massImbalancePct"] < 3.5
     assert sim["frames"][-1]["gain"] > 0.0
     assert len(sim["streamlinesStages"][-1]) >= 4
+    assert sim["diagnostics"]["carbonEfficiencyPct"] <= 100.0 + 1e-6
+
+    stage = sim["slice2d"]["stages"][-1]
+    species_sum = sum(
+        np.frombuffer(base64.b64decode(stage[key]), dtype=np.float32)
+        for key in ("c1", "c2", "c3", "c4", "c5")
+    )
+    assert float(np.max(species_sum)) <= 100.0 + 1e-4
 
 
 def test_fastapi_endpoints_and_parameter_sweep():
