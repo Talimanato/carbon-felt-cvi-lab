@@ -158,7 +158,7 @@ def test_vertical_tube_layout_volume_and_solver_mode_are_three_dimensional():
 
 def test_fiber_radius_controls_surface_area_per_volume():
     import numpy as np
-    from backend.cvi_sim.materials import felt_microstructure, mixture_gas_properties
+    from backend.cvi_sim.materials import felt_microstructure, mixture_gas_properties, felt_surface_area
 
     eps = np.array([[0.929]])
     T = np.array([[1373.15]])
@@ -276,7 +276,7 @@ def test_tube_subgrid_profile_and_effectiveness_are_reported():
 
 def test_tang_microstructure_surface_area_and_diffusivity_are_literature_consistent():
     import numpy as np
-    from backend.cvi_sim.materials import felt_microstructure, mixture_gas_properties
+    from backend.cvi_sim.materials import felt_microstructure, mixture_gas_properties, felt_surface_area
 
     temp = np.array([1343.0])
     gas = mixture_gas_properties(temp, 30000.0, "methane", "nitrogen", 100.0)
@@ -289,6 +289,11 @@ def test_tang_microstructure_surface_area_and_diffusivity_are_literature_consist
     assert 1.5e4 < initial.s_v[0] < 3.0e4
     assert initial.s_v[0] < mid.s_v[0] < 5.0e4
     assert dense.s_v[0] < mid.s_v[0]
+    geom_initial = float(felt_surface_area(np.array([0.93]), 0.93, 6.5e-6)[0][0])
+    geom_mid = float(felt_surface_area(np.array([0.48]), 0.93, 6.5e-6)[0][0])
+    geom_dense = float(felt_surface_area(np.array([0.10]), 0.93, 6.5e-6)[0][0])
+    assert geom_mid / geom_initial == pytest.approx(1.71, abs=0.12)
+    assert geom_dense / geom_initial == pytest.approx(0.77, abs=0.10)
 
     # Tang 2018 Fig. 6: effective methane diffusivity is roughly 8e-4 m²/s at
     # 93% porosity and 1-2.5e-4 m²/s near 48% porosity at 1343 K/30 kPa.
