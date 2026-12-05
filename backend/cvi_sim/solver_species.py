@@ -167,15 +167,16 @@ def _reaction_rates(
     # kineticScale remains an exposed single-factor calibration correction; it does
     # not alter gas-phase chemistry or transport properties.
     kinetic_scale = float(np.clip(config.kineticScale, 0.02, 50.0))
+    ea_scale = float(np.clip(config.surfaceActivationScale, 0.5, 1.5))
     if config.gas == "methane":
-        k_s1 = kinetic_scale * 4.0e12 * np.exp(-446000.0 / rt)
+        k_s1 = kinetic_scale * 4.0e12 * np.exp(-446000.0 * ea_scale / rt)
     else:
         # No equally validated propane-specific surface constant is available in the
         # current reduced network; retain the former engineering value there.
         k_s1 = kinetic_scale * 4.5e2 * np.exp(-195000.0 / rt)
-    k_s2 = kinetic_scale * 7.25e3 * np.exp(-155000.0 / rt)   # C2H4
-    k_s5 = kinetic_scale * 2.03e2 * np.exp(-126000.0 / rt)   # C2H2
-    k_s3 = kinetic_scale * 2.35e6 * np.exp(-217000.0 / rt)   # C6H6/PAH surrogate
+    k_s2 = kinetic_scale * 7.25e3 * np.exp(-155000.0 * ea_scale / rt)   # C2H4
+    k_s5 = kinetic_scale * 2.03e2 * np.exp(-126000.0 * ea_scale / rt)   # C2H2
+    k_s3 = kinetic_scale * 2.35e6 * np.exp(-217000.0 * ea_scale / rt)   # C6H6/PAH surrogate
 
     y_c2h2 = _norinaga_c2h2_yield(T) if config.gas == "methane" else np.ones_like(T) * 0.65
 
@@ -231,15 +232,16 @@ def _surface_terms(
     The ratio form is essential: a trace intermediate can be strongly inhibited even
     when the absolute hydrogen concentration is moderate.
     """
+    h_scale = float(np.clip(config.hydrogenInhibitionScale, 0.1, 10.0))
     if config.gas == "methane":
-        i1 = _ratio_inhibition(c4, c1, 2.094)
+        i1 = _ratio_inhibition(c4, c1, 2.094 * h_scale)
     else:
         # Propane does not yet have a validated ratio-inhibition constant in this
         # reduced network; retain the former absolute-H2 engineering inhibition.
         i1 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
-    i2 = _ratio_inhibition(c4, c2, 1.594)
-    i5 = _ratio_inhibition(c4, c5, 4.497)
-    i3 = _ratio_inhibition(c4, c3, 0.519)
+    i2 = _ratio_inhibition(c4, c2, 1.594 * h_scale)
+    i5 = _ratio_inhibition(c4, c5, 4.497 * h_scale)
+    i3 = _ratio_inhibition(c4, c3, 0.519 * h_scale)
 
     def branch(k_s: np.ndarray, inhib: np.ndarray, d_eff: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         k_app = micro.s_v * inhib * kin["i_h2o"] * kin["f_ecvi"] * k_s

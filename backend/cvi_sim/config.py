@@ -72,6 +72,14 @@ class Config(BaseModel):
     # factor instead of silently treating the nominal constants as universal truth.
     kineticScale: float = Field(default=1.0, ge=0.02, le=50.0)
     kineticScaleSource: KineticScaleSource = "nominal"
+    # Multiplier on the literature ratio-inhibition coefficients a_i in
+    # I_i=a_i/(a_i+[H2]/[precursor]). Values below 1 strengthen hydrogen inhibition;
+    # values above 1 weaken it. This is a literature-uncertainty parameter, not a
+    # user process control, and is primarily used by cross-paper validation.
+    hydrogenInhibitionScale: float = Field(default=1.0, ge=0.1, le=10.0)
+    # Multiplier on the reduced surface-reaction activation temperatures used for
+    # cross-temperature literature inversion. 1 preserves the published constants.
+    surfaceActivationScale: float = Field(default=1.0, ge=0.5, le=1.5)
 
     # New multiphysics backend controls
     solverMode: SolverMode = "auto"
