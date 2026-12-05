@@ -329,7 +329,7 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
         "evidenceLevel": "quantitative-spatial-endpoint-digitized-proxy",
         "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
         "conditions": {"temperatureC": 1095.0, "pressureKPa": 20.0, "gas": "pure CH4", "durationHours": 120.0},
-        "target": {"timeHours": 120.0, "finalTotalPorosityPct": 10.95, "radialDensityGcm3": [
+        "target": {"timeHours": 120.0, "finalTotalPorosityPct": 10.95, "meanDensityGcm3": 1.87005, "radialDensityGcm3": [
             {"radiusMm": 5.0, "densityGcm3": 1.85, "simulationDensityGcm3": 1.855},
             {"radiusMm": 15.0, "densityGcm3": 1.88, "simulationDensityGcm3": 1.885},
         ]},
@@ -341,7 +341,7 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
         "evidenceLevel": "quantitative-spatial-endpoint-digitized-proxy",
         "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
         "conditions": {"temperatureC": 1095.0, "pressureKPa": 24.0, "gas": "20 kPa CH4 + 4 kPa H2", "durationHours": 120.0},
-        "target": {"timeHours": 120.0, "finalTotalPorosityPct": 15.7, "radialDensityGcm3": [
+        "target": {"timeHours": 120.0, "finalTotalPorosityPct": 15.7, "meanDensityGcm3": 1.7703, "radialDensityGcm3": [
             {"radiusMm": 5.0, "densityGcm3": 1.84, "simulationDensityGcm3": 1.85},
             {"radiusMm": 15.0, "densityGcm3": 1.76, "simulationDensityGcm3": 1.82},
         ]},
@@ -353,7 +353,7 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
         "evidenceLevel": "quantitative-spatial-endpoint-digitized-proxy",
         "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
         "conditions": {"temperatureC": 1095.0, "pressureKPa": 30.0, "gas": "20 kPa CH4 + 10 kPa H2", "durationHours": 120.0},
-        "target": {"timeHours": 120.0, "finalTotalPorosityPct": 30.95, "radialDensityGcm3": [
+        "target": {"timeHours": 120.0, "finalTotalPorosityPct": 30.95, "meanDensityGcm3": 1.45005, "radialDensityGcm3": [
             {"radiusMm": 5.0, "densityGcm3": 1.55, "simulationDensityGcm3": 1.74},
             {"radiusMm": 15.0, "densityGcm3": 1.35, "simulationDensityGcm3": 1.60},
         ]},
@@ -515,6 +515,11 @@ def _evaluate_case_row(
     transient_target = meta["target"].get("transientDensityGcm3") or []
     if transient_target:
         target_density = float(transient_target[-1]["densityGcm3"])
+    elif meta["target"].get("meanDensityGcm3") is not None:
+        # Li's porosity values are reverse-engineered from the digitized radial
+        # density profile rather than independently measured. Keep the density
+        # target in the same basis instead of round-tripping through porosity.
+        target_density = float(meta["target"]["meanDensityGcm3"])
     else:
         # Porosity is a volume fraction, not a bulk-density measurement. Convert it
         # to deposited mass by adding only the pore-volume reduction times the
