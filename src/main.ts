@@ -794,7 +794,8 @@ function clearCurrentResultForConfigChange(): void {
   needsSceneReset = true;
   frameIndex = 0;
   playing = false;
-  element<HTMLButtonElement>('#play').innerHTML = `${icon('play')}<span>播放</span>`;
+  element<HTMLButtonElement>('#play').innerHTML = icon('play');
+  element('#result-meta').textContent = '未运行';
 }
 
 function applyConfigState(
