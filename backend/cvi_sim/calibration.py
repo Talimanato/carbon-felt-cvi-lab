@@ -8,7 +8,7 @@ from typing import Any, Callable, Literal, Optional
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .config import ArrangementObject, Config, generate_arrangement
+from .config import ArrangementObject, Config, KINETIC_MODEL_VERSION, generate_arrangement
 from .geometry import build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 from .runtime import SimulationCancelledError
 
@@ -332,7 +332,12 @@ def fit_kinetic_scale(
     else:
         quality = "poor-fit-do-not-use-quantitatively"
 
-    final_config = Config(**{**raw, "kineticScale": best["scale"], "kineticScaleSource": "calibrated"})
+    final_config = Config(**{
+        **raw,
+        "kineticScale": best["scale"],
+        "kineticScaleSource": "calibrated",
+        "kineticScaleModelVersion": KINETIC_MODEL_VERSION,
+    })
     warnings = [
         "单参数 kineticScale 只能在相近炉型、温度、压力、流量和碳毡结构内使用，不能外推为通用动力学常数",
         "若论文缺少炉膛/装填尺寸、流量换算、初始密度和增重曲线，拟合结果会吸收几何与边界条件误差",
@@ -349,6 +354,7 @@ def fit_kinetic_scale(
     return {
         "status": "ok",
         "kineticScale": round(float(best["scale"]), 5),
+        "kineticScaleModelVersion": KINETIC_MODEL_VERSION,
         "quality": quality,
         "objective": round(float(best["cost"]), 6),
         "rmseG": round(rmse_g, 4),
