@@ -59,6 +59,20 @@ test('axis-aligned rectangular pieces are constrained by actual corners rather t
   assert.ok(!result.issues.some(issue => issue.objectId === felt.id && issue.message.includes('水平位置')));
 });
 
+test('rotated rectangular pieces are constrained using rotated corners', () => {
+  const objects = generateArrangement(DEFAULT);
+  const felt = objects.find(item => item.role === 'porous')!;
+  felt.shape = 'box';
+  felt.width = 8;
+  felt.depth = 40;
+  delete felt.diameter;
+  const moved = moveArrangementObject(objects, felt.id, { x: 283, z: 0, rotationY: 45 });
+  const result = constrainArrangement(moved, DEFAULT);
+  const constrained = result.objects.find(item => item.id === felt.id)!;
+  assert.ok(Math.abs(constrained.x) < Math.abs(moved.find(item => item.id === felt.id)!.x));
+  assert.ok(result.issues.some(issue => issue.objectId === felt.id && issue.message.includes('水平位置')));
+});
+
 
 test('serialized arrangements are validated before use', () => {
   const valid = sanitizeArrangement(generateArrangement(DEFAULT));
