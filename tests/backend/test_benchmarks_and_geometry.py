@@ -525,3 +525,12 @@ def test_creck_surface_activation_h2_competition():
     assert zero == pytest.approx(1.0)
     assert low == pytest.approx(0.861, abs=0.005)
     assert high == pytest.approx(0.713, abs=0.005)
+
+
+def test_li_flow_matches_reported_inlet_velocity():
+    cfg = benchmarks._benchmark_config("li2006-felt-h2-0kpa")
+    area_m2 = math.pi * (0.025**2 - 0.020**2)
+    q_hot_m3s = 0.45 * area_m2
+    q_slm = q_hot_m3s * (20.0 / 101.325) * (273.15 / 1368.0) * 60000.0
+    assert q_slm == pytest.approx(0.752, rel=0.01)
+    assert cfg.flow == pytest.approx(q_slm, rel=0.01)

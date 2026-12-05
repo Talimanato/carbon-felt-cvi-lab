@@ -237,7 +237,10 @@ def _li2006_config(case_id: str) -> Config:
         fraction=methane_fraction,
         temperature=1095.0,
         pressure=total_pressure,
-        flow=0.5,
+        # Li/Norinaga/Deutschmann report an inlet velocity of 0.45 m/s for the
+        # same annular reactor. For R=25 mm / felt R=20 mm at 1368 K and 20 kPa
+        # this is about 0.752 SLM; using 0.5 SLM was an unnecessary proxy.
+        flow=0.752,
         heatingMode="resistance",
         solverMode="axisymmetric",
         gridResolution="standard",
@@ -319,8 +322,7 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
     },
     {
         "id": "li2006-felt-h2-0kpa",
-        "paper": "Li, Norinaga & Deutschmann, Composites Science and Technology 68 (2008) 1097–1104",
-        "doi": "10.1016/j.compscitech.2007.07.007",
+        "paper": "Li, Norinaga & Deutschmann, ECCOMAS CFD 2006, Modelling and simulation of materials synthesis",
         "evidenceLevel": "quantitative-spatial-endpoint-digitized-proxy",
         "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
         "conditions": {"temperatureC": 1095.0, "pressureKPa": 20.0, "gas": "pure CH4", "durationHours": 120.0},
@@ -328,12 +330,11 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
             {"radiusMm": 5.0, "densityGcm3": 1.85},
             {"radiusMm": 15.0, "densityGcm3": 1.88},
         ]},
-        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量未印在可访问文本中，0.5 SLM 是代理；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
+        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量按同反应器 0.45 m/s 入口速度换算为约 0.752 SLM；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
     },
     {
         "id": "li2006-felt-h2-4kpa",
-        "paper": "Li, Norinaga & Deutschmann, Composites Science and Technology 68 (2008) 1097–1104",
-        "doi": "10.1016/j.compscitech.2007.07.007",
+        "paper": "Li, Norinaga & Deutschmann, ECCOMAS CFD 2006, Modelling and simulation of materials synthesis",
         "evidenceLevel": "quantitative-spatial-endpoint-digitized-proxy",
         "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
         "conditions": {"temperatureC": 1095.0, "pressureKPa": 24.0, "gas": "20 kPa CH4 + 4 kPa H2", "durationHours": 120.0},
@@ -341,12 +342,11 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
             {"radiusMm": 5.0, "densityGcm3": 1.84},
             {"radiusMm": 15.0, "densityGcm3": 1.76},
         ]},
-        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量未印在可访问文本中，0.5 SLM 是代理；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
+        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量按同反应器 0.45 m/s 入口速度换算为约 0.752 SLM；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
     },
     {
         "id": "li2006-felt-h2-10kpa",
-        "paper": "Li, Norinaga & Deutschmann, Composites Science and Technology 68 (2008) 1097–1104",
-        "doi": "10.1016/j.compscitech.2007.07.007",
+        "paper": "Li, Norinaga & Deutschmann, ECCOMAS CFD 2006, Modelling and simulation of materials synthesis",
         "evidenceLevel": "quantitative-spatial-endpoint-digitized-proxy",
         "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
         "conditions": {"temperatureC": 1095.0, "pressureKPa": 30.0, "gas": "20 kPa CH4 + 10 kPa H2", "durationHours": 120.0},
@@ -354,7 +354,7 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
             {"radiusMm": 5.0, "densityGcm3": 1.55},
             {"radiusMm": 15.0, "densityGcm3": 1.35},
         ]},
-        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量未印在可访问文本中，0.5 SLM 是代理；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
+        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量按同反应器 0.45 m/s 入口速度换算为约 0.752 SLM；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
     },
 ]
 
