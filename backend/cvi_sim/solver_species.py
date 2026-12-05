@@ -109,7 +109,7 @@ GRI_METHANE_PRESSURE_EXPONENT = 0.65066902
 # initiation rate [1/s]. The value is a reduced-order calibration placeholder for
 # the surface/radical-assisted methane consumption reported by Hu et al. (2019);
 # it is intentionally separate from the validated C2/PAH deposition constants.
-METHANE_SURFACE_ACTIVATION_VELOCITY_1343 = 1.0e-4
+METHANE_SURFACE_ACTIVATION_VELOCITY_1343 = 0.5e-4
 METHANE_SURFACE_ACTIVATION_EA = 450000.0  # J/mol, methane C-H activation scale
 
 
@@ -161,6 +161,7 @@ def _reaction_rates(
 
     if config.gas == "propane":
         k_g1 = 5.5e9 * np.exp(-225000.0 / rt)
+        k_g1_surface = np.zeros_like(T)
         n_c1 = 3.0
         nu_c2_from_1 = 1.5
         nu_h2_from_1 = 2.5
@@ -176,7 +177,9 @@ def _reaction_rates(
             v_act = METHANE_SURFACE_ACTIVATION_VELOCITY_1343 * np.exp(
                 METHANE_SURFACE_ACTIVATION_EA / R_GAS * (1.0 / 1343.0 - 1.0 / T)
             )
-            k_g1 = k_g1 + activation_scale * v_act * micro.s_v * porous_mask
+            k_g1_surface = activation_scale * v_act * micro.s_v * porous_mask
+        else:
+            k_g1_surface = np.zeros_like(T)
         n_c1 = 1.0
         nu_c2_from_1 = 0.5
         nu_h2_from_1 = 1.0
@@ -218,6 +221,7 @@ def _reaction_rates(
 
     return {
         "k_g1": k_g1,
+        "k_g1_surface": k_g1_surface,
         "k_g2": k_g2,
         "y_c2h2": y_c2h2,
         "n_c1": n_c1,
@@ -476,10 +480,11 @@ def solve_species_2d(
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
         effectiveness = terms["eta2"]
 
-        sink_1 = void * kin["k_g1"] * i_h2_gas + terms["surf1"] * kin["k_s1"]
+        k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) * i_h2_gas
+        sink_1 = k1_eff + terms["surf1"] * kin["k_s1"]
         c1 = solve_scalar_2d(0, np.zeros((ny, nr)), sink_1, c1_in)
 
-        src_2 = void * kin["nu_c2_from_1"] * kin["k_g1"] * i_h2_gas * c1
+        src_2 = kin["nu_c2_from_1"] * k1_eff * c1
         sink_2 = void * kin["k_g2"] + terms["surf2"] * kin["k_s2"]
         c2 = solve_scalar_2d(1, src_2, sink_2, 0.0)
 
@@ -497,7 +502,7 @@ def solve_species_2d(
         c3 = solve_scalar_2d(2, src_3, sink_3, 0.0)
 
         src_4 = (
-            void * kin["nu_h2_from_1"] * kin["k_g1"] * i_h2_gas * c1
+            kin["nu_h2_from_1"] * k1_eff * c1
             + void * (kin["y_c2h2"] * kin["k_g2"] * c2 if config.gas == "methane" else 0.0)
             + terms["surf1"] * kin["nu_h2_surf1"] * kin["k_s1"] * c1
             + terms["surf2"] * kin["nu_h2_surf_c2"] * kin["k_s2"] * c2
@@ -718,10 +723,11 @@ def solve_species_3d(
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
         effectiveness = terms["eta2"]
 
-        sink_1 = void * kin["k_g1"] * i_h2_gas + terms["surf1"] * kin["k_s1"]
+        k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) * i_h2_gas
+        sink_1 = k1_eff + terms["surf1"] * kin["k_s1"]
         c1 = solve_scalar_3d(0, np.zeros((nz, ny, nx)), sink_1, c1_in, c1)
 
-        src_2 = void * kin["nu_c2_from_1"] * kin["k_g1"] * i_h2_gas * c1
+        src_2 = kin["nu_c2_from_1"] * k1_eff * c1
         sink_2 = void * kin["k_g2"] + terms["surf2"] * kin["k_s2"]
         c2 = solve_scalar_3d(1, src_2, sink_2, 0.0, c2)
 
@@ -739,7 +745,7 @@ def solve_species_3d(
         c3 = solve_scalar_3d(2, src_3, sink_3, 0.0, c3)
 
         src_4 = (
-            void * kin["nu_h2_from_1"] * kin["k_g1"] * i_h2_gas * c1
+            kin["nu_h2_from_1"] * k1_eff * c1
             + void * (kin["y_c2h2"] * kin["k_g2"] * c2 if config.gas == "methane" else 0.0)
             + terms["surf1"] * kin["nu_h2_surf1"] * kin["k_s1"] * c1
             + terms["surf2"] * kin["nu_h2_surf_c2"] * kin["k_s2"] * c2
