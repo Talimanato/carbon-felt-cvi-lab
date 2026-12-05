@@ -334,7 +334,21 @@ def test_narrow_annular_heater_keeps_centerline_bore_open():
     center_ix = int(np.argmin(np.abs(grid.x_centers)))
     center_iz = int(np.argmin(np.abs(grid.z_centers)))
     mid_y = grid.region.shape[1] // 2
-    assert grid.region[center_iz, mid_y, center_ix] == GAS
+    bore_pos = (center_iz, center_ix)
+    assert grid.region[bore_pos[0], mid_y, bore_pos[1]] == GAS
+    from collections import deque
+    passable = grid.region[:, mid_y, :] == GAS
+    seen = np.zeros_like(passable)
+    queue = deque([bore_pos])
+    seen[bore_pos] = True
+    while queue:
+        iz, ix = queue.popleft()
+        for dz, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            jz, jx = iz + dz, ix + dx
+            if 0 <= jz < passable.shape[0] and 0 <= jx < passable.shape[1] and passable[jz, jx] and not seen[jz, jx]:
+                seen[jz, jx] = True
+                queue.append((jz, jx))
+    assert not (seen[0].any() or seen[-1].any() or seen[:, 0].any() or seen[:, -1].any())
 
 
 def test_zero_inner_diameter_annular_heater_is_filled_not_hollow():
