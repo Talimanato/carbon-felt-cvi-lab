@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT, LAYOUT_NAMES, createCells, simulate, validateConfig, SOLID_DENSITY, SECTORS, type Config, type Layout } from '../src/model.ts';
+import { CURRENT_KINETIC_MODEL_VERSION, DEFAULT, LAYOUT_NAMES, createCells, simulate, validateConfig, SOLID_DENSITY, SECTORS, type Config, type Layout } from '../src/model.ts';
 
 test('deposited mass matches volume-weighted density gain and never exceeds supplied carbon', () => {
   for (const route of ['bottom', 'top', 'side'] as const) {
@@ -148,7 +148,12 @@ test('kinetic calibration factor scales offline densification without breaking c
   assert.ok(high.gain <= high.suppliedCarbon + 1e-7);
 });
 
-test('kinetic scale provenance is validated and preserved', () => {
-  assert.equal(validateConfig({ ...DEFAULT, kineticScaleSource: 'calibrated' }).kineticScaleSource, 'calibrated');
+test('kinetic scale provenance is validated and legacy methane calibration is downgraded', () => {
+  assert.equal(validateConfig({ ...DEFAULT, kineticScaleSource: 'calibrated' }).kineticScaleSource, 'manual');
+  assert.equal(validateConfig({
+    ...DEFAULT,
+    kineticScaleSource: 'calibrated',
+    kineticScaleModelVersion: CURRENT_KINETIC_MODEL_VERSION,
+  }).kineticScaleSource, 'calibrated');
   assert.throws(() => validateConfig({ ...DEFAULT, kineticScaleSource: 'invented' }), /不支持的选项/);
 });

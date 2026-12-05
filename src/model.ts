@@ -53,6 +53,7 @@ export interface Config {
   sensorAccuracy: number;
   kineticScale: number;
   kineticScaleSource: KineticScaleSource;
+  kineticScaleModelVersion: string;
   solverMode: SolverMode;
   macroSteps: number;
   gridResolution: GridResolution;
@@ -308,6 +309,7 @@ export interface CalibrationPointResult {
 export interface CalibrationResult {
   status: string;
   kineticScale: number;
+  kineticScaleModelVersion?: string;
   quality: 'narrow-window-calibrated' | 'approximate-calibrated' | 'poor-fit-do-not-use-quantitatively' | string;
   objective: number;
   rmseG: number;
@@ -350,7 +352,7 @@ export const DEFAULT: Config = {
   inletX: 0, inletY: 0, inletZ: 0, outletX: 0, outletY: 0, outletZ: 0,
   sensor1X: 234, sensor1Y: 0, sensor1Z: 0,
   sensor2X: 0, sensor2Y: 0, sensor2Z: 0,
-  sensor3X: 0, sensor3Y: 130, sensor3Z: 0, kineticScale: 1, kineticScaleSource: 'nominal',
+  sensor3X: 0, sensor3Y: 130, sensor3Z: 0, kineticScale: 1, kineticScaleSource: 'nominal', kineticScaleModelVersion: 'legacy',
   solverMode: 'auto', macroSteps: 8, gridResolution: 'standard',
 };
 
@@ -471,6 +473,8 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   sensor3X: [-700, 700], sensor3Y: [-1000, 1000], sensor3Z: [-700, 700],
 };
 
+export const CURRENT_KINETIC_MODEL_VERSION = 'methane-li2008-split-v1';
+
 export function validateConfig(value: unknown): Config {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('工况数据格式无效');
   const supplied = value as Record<string, unknown>;
@@ -495,6 +499,9 @@ export function validateConfig(value: unknown): Config {
     || !['fast', 'standard', 'fine'].includes(config.gridResolution)
     || !['nominal', 'manual', 'calibrated'].includes(config.kineticScaleSource)) {
     throw new Error('工况中含有不支持的选项');
+  }
+  if (config.gas === 'methane' && config.kineticScaleSource === 'calibrated' && config.kineticScaleModelVersion !== CURRENT_KINETIC_MODEL_VERSION) {
+    config.kineticScaleSource = 'manual';
   }
   if (loadingHeight(config) * 100 > config.height * 82) {
     throw new Error('装填高度超出炉膛有效区域，请减少层数、厚度或层间距');

@@ -488,6 +488,20 @@ def test_li_surface_constants_and_surface_assisted_methane_activation_are_distin
     assert float(rates["k_s2"][0, 0]) == pytest.approx(8.74e-5, rel=0.01)
     assert float(rates["k_s5"][0, 0]) == pytest.approx(2.09e-4, rel=0.01)
     assert float(rates["k_s3"][0, 0]) == pytest.approx(2.44e-3, rel=0.01)
-    porous_rate = float(rates["k_g1"][0, 0])
+    surface_rate = float(rates["k_g1_surface"][0, 0])
     rates_free = _reaction_rates(cfg, T, micro, np.zeros_like(T), np.array([[False]]))
-    assert porous_rate > 10.0 * float(rates_free["k_g1"][0, 0])
+    assert surface_rate > 10.0 * float(rates["k_g1"][0, 0])
+    assert float(rates_free["k_g1_surface"][0, 0]) == 0.0
+
+
+def test_legacy_methane_calibration_is_downgraded_to_manual_provenance():
+    from backend.cvi_sim.config import KINETIC_MODEL_VERSION
+    legacy = Config(gas="methane", kineticScale=0.4, kineticScaleSource="calibrated")
+    assert legacy.kineticScaleSource == "manual"
+    current = Config(
+        gas="methane",
+        kineticScale=0.4,
+        kineticScaleSource="calibrated",
+        kineticScaleModelVersion=KINETIC_MODEL_VERSION,
+    )
+    assert current.kineticScaleSource == "calibrated"

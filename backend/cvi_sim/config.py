@@ -15,6 +15,9 @@ GridResolution = Literal["fast", "standard", "fine"]
 KineticScaleSource = Literal["nominal", "manual", "calibrated"]
 
 
+KINETIC_MODEL_VERSION = "methane-li2008-split-v1"
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -77,6 +80,10 @@ class Config(BaseModel):
     # factor instead of silently treating the nominal constants as universal truth.
     kineticScale: float = Field(default=1.0, ge=0.02, le=50.0)
     kineticScaleSource: KineticScaleSource = "nominal"
+    # Version of the heterogeneous mechanism used when a coefficient was calibrated.
+    # Saved cases without this field predate the Li split-species/no-direct-methane
+    # mechanism and must not keep the misleading "calibrated" provenance.
+    kineticScaleModelVersion: str = "legacy"
     # Multiplier on the literature ratio-inhibition coefficients a_i in
     # I_i=a_i/(a_i+[H2]/[precursor]). Values below 1 strengthen hydrogen inhibition;
     # values above 1 weaken it. This is a literature-uncertainty parameter, not a
@@ -99,6 +106,15 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def validate_loading_height(self) -> "Config":
+        if (
+            self.gas == "methane"
+            and self.kineticScaleSource == "calibrated"
+            and self.kineticScaleModelVersion != KINETIC_MODEL_VERSION
+        ):
+            # Preserve the numeric coefficient as an explicit manual tuning value, but
+            # do not present an old-model inverse fit as calibration of the current
+            # split-species methane mechanism.
+            self.kineticScaleSource = "manual"
         if self.initialDensity / self.fiberDensity >= 0.92:
             raise ValueError("初始密度相对纤维骨架密度过高，初始孔隙率必须至少保留 8%")
         if loading_height(self) * 100.0 > self.height * 82.0:

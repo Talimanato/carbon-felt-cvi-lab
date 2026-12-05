@@ -169,7 +169,7 @@ function thermalAndSolverControls(config: Config): string {
       ${select(config, '网格密度', 'gridResolution', [['fast', '快速 (粗网)'], ['standard', '均衡 (推荐)'], ['fine', '精细 (高分辨)']])}
       ${numeric(config, '双向耦合步数', 'macroSteps', '步', 2, 16, 1)}
       ${numeric(config, '沉积动力学系数', 'kineticScale', '×', 0.02, 50, 0.01)}
-    </div><input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/>`;
+    </div><input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/><input type="hidden" name="kineticScaleModelVersion" value="${config.kineticScaleModelVersion}"/>`;
 
   const sensors = `<div class="field-grid">
       ${select(config, '传感器布点', 'sensorLayout', [['none', '不启用'], ['wall', '炉壁三点'], ['load', '装填芯部'], ['distributed', '壁面 + 芯部六点'], ['custom', '自定义三点']])}
