@@ -147,9 +147,10 @@ export function renderApp(config: Config): void {
         <button id="toggle-sensors" class="icon-button is-active" type="button" title="显示/隐藏三维热电偶探针" aria-pressed="true">${icon('thermometer')}</button>
         <div class="sub-tabs glass" id="species-subbar" hidden>
           <button type="button" data-species="c1" class="active">前驱体</button>
-          <button type="button" data-species="c2">C₂</button>
+          <button type="button" data-species="c2">C₂H₄</button>
           <button type="button" data-species="c3">PAH</button>
           <button type="button" data-species="c4">H₂</button>
+          <button type="button" data-species="c5">C₂H₂</button>
           <button type="button" data-species="thiele">Thiele Φ</button>
         </div>
         <div class="sub-tabs glass" id="em-subbar" hidden>

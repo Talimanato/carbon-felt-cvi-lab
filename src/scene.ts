@@ -31,7 +31,7 @@ import {
 } from './scene-textures';
 
 export type ViewMode = 'density' | 'porosity' | 'temperature' | 'pressure' | 'species' | 'magnetic' | 'flow';
-export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'thiele';
+export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'thiele';
 export type EmView = 'b' | 'j' | 'q';
 export type RenderStyle = 'scientific' | 'realistic';
 export type SliceAxis = 'none' | 'xy' | 'zy' | 'xz';
@@ -199,9 +199,10 @@ export function fieldBounds(
     }
     const labels: Record<Exclude<SpeciesView, 'thiele'>, string> = {
       c1: `${cfg.gas} 前驱体浓度 (mol%)`,
-      c2: 'C₂ 活跃中间体浓度 (mol%)',
+      c2: 'C₂H₄ 乙烯中间体浓度 (mol%)',
       c3: 'PAH 芳烃组分浓度 (mol%)',
       c4: '副产 H₂ 浓度 (mol%)',
+      c5: 'C₂H₂ 乙炔中间体浓度 (mol%)',
     };
     let maxV = speciesView === 'c1' ? Math.max(5, cfg.fraction) : 15;
     const stages =
@@ -211,7 +212,9 @@ export function fieldBounds(
           ? voxel?.c2Stages
           : speciesView === 'c3'
             ? voxel?.c3Stages
-            : voxel?.c4Stages;
+            : speciesView === 'c4'
+              ? voxel?.c4Stages
+              : voxel?.c5Stages;
     const arr = pickStageArray(stages, frameIndex);
     if (arr) {
       const q = sampleQuantiles(arr, [0.98], v => v > 0);
@@ -912,7 +915,7 @@ export class FurnaceScene {
         activeLabel = 'Thiele Φ';
         activeValue = activeNum.toFixed(3);
       } else {
-        const spNames: Record<string, string> = { c1: '前驱体', c2: 'C₂', c3: 'PAH', c4: 'H₂' };
+        const spNames: Record<string, string> = { c1: '前驱体', c2: 'C₂H₄', c3: 'PAH', c4: 'H₂', c5: 'C₂H₂' };
         activeLabel = spNames[this.speciesView] ?? '组分';
         activeValue = `${activeNum.toFixed(2)} %`;
       }
@@ -2168,6 +2171,7 @@ export class FurnaceScene {
         if (this.speciesView === 'c2') return voxel.c2Stages;
         if (this.speciesView === 'c3') return voxel.c3Stages;
         if (this.speciesView === 'c4') return voxel.c4Stages;
+        if (this.speciesView === 'c5') return voxel.c5Stages;
         return voxel.thieleStages;
       }
       if (this.lastMode === 'magnetic') {
@@ -2194,10 +2198,10 @@ export class FurnaceScene {
         let val = range.min;
 
         if (useNativeSlice2d && s2d) {
-          const arrLo = s2d.stages[s2dLo][fieldKey];
+          const arrLo = s2d.stages[s2dLo][fieldKey] ?? new Float32Array(s2d.nx * s2d.ny);
           const valLo = sampleSliceBilinear(arrLo, s2d.nx, s2d.ny, uNorm, vNorm);
           if (s2dLo !== s2dHi && s2dAlpha > 1e-4) {
-            const arrHi = s2d.stages[s2dHi][fieldKey];
+            const arrHi = s2d.stages[s2dHi][fieldKey] ?? new Float32Array(s2d.nx * s2d.ny);
             const valHi = sampleSliceBilinear(arrHi, s2d.nx, s2d.ny, uNorm, vNorm);
             val = valLo * (1 - s2dAlpha) + valHi * s2dAlpha;
           } else {

@@ -175,6 +175,8 @@ def test_tube_subgrid_profile_and_effectiveness_are_reported():
     assert max(profile["densities"]) >= min(profile["densities"])
     effectiveness = result["frames"][-1]["diagnostics"]["meanSubgridEffectiveness"]
     assert 0.0 < effectiveness <= 1.0
+    assert len(result["voxel"]["c5StagesB64"]) >= 2
+    assert "c5" in result["slice2d"]["stages"][-1]
 
 
 def test_tang_microstructure_surface_area_and_diffusivity_are_literature_consistent():

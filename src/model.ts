@@ -10,7 +10,7 @@ export type SensorLayout = 'none' | 'wall' | 'load' | 'distributed' | 'custom';
 export type SolverMode = 'auto' | 'axisymmetric' | '3d';
 export type GridResolution = 'fast' | 'standard' | 'fine';
 export type KineticScaleSource = 'nominal' | 'manual' | 'calibrated';
-export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4';
+export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'c5';
 
 export interface Config {
   diameter: number;
@@ -139,6 +139,7 @@ export interface VoxelFields {
   c2Stages?: Float32Array[];
   c3Stages?: Float32Array[];
   c4Stages?: Float32Array[];
+  c5Stages?: Float32Array[];
   thieleStages?: Float32Array[];
   speedStages?: Float32Array[];
   pressureStages?: Float32Array[];
@@ -156,6 +157,7 @@ export interface Slice2DFieldSet {
   c2: Float32Array;
   c3: Float32Array;
   c4: Float32Array;
+  c5?: Float32Array;
   thiele: Float32Array;
   speed: Float32Array;
   pressure: Float32Array;
