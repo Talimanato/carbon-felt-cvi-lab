@@ -18,6 +18,7 @@ ELECTRODE_TOP = 6
 ELECTRODE_BOT = 7
 DISTRIBUTOR = 8
 CONDUCTIVE_SPACER = 9
+GRATE = 10
 
 
 def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -> bool:
@@ -27,12 +28,25 @@ def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -
         return False
     if config.route == "side":
         return False
-    if config.layout in ("rack", "staggered"):
+    if any(abs(v) > 1.0e-9 for v in (config.inletX, config.inletZ, config.outletX, config.outletZ)):
+        return False
+    if config.layout in ("rack", "staggered", "tube"):
         return False
     porous_items = [item for item in arrangement if item.role == "porous"]
     if not porous_items:
         return False
     for item in porous_items:
+        if item.shape not in ("cylinder", "annulus"):
+            return False
+        if math.hypot(item.x, item.z) > 1.0:
+            return False
+
+    # Auto mode must not silently erase real furnace hardware. Posts, discrete heater tubes,
+    # and grate spokes are intentionally non-axisymmetric; treating them as rings in RZ would
+    # change both the flow obstacle area and the conductive support paths. They can still be
+    # approximated only when the user explicitly selects the reduced axisymmetric solver.
+    hardware = [item for item in arrangement if item.role != "porous"]
+    for item in hardware:
         if item.shape not in ("cylinder", "annulus"):
             return False
         if math.hypot(item.x, item.z) > 1.0:
@@ -162,7 +176,7 @@ def build_axisymmetric_grid(
         if item.shape == "box":
             r_out = math.hypot(item.width or 0.0, item.depth or 0.0) / 2000.0
         y0 = item.y / 1000.0
-        t_m = (item.thickness or config.thickness) / 1000.0
+        t_m = (item.height or item.thickness or config.thickness) / 1000.0
         y_lo_item, y_hi_item = y0 - t_m / 2.0, y0 + t_m / 2.0
 
         # Exact vertical and radial-area overlap fractions
@@ -184,6 +198,23 @@ def build_axisymmetric_grid(
         region[mask] = POROUS
         owner_layer[mask] = layer_idx
 
+    # Axisymmetric solid annular shells/sleeves supplied in the arrangement.
+    for item in objects:
+        if item.role != "solid" or item.shape != "annulus" or item.height is None:
+            continue
+        r_out_s = (item.diameter or 0.0) / 2000.0
+        r_in_s = (item.innerDiameter or 0.0) / 2000.0
+        y0s = item.y / 1000.0
+        h_half = item.height / 2000.0
+        shell_mask = (
+            (np.abs(y_centers - y0s) <= h_half)[:, None]
+            & (r_centers >= r_in_s)[None, :]
+            & (r_centers <= r_out_s)[None, :]
+            & (region != POROUS)
+        )
+        region[shell_mask] = SOLID_GRAPHITE
+        solid_frac[shell_mask] = 1.0
+
     # Mode-specific furnace hardware
     load_h_m = loading_height(config) / 1000.0
     if config.heatingMode == "resistance":
@@ -204,8 +235,8 @@ def build_axisymmetric_grid(
         solid_frac[heater_mask] = 1.0
     elif config.heatingMode == "induction":
         # Graphite susceptor sleeve near inner wall, outside the load
-        r_sus_in = max(r_load_m + max(dr, 0.008), r_furnace - max(3.0 * dr, 0.026))
-        r_sus_out = min(r_furnace - dr * 0.4, r_sus_in + max(dr * 1.5, 0.014))
+        r_sus_in = max(r_load_m + max(dr, min(0.008, 0.12 * r_furnace)), r_furnace - max(3.0 * dr, min(0.026, 0.32 * r_furnace)))
+        r_sus_out = min(r_furnace - dr * 0.4, r_sus_in + max(dr * 1.5, min(0.014, 0.20 * r_furnace)))
         sus_r_mask = (r_centers >= r_sus_in) & (r_centers <= r_sus_out)
         if not np.any(sus_r_mask):
             ir_s = max(1, nr - 2)
@@ -322,15 +353,32 @@ def _horizontal_mask_3d(
         outer = (item.diameter or 0.0) / 2.0
         inner = (item.innerDiameter or 0.0) / 2.0
         bar = max((item.barWidth or 9.0) / 2.0, cell_dx * 0.35)
+        inside = radial <= outer + bar
         ring_hit = (np.abs(radial - outer) <= bar) | ((inner > 0.0) & (np.abs(radial - inner) <= bar))
-        return np.where(ring_hit & (radial <= outer + bar), 0.75, 0.0)
-    # grate-box perimeter frame
+        coverage = np.where(ring_hit & inside, 0.75, 0.0)
+        spokes = int(np.clip(item.spokes or 6, 1, 64))
+        for spoke in range(spokes):
+            angle = spoke * math.pi * (2.0 if inner > 0.0 else 1.0) / spokes
+            along = lx * math.cos(angle) + lz * math.sin(angle)
+            across = np.abs(-lx * math.sin(angle) + lz * math.cos(angle))
+            start = inner - bar if inner > 0.0 else -outer
+            spoke_hit = (across <= bar) & (along >= start) & inside
+            coverage = np.maximum(coverage, np.where(spoke_hit, 0.65 if inner > 0.0 else 0.45, 0.0))
+        return coverage
+    # grate-box perimeter frame plus the orthogonal load-bearing grid
     hw = (item.width or 0.0) / 2.0
     hd = (item.depth or 0.0) / 2.0
     bar = max((item.barWidth or 10.0) / 2.0, cell_dx * 0.35)
     in_bounds = (np.abs(lx) <= hw + bar) & (np.abs(lz) <= hd + bar)
     edge_hit = (np.abs(np.abs(lx) - hw) <= bar) | (np.abs(np.abs(lz) - hd) <= bar)
-    return np.where(in_bounds & edge_hit, 0.75, 0.0)
+    coverage = np.where(in_bounds & edge_hit, 0.75, 0.0)
+    for column in range(1, max(1, config.columns)):
+        x_line = -hw + item.width * column / max(1, config.columns)
+        coverage = np.maximum(coverage, np.where(in_bounds & (np.abs(lx - x_line) <= bar), 0.55, 0.0))
+    for row in range(1, max(1, config.rows)):
+        z_line = -hd + item.depth * row / max(1, config.rows)
+        coverage = np.maximum(coverage, np.where(in_bounds & (np.abs(lz - z_line) <= bar), 0.55, 0.0))
+    return coverage
 
 
 def build_3d_grid(
@@ -356,6 +404,24 @@ def build_3d_grid(
     pz_2d, px_2d = np.meshgrid(z_mm, x_mm, indexing="ij")  # (nz, nx)
     radial_2d = np.hypot(px_2d, pz_2d)
 
+    # Reserve the centerline bore of every annular heated tube before drawing
+    # any wall. Coarse-grid wall compensation for one tube must never occupy
+    # the distinct bore of an adjacent tube.
+    bore_reservations = []
+    for bore_item in objects:
+        if bore_item.role != "heater" or bore_item.shape != "annulus":
+            continue
+        bore_inner = max(((bore_item.innerDiameter if bore_item.innerDiameter is not None else max((bore_item.diameter or 18.0) - 2.0, 0.0)) / 2.0), 0.0)
+        if bore_inner <= 0.0:
+            continue
+        bore_dist = np.hypot(px_2d - bore_item.x, pz_2d - bore_item.z)
+        bore_mask = bore_dist < bore_inner
+        bore_dist_valid = np.where(radial_2d <= (config.diameter / 2.0), bore_dist, 1.0e9)
+        izb, ixb = np.unravel_index(np.argmin(bore_dist_valid), bore_dist_valid.shape)
+        bore_mask[izb, ixb] = True
+        bore_v_size = bore_item.thickness if bore_item.thickness is not None else (bore_item.height or 0.0)
+        bore_reservations.append((bore_mask, bore_item.y - bore_v_size / 2.0, bore_item.y + bore_v_size / 2.0))
+
     region = np.full((nz, ny, nx), GAS, dtype=np.int32)
     outside_2d = radial_2d > (config.diameter / 2.0)
     region[:, :, :] = np.where(outside_2d[:, None, :], OUTSIDE, GAS)
@@ -374,7 +440,10 @@ def build_3d_grid(
     # 2x2 subsampling in xz for smooth porous fractional occupancy
     sub_offsets = [-0.25 * dx_mm, 0.25 * dx_mm]
 
-    for item in objects:
+    # Solid blockers physically displace porous media when a coarse voxel
+    # straddles their interface. Rasterize porous items first so this precedence
+    # does not depend on user/import ordering.
+    for item in sorted(objects, key=lambda obj: 0 if obj.role == "porous" else 1):
         v_size = item.thickness if item.thickness is not None else (item.height or 0.0)
         if v_size <= 0.0:
             continue
@@ -400,9 +469,57 @@ def build_3d_grid(
             owner_layer[p_mask] = layer_idx
         elif item.role == "heater" and config.heatingMode == "resistance":
             rad_h = max((item.diameter or 18.0) / 2.0, dx_mm * 0.65)
-            h_cov = np.hypot(px_2d - item.x, pz_2d - item.z) <= rad_h
+            dist_h = np.hypot(px_2d - item.x, pz_2d - item.z)
+            h_cov = dist_h <= rad_h
+            if item.shape == "annulus":
+                item_y_min = item.y - v_size / 2.0
+                item_y_max = item.y + v_size / 2.0
+                reserved_bore_2d = np.zeros_like(radial_2d, dtype=bool)
+                for bore_mask, bore_y_min, bore_y_max in bore_reservations:
+                    if bore_y_min <= item_y_max and bore_y_max >= item_y_min:
+                        reserved_bore_2d |= bore_mask
+                # Mark every Cartesian cell whose horizontal square intersects the
+                # annular band. Point stencils can still miss a thin wall between
+                # samples; this closest/farthest radial test is conservative and
+                # therefore preserves closure on coarse grids.
+                outer_r = max((item.diameter or 18.0) / 2.0, 0.0)
+                inner_r = max(((item.innerDiameter if item.innerDiameter is not None else max((item.diameter or 18.0) - 2.0, 0.0)) / 2.0), 0.0)
+                rx = np.abs(px_2d - item.x)
+                rz = np.abs(pz_2d - item.z)
+                half_h = dx_mm / 2.0
+                nearest_x = np.maximum(rx - half_h, 0.0)
+                nearest_z = np.maximum(rz - half_h, 0.0)
+                min_radial = np.hypot(nearest_x, nearest_z)
+                max_radial = np.hypot(rx + half_h, rz + half_h)
+                h_cov = (min_radial <= outer_r) & (max_radial >= inner_r)
+                if inner_r > 0.0:
+                    # A cell whose center lies in the bore must remain permeable;
+                    # otherwise a narrow but real bore disappears entirely on a
+                    # coarse Cartesian grid. If the bore is narrower than one
+                    # cell, keep at least the nearest centerline cell open rather
+                    # than silently converting the tube into a solid plug.
+                    bore_center = dist_h < inner_r
+                    dist_bore = np.where(~outside_2d, dist_h, 1.0e9)
+                    iz_bore, ix_bore = np.unravel_index(np.argmin(dist_bore), dist_bore.shape)
+                    bore_center[iz_bore, ix_bore] = True
+                    cleared_wall = h_cov & bore_center
+                    h_cov &= ~bore_center
+                    # If the thin wall and bore fall into the same coarse cell,
+                    # opening the bore must not delete the wall. Displace that
+                    # unresolved wall fraction to the nearest outward neighbour;
+                    # this preserves an impermeable face-connected barrier while
+                    # keeping the physical centerline channel open.
+                    for izc, ixc in np.argwhere(cleared_wall):
+                        candidates = []
+                        for dzc, dxc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                            jzc, jxc = izc + dzc, ixc + dxc
+                            if 0 <= jzc < h_cov.shape[0] and 0 <= jxc < h_cov.shape[1] and not outside_2d[jzc, jxc] and not bore_center[jzc, jxc] and not reserved_bore_2d[jzc, jxc]:
+                                candidates.append((dist_h[jzc, jxc], jzc, jxc))
+                        if candidates:
+                            _, jzc, jxc = max(candidates)
+                            h_cov[jzc, jxc] = True
             if not np.any(h_cov & (~outside_2d)):
-                dist_2d = np.where(~outside_2d, np.hypot(px_2d - item.x, pz_2d - item.z), 1e9)
+                dist_2d = np.where(~outside_2d, np.abs(dist_h - max(rad_h - dx_mm * 0.5, 0.0)) if item.shape == "annulus" else dist_h, 1e9)
                 iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)
                 h_cov[iz_b, ix_b] = True
             h_mask = h_cov[:, None, :] & (y_overlap[None, :, None] > 0.2) & (region == GAS)
@@ -415,14 +532,45 @@ def build_3d_grid(
                 dist_2d = np.where(~outside_2d, np.hypot(px_2d - item.x, pz_2d - item.z), 1e9)
                 iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)
                 p_cov[iz_b, ix_b] = True
-            p_mask = p_cov[:, None, :] & (y_overlap[None, :, None] > 0.2) & (region == GAS)
+            p_mask = p_cov[:, None, :] & (y_overlap[None, :, None] > 0.2) & ((region == GAS) | (region == GRATE))
             region[p_mask] = SOLID_GRAPHITE
             solid_frac[p_mask] = 1.0
+        elif item.role == "solid":
+            cov = np.zeros((nz, nx), dtype=np.float64)
+            for ox in sub_offsets:
+                for oz in sub_offsets:
+                    cov += _horizontal_mask_3d(item, px_2d + ox, pz_2d + oz, config, dx_mm)
+            cov *= 0.25
+            frac_3d = cov[:, None, :] * y_overlap[None, :, None]
+            # Baffles/holder walls are impermeable flow blockers. When a coarse
+            # cell straddles the wall/felt interface, giving precedence to the
+            # porous phase would silently delete the wall and overestimate direct
+            # gas access; resolve that ambiguity in favor of the solid blocker.
+            can_overwrite = (region == GAS) | ((region == POROUS) if item.kind == "baffle" else False)
+            s_mask = (frac_3d > 0.05) & can_overwrite
+            is_grate = item.kind == "tray" and item.shape in ("grate-disc", "grate-box")
+            overwritten_porous = s_mask & (region == POROUS)
+            porous_frac[overwritten_porous] = 0.0
+            owner_layer[overwritten_porous] = -1
+            region[s_mask] = GRATE if is_grate else SOLID_GRAPHITE
+            solid_frac[s_mask] = np.maximum(solid_frac[s_mask], frac_3d[s_mask])
 
     r_load_m = config.diameter * config.loadingDiameter / 200000.0
     if config.heatingMode == "induction":
-        r_sus_in = max(r_load_m + max(dx, 0.008), r_furnace - max(2.2 * dx, 0.026))
-        r_sus_out = min(r_furnace - dx * 0.3, r_sus_in + max(dx * 1.2, 0.015))
+        # Scale the insulation gap and susceptor thickness to the actually
+        # available load-to-wall annulus. The fixed industrial spacing otherwise
+        # falls outside a lab-scale tube and silently deletes the susceptor.
+        annular_gap = max(r_furnace - r_load_m, 0.0)
+        inner_clear = min(max(dx, 0.008), 0.30 * annular_gap)
+        outer_clear = min(0.3 * dx, 0.15 * annular_gap)
+        nominal_thick = max(1.2 * dx, min(0.015, 0.45 * annular_gap))
+        r_sus_in = r_load_m + inner_clear
+        r_sus_out = min(r_furnace - outer_clear, r_sus_in + nominal_thick)
+        if r_sus_out - r_sus_in < 0.5 * dx:
+            r_sus_in = r_load_m + 0.20 * annular_gap
+            r_sus_out = r_furnace - 0.20 * annular_gap
+        if r_sus_out - r_sus_in < 0.4 * dx:
+            raise ValueError("炉膛与装填之间的环隙过小，无法布置三维感应石墨受感体")
         sus_xz = (radial_2d / 1000.0 >= r_sus_in) & (radial_2d / 1000.0 <= r_sus_out)
         sus_y = np.abs(y_centers) <= height * 0.42
         sus_mask = sus_xz[:, None, :] & sus_y[None, :, None] & (region == GAS)
@@ -455,34 +603,68 @@ def build_3d_grid(
     inlet_mask = np.zeros((nz, ny, nx), dtype=bool)
     outlet_mask = np.zeros((nz, ny, nx), dtype=bool)
     load_h_m = loading_height(config) / 1000.0
+    port_permeable = (
+        (region == GAS)
+        | (region == POROUS)
+        | (region == GRATE)
+        | (region == DISTRIBUTOR)
+        | (region == CONDUCTIVE_SPACER)
+    )
 
     if config.route in ("bottom", "top"):
         r_nozzle = max(1.5 * dx, 0.24 * r_furnace)
-        noz_xz = (radial_2d / 1000.0 <= r_nozzle) & (~outside_2d)
-        if not np.any(noz_xz):
-            noz_xz[nz // 2, nx // 2] = True
+        nozzle_mm = r_nozzle * 1000.0
+        radial_limit = config.diameter * 0.42
+        in_x = float(np.clip(config.inletX, -radial_limit, radial_limit))
+        in_z = float(np.clip(config.inletZ, -radial_limit, radial_limit))
+        out_x = float(np.clip(config.outletX, -radial_limit, radial_limit))
+        out_z = float(np.clip(config.outletZ, -radial_limit, radial_limit))
+        inlet_xz = ((px_2d - in_x) ** 2 + (pz_2d - in_z) ** 2 <= nozzle_mm ** 2) & (~outside_2d)
+        outlet_xz = ((px_2d - out_x) ** 2 + (pz_2d - out_z) ** 2 <= nozzle_mm ** 2) & (~outside_2d)
+        if not np.any(inlet_xz):
+            iz0 = int(np.argmin(np.abs(z_mm - in_z)))
+            ix0 = int(np.argmin(np.abs(x_mm - in_x)))
+            inlet_xz[iz0, ix0] = not outside_2d[iz0, ix0]
+        if not np.any(outlet_xz):
+            iz0 = int(np.argmin(np.abs(z_mm - out_z)))
+            ix0 = int(np.argmin(np.abs(x_mm - out_x)))
+            outlet_xz[iz0, ix0] = not outside_2d[iz0, ix0]
         if config.route == "bottom":
-            inlet_mask[:, 0, :] = noz_xz & (region[:, 0, :] == GAS)
-            outlet_mask[:, -1, :] = noz_xz & (region[:, -1, :] == GAS)
+            inlet_mask[:, 0, :] = inlet_xz & port_permeable[:, 0, :]
+            outlet_mask[:, -1, :] = outlet_xz & port_permeable[:, -1, :]
             y_dist = max(-height / 2.0 + 2.0 * dy, -load_h_m / 2.0 - config.thickness / 2000.0 - 0.04 * height)
             iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
         else:
-            inlet_mask[:, -1, :] = noz_xz & (region[:, -1, :] == GAS)
-            outlet_mask[:, 0, :] = noz_xz & (region[:, 0, :] == GAS)
+            inlet_mask[:, -1, :] = inlet_xz & port_permeable[:, -1, :]
+            outlet_mask[:, 0, :] = outlet_xz & port_permeable[:, 0, :]
             y_dist = min(height / 2.0 - 2.0 * dy, load_h_m / 2.0 + config.thickness / 2000.0 + 0.04 * height)
             iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
         dist_xz = (radial_2d / 1000.0 <= 0.86 * r_furnace) & (~outside_2d)
         region[:, iy_dist, :] = np.where(dist_xz & (region[:, iy_dist, :] == GAS), DISTRIBUTOR, region[:, iy_dist, :])
         inlet_area = float(np.sum(inlet_mask)) * dx * dz
     else:  # 'side' inlet on -x wall -> outlet on +x wall
-        in_z = np.abs(z_centers) <= max(1.5 * dz, 0.26 * r_furnace)
-        in_y = np.abs(y_centers) <= max(2.0 * dy, 0.30 * height)
-        # Find leftmost gas cell along x for each (z, y) in the port window
-        for iz in np.where(in_z)[0]:
-            for iy in np.where(in_y)[0]:
-                gas_xs = np.where(region[iz, iy, :] == GAS)[0]
-                if len(gas_xs) >= 2:
+        z_halfwidth = max(1.5 * dz, 0.26 * r_furnace)
+        y_halfwidth = max(2.0 * dy, 0.30 * height)
+        y_limit = max(0.0, height * 0.5 - y_halfwidth)
+        z_limit = max(0.0, r_furnace - z_halfwidth)
+        inlet_y_pos = float(np.clip(config.inletY / 1000.0, -y_limit, y_limit))
+        outlet_y_pos = float(np.clip(config.outletY / 1000.0, -y_limit, y_limit))
+        inlet_z_pos = float(np.clip(config.inletZ / 1000.0, -z_limit, z_limit))
+        outlet_z_pos = float(np.clip(config.outletZ / 1000.0, -z_limit, z_limit))
+        inlet_z = np.abs(z_centers - inlet_z_pos) <= z_halfwidth
+        inlet_y = np.abs(y_centers - inlet_y_pos) <= y_halfwidth
+        outlet_z = np.abs(z_centers - outlet_z_pos) <= z_halfwidth
+        outlet_y = np.abs(y_centers - outlet_y_pos) <= y_halfwidth
+        # Find leftmost/rightmost gas cells along x for independent port windows.
+        for iz in np.where(inlet_z)[0]:
+            for iy in np.where(inlet_y)[0]:
+                gas_xs = np.where(port_permeable[iz, iy, :])[0]
+                if len(gas_xs) >= 1:
                     inlet_mask[iz, iy, gas_xs[0]] = True
+        for iz in np.where(outlet_z)[0]:
+            for iy in np.where(outlet_y)[0]:
+                gas_xs = np.where(port_permeable[iz, iy, :])[0]
+                if len(gas_xs) >= 1:
                     outlet_mask[iz, iy, gas_xs[-1]] = True
         inlet_area = float(np.sum(inlet_mask)) * dy * dz
 

@@ -1,6 +1,8 @@
 import SimulationWorker from '#simulation-worker';
 import type { ArrangementObject } from './arrangement';
 import type {
+  CalibrationMetric,
+  CalibrationResult,
   Config,
   Simulation,
   SimulationProgress,
@@ -32,7 +34,11 @@ export interface BackendHealthStatus {
 }
 
 let requestId = 0;
-const pending = new Map<number, { resolve: (value: Simulation) => void; reject: (reason: Error) => void }>();
+const pending = new Map<number, {
+  resolve: (value: Simulation) => void;
+  reject: (reason: Error) => void;
+  onProgress?: (progress: SimulationProgress) => void;
+}>();
 let worker: Worker | null = null;
 
 function getWorker(): Worker {
@@ -41,6 +47,10 @@ function getWorker(): Worker {
     worker.onmessage = event => {
       const task = pending.get(event.data.id);
       if (!task) return;
+      if (event.data.progress) {
+        task.onProgress?.(event.data.progress);
+        return;
+      }
       pending.delete(event.data.id);
       if (event.data.error) task.reject(new Error(event.data.error));
       else task.resolve({ ...event.data.result, engine: 'worker-reduced' });
@@ -73,6 +83,7 @@ function hydrateBackendSimulation(raw: any): Simulation {
   const c2Stages = decodeStageList(raw.voxel?.c2StagesB64);
   const c3Stages = decodeStageList(raw.voxel?.c3StagesB64);
   const c4Stages = decodeStageList(raw.voxel?.c4StagesB64);
+  const c5Stages = decodeStageList(raw.voxel?.c5StagesB64);
   const porosityStages = decodeStageList(raw.voxel?.porosityStagesB64);
   const thieleStages = decodeStageList(raw.voxel?.thieleStagesB64);
   const speedStages = decodeStageList(raw.voxel?.speedStagesB64);
@@ -93,6 +104,7 @@ function hydrateBackendSimulation(raw: any): Simulation {
     c2: decodeBase64Float32(s.c2),
     c3: decodeBase64Float32(s.c3),
     c4: decodeBase64Float32(s.c4),
+    c5: decodeBase64Float32(s.c5),
     thiele: decodeBase64Float32(s.thiele),
     speed: decodeBase64Float32(s.speed),
     pressure: decodeBase64Float32(s.pressure),
@@ -140,6 +152,7 @@ function hydrateBackendSimulation(raw: any): Simulation {
       c2Stages,
       c3Stages,
       c4Stages,
+      c5Stages,
       thieleStages,
       speedStages,
       pressureStages,
@@ -159,6 +172,7 @@ function hydrateBackendSimulation(raw: any): Simulation {
     streamlinesStages: raw.streamlinesStages,
     thicknessProfiles: raw.thicknessProfiles,
     sensors: raw.sensors,
+    validation: raw.validation,
     diagnostics: raw.diagnostics,
   };
 }
@@ -186,10 +200,14 @@ export async function checkBackendHealth(): Promise<BackendHealthStatus> {
   }
 }
 
-export function calculateWorker(config: Config, arrangement?: ArrangementObject[]): Promise<Simulation> {
+export function calculateWorker(
+  config: Config,
+  arrangement?: ArrangementObject[],
+  onProgress?: (progress: SimulationProgress) => void,
+): Promise<Simulation> {
   return new Promise((resolve, reject) => {
     const id = ++requestId;
-    pending.set(id, { resolve, reject });
+    pending.set(id, { resolve, reject, onProgress });
     getWorker().postMessage({ id, config, arrangement });
   });
 }
@@ -200,6 +218,10 @@ function isUnreachableStatus(status: number): boolean {
 
 function isDirectApiErrorStatus(status: number): boolean {
   return status === 400 || status === 422 || status === 429 || status === 500;
+}
+
+function isProxyTransportFailure(resp: Response): boolean {
+  return resp.status === 500 && !(resp.headers.get('content-type') ?? '').includes('application/json');
 }
 
 function isAbortError(err: unknown): boolean {
@@ -281,11 +303,11 @@ export async function calculate(
         signal,
       });
 
-      if (isDirectApiErrorStatus(resp.status)) {
+      if (isProxyTransportFailure(resp)) {
+        fallbackToWorker = true;
+      } else if (isDirectApiErrorStatus(resp.status)) {
         throw await parseApiError(resp, `请求失败 (HTTP ${resp.status})`);
-      }
-
-      if (resp.ok && resp.body) {
+      } else if (resp.ok && resp.body) {
         const contentType = resp.headers.get('content-type') ?? '';
         if (contentType.includes('text/event-stream')) {
           const rawResult = await readSseEvents<unknown>(
@@ -328,10 +350,11 @@ export async function calculate(
         if (resp2.ok) {
           return hydrateBackendSimulation(await resp2.json());
         }
-        if (isDirectApiErrorStatus(resp2.status)) {
+        if (isProxyTransportFailure(resp2)) {
+          fallbackToWorker = true;
+        } else if (isDirectApiErrorStatus(resp2.status)) {
           throw await parseApiError(resp2, `后端求解失败 (HTTP ${resp2.status})`);
-        }
-        if (isUnreachableStatus(resp2.status)) {
+        } else if (isUnreachableStatus(resp2.status)) {
           fallbackToWorker = true;
         } else {
           throw await parseApiError(resp2, `后端响应异常 (HTTP ${resp2.status})`);
@@ -348,7 +371,34 @@ export async function calculate(
       }
     }
   }
-  return calculateWorker(config, arrangement);
+  return calculateWorker(config, arrangement, onProgress);
+}
+
+export async function runCalibration(
+  config: Config,
+  metric: CalibrationMetric,
+  rows: Array<{ timeHours: number; value: number; weight?: number }>,
+  arrangement?: ArrangementObject[],
+  signal?: AbortSignal,
+): Promise<CalibrationResult> {
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    throw new Error('离线单文件模式不支持论文数据标定，请启动 Python FVM 后端服务');
+  }
+  const points = rows.map(row => ({
+    timeHours: row.timeHours,
+    weight: row.weight ?? 1,
+    [metric]: row.value,
+  }));
+  const resp = await fetch('/api/calibrate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ config, arrangement, points, useFastSurrogate: true }),
+    signal,
+  });
+  if (!resp.ok) {
+    throw await parseApiError(resp, '论文实验数据标定失败');
+  }
+  return (await resp.json()) as CalibrationResult;
 }
 
 export async function runSweep(
@@ -404,4 +454,14 @@ export async function runSweep(
   }
 
   throw new Error('参数扫描响应不完整');
+}
+
+export async function runLiteratureValidation(fitSharedScale: boolean): Promise<any> {
+  const response = await fetch(`/api/validation/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fitSharedScale, gridResolution: 'standard', macroSteps: 2 }),
+  });
+  if (!response.ok) throw await parseApiError(response, '文献交叉验证失败');
+  return response.json();
 }

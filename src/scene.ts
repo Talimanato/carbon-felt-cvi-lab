@@ -31,7 +31,7 @@ import {
 } from './scene-textures';
 
 export type ViewMode = 'density' | 'porosity' | 'temperature' | 'pressure' | 'species' | 'magnetic' | 'flow';
-export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'thiele';
+export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'thiele';
 export type EmView = 'b' | 'j' | 'q';
 export type RenderStyle = 'scientific' | 'realistic';
 export type SliceAxis = 'none' | 'xy' | 'zy' | 'xz';
@@ -65,6 +65,26 @@ export interface FieldRange {
 }
 
 const SCALE = 1 / 600;
+
+function makeLabelSprite(text: string, color = '#dbeafe'): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256; canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgba(8, 15, 30, 0.72)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = 'rgba(125, 180, 255, 0.55)';
+  ctx.strokeRect(1, 1, canvas.width - 2, canvas.height - 2);
+  ctx.fillStyle = color;
+  ctx.font = '600 26px Inter, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+  const texture = new THREE.CanvasTexture(canvas);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
+  sprite.scale.set(0.13, 0.032, 1);
+  sprite.renderOrder = 20;
+  return sprite;
+}
+
 const WORKER_CELL_TEMP_BASE = 25;
 const SLICE_TEX_W = 96;
 const SLICE_TEX_H = 128;
@@ -179,9 +199,10 @@ export function fieldBounds(
     }
     const labels: Record<Exclude<SpeciesView, 'thiele'>, string> = {
       c1: `${cfg.gas} 前驱体浓度 (mol%)`,
-      c2: 'C₂ 活跃中间体浓度 (mol%)',
+      c2: 'C₂H₄ 乙烯中间体浓度 (mol%)',
       c3: 'PAH 芳烃组分浓度 (mol%)',
       c4: '副产 H₂ 浓度 (mol%)',
+      c5: 'C₂H₂ 乙炔中间体浓度 (mol%)',
     };
     let maxV = speciesView === 'c1' ? Math.max(5, cfg.fraction) : 15;
     const stages =
@@ -191,7 +212,9 @@ export function fieldBounds(
           ? voxel?.c2Stages
           : speciesView === 'c3'
             ? voxel?.c3Stages
-            : voxel?.c4Stages;
+            : speciesView === 'c4'
+              ? voxel?.c4Stages
+              : voxel?.c5Stages;
     const arr = pickStageArray(stages, frameIndex);
     if (arr) {
       const q = sampleQuantiles(arr, [0.98], v => v > 0);
@@ -535,7 +558,9 @@ export class FurnaceScene {
       0.08,
       40,
     );
-    this.camera.position.set(1.68, 0.88, 2.15);
+    const initialRadius = (this.config.diameter / 2) * SCALE;
+    const initialSpan = Math.max(initialRadius * 2.4, this.config.height * SCALE * 1.45, 1.4);
+    this.camera.position.set(initialSpan * 1.15, initialSpan * 0.58, initialSpan * 1.42);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
@@ -892,7 +917,7 @@ export class FurnaceScene {
         activeLabel = 'Thiele Φ';
         activeValue = activeNum.toFixed(3);
       } else {
-        const spNames: Record<string, string> = { c1: '前驱体', c2: 'C₂', c3: 'PAH', c4: 'H₂' };
+        const spNames: Record<string, string> = { c1: '前驱体', c2: 'C₂H₄', c3: 'PAH', c4: 'H₂', c5: 'C₂H₂' };
         activeLabel = spNames[this.speciesView] ?? '组分';
         activeValue = `${activeNum.toFixed(2)} %`;
       }
@@ -1253,34 +1278,41 @@ export class FurnaceScene {
     });
 
     const route = this.config.route;
+    const clampPortRadial = (value: number): number => Math.max(-r * 0.76, Math.min(r * 0.76, value * SCALE));
+    const clampPortY = (value: number): number => Math.max(-h * 0.20, Math.min(h * 0.20, value * SCALE));
     if (route === 'side') {
       const sidePipeGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.20, 20);
       sidePipeGeo.rotateZ(Math.PI / 2);
 
       const inletStub = new THREE.Mesh(sidePipeGeo, this.steelMat);
-      inletStub.position.set(-(outerR + 0.09), 0, 0);
+      inletStub.position.set(-(outerR + 0.09), clampPortY(this.config.inletY), clampPortRadial(this.config.inletZ));
       const inCollar = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.008, 10, 24), inletCollarMat);
       inCollar.rotation.y = Math.PI / 2;
-      inCollar.position.set(-(outerR + 0.02), 0, 0);
+      inCollar.position.set(-(outerR + 0.02), clampPortY(this.config.inletY), clampPortRadial(this.config.inletZ));
       const inCone = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.22, 24, 1, true), jetPlumeMat);
       inCone.rotation.z = Math.PI / 2;
-      inCone.position.set(-r + 0.11, 0, 0);
+      inCone.position.set(-r + 0.11, clampPortY(this.config.inletY), clampPortRadial(this.config.inletZ));
 
       const outletStub = new THREE.Mesh(sidePipeGeo, this.steelMat);
-      outletStub.position.set(outerR + 0.09, 0, 0);
+      outletStub.position.set(outerR + 0.09, clampPortY(this.config.outletY), clampPortRadial(this.config.outletZ));
       const outCollar = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.008, 10, 24), outletCollarMat);
       outCollar.rotation.y = Math.PI / 2;
-      outCollar.position.set(outerR + 0.02, 0, 0);
+      outCollar.position.set(outerR + 0.02, clampPortY(this.config.outletY), clampPortRadial(this.config.outletZ));
       const outCone = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.20, 24, 1, true), exhaustPlumeMat);
       outCone.rotation.z = -Math.PI / 2;
-      outCone.position.set(r - 0.10, 0, 0);
+      outCone.position.set(r - 0.10, clampPortY(this.config.outletY), clampPortRadial(this.config.outletZ));
 
-      this.shellGroup.add(inletStub, inCollar, inCone, outletStub, outCollar, outCone);
+      const inTag = makeLabelSprite('进气口', '#bbf7d0');
+      inTag.position.set(-(outerR + 0.13), clampPortY(this.config.inletY) + 0.045, clampPortRadial(this.config.inletZ));
+      const outTag = makeLabelSprite('出气口', '#fecaca');
+      outTag.position.set(outerR + 0.13, clampPortY(this.config.outletY) + 0.045, clampPortRadial(this.config.outletZ));
+      this.shellGroup.add(inletStub, inCollar, inCone, outletStub, outCollar, outCone, inTag, outTag);
     } else {
       const topStub = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.16, 20), this.steelMat);
-      topStub.position.set(0, h * 0.5 + flangeH + 0.08, 0);
+      const bottomIsInlet = route === 'bottom';
+      topStub.position.set(clampPortRadial(bottomIsInlet ? this.config.outletX : this.config.inletX), h * 0.5 + flangeH + 0.08, clampPortRadial(bottomIsInlet ? this.config.outletZ : this.config.inletZ));
       const botStub = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.15, 20), this.steelMat);
-      botStub.position.set(0, -(h * 0.5 + flangeH + 0.075), 0);
+      botStub.position.set(clampPortRadial(bottomIsInlet ? this.config.inletX : this.config.outletX), -(h * 0.5 + flangeH + 0.075), clampPortRadial(bottomIsInlet ? this.config.inletZ : this.config.outletZ));
       this.shellGroup.add(topStub, botStub);
 
       const isBottomIn = route === 'bottom';
@@ -1289,23 +1321,27 @@ export class FurnaceScene {
 
       const inCollar = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.008, 10, 28), inletCollarMat);
       inCollar.rotation.x = Math.PI / 2;
-      inCollar.position.set(0, inY, 0);
+      inCollar.position.set(clampPortRadial(this.config.inletX), inY, clampPortRadial(this.config.inletZ));
 
       const outCollar = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.008, 10, 28), outletCollarMat);
       outCollar.rotation.x = Math.PI / 2;
-      outCollar.position.set(0, outY, 0);
+      outCollar.position.set(clampPortRadial(this.config.outletX), outY, clampPortRadial(this.config.outletZ));
 
       // Flared blowing inlet jet cone inside inlet plenum + exhaust collector cone
       const jetLen = Math.min(0.24, h * 0.14);
       const inCone = new THREE.Mesh(new THREE.ConeGeometry(r * 0.34, jetLen, 28, 1, true), jetPlumeMat);
-      inCone.position.set(0, isBottomIn ? -h * 0.5 + jetLen * 0.5 : h * 0.5 - jetLen * 0.5, 0);
+      inCone.position.set(clampPortRadial(this.config.inletX), isBottomIn ? -h * 0.5 + jetLen * 0.5 : h * 0.5 - jetLen * 0.5, clampPortRadial(this.config.inletZ));
       if (isBottomIn) inCone.rotation.x = Math.PI; // Apex points into inlet throat, base flares upward into plenum
 
       const outCone = new THREE.Mesh(new THREE.ConeGeometry(r * 0.28, jetLen * 0.85, 28, 1, true), exhaustPlumeMat);
-      outCone.position.set(0, isBottomIn ? h * 0.5 - jetLen * 0.42 : -h * 0.5 + jetLen * 0.42, 0);
+      outCone.position.set(clampPortRadial(this.config.outletX), isBottomIn ? h * 0.5 - jetLen * 0.42 : -h * 0.5 + jetLen * 0.42, clampPortRadial(this.config.outletZ));
       if (!isBottomIn) outCone.rotation.x = Math.PI;
 
-      this.shellGroup.add(inCollar, outCollar, inCone, outCone);
+      const inTag = makeLabelSprite('进气口', '#bbf7d0');
+      inTag.position.set(clampPortRadial(this.config.inletX) + 0.055, inY, clampPortRadial(this.config.inletZ));
+      const outTag = makeLabelSprite('出气口', '#fecaca');
+      outTag.position.set(clampPortRadial(this.config.outletX) + 0.055, outY, clampPortRadial(this.config.outletZ));
+      this.shellGroup.add(inCollar, outCollar, inCone, outCone, inTag, outTag);
 
       // Perforated gas distributor baffle plate inside inlet plenum (mounted on 3 short standoffs to floor/lid)
       const distY = isBottomIn ? -h * 0.44 : h * 0.44;
@@ -1803,7 +1839,7 @@ export class FurnaceScene {
 
     if (!voxel) {
       if (mode === 'density') return this.lastFrame?.mean ?? cfg.initialDensity;
-      if (mode === 'porosity') return this.lastFrame?.porosity ?? (1 - cfg.initialDensity / 2.1) * 100;
+      if (mode === 'porosity') return this.lastFrame?.porosity ?? (1 - cfg.initialDensity / cfg.fiberDensity) * 100;
       if (mode === 'temperature') return cfg.temperature;
       return (range.min + range.max) * 0.5;
     }
@@ -1848,7 +1884,9 @@ export class FurnaceScene {
             ? voxel.c2Stages
             : this.speciesView === 'c3'
               ? voxel.c3Stages
-              : voxel.c4Stages;
+              : this.speciesView === 'c4'
+                ? voxel.c4Stages
+                : voxel.c5Stages;
       if (stages?.length) {
         return interpolateStageValue(stages, frameIdx, trilinear, 0);
       }
@@ -2137,6 +2175,7 @@ export class FurnaceScene {
         if (this.speciesView === 'c2') return voxel.c2Stages;
         if (this.speciesView === 'c3') return voxel.c3Stages;
         if (this.speciesView === 'c4') return voxel.c4Stages;
+        if (this.speciesView === 'c5') return voxel.c5Stages;
         return voxel.thieleStages;
       }
       if (this.lastMode === 'magnetic') {
@@ -2163,10 +2202,10 @@ export class FurnaceScene {
         let val = range.min;
 
         if (useNativeSlice2d && s2d) {
-          const arrLo = s2d.stages[s2dLo][fieldKey];
+          const arrLo = s2d.stages[s2dLo][fieldKey] ?? new Float32Array(s2d.nx * s2d.ny);
           const valLo = sampleSliceBilinear(arrLo, s2d.nx, s2d.ny, uNorm, vNorm);
           if (s2dLo !== s2dHi && s2dAlpha > 1e-4) {
-            const arrHi = s2d.stages[s2dHi][fieldKey];
+            const arrHi = s2d.stages[s2dHi][fieldKey] ?? new Float32Array(s2d.nx * s2d.ny);
             const valHi = sampleSliceBilinear(arrHi, s2d.nx, s2d.ny, uNorm, vNorm);
             val = valLo * (1 - s2dAlpha) + valHi * s2dAlpha;
           } else {
@@ -2576,7 +2615,8 @@ export class FurnaceScene {
     }
 
     const rEdge = (this.config.diameter * 0.5) * SCALE;
-    for (const [, p] of seen) {
+    let sensorTagIndex = 0;
+    for (const [label, p] of seen) {
       const px = p.x * SCALE;
       const py = p.y * SCALE;
       const pz = p.z * SCALE;
@@ -2600,7 +2640,10 @@ export class FurnaceScene {
         stem.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), stemEnd.clone().sub(stemStart).normalize());
         this.sensorGroup.add(stem);
       }
-      this.sensorGroup.add(tip);
+      const tag = makeLabelSprite(label, '#bae6fd');
+      tag.position.copy(stemEnd).add(new THREE.Vector3(0, 0.025 + (sensorTagIndex % 3) * 0.024, (sensorTagIndex % 2 ? -1 : 1) * 0.018));
+      sensorTagIndex++;
+      this.sensorGroup.add(tip, tag);
     }
   }
 
@@ -2609,6 +2652,11 @@ export class FurnaceScene {
       const obj = group.children.pop()!;
       group.remove(obj);
       obj.traverse(child => {
+        if (child instanceof THREE.Sprite) {
+          const material = child.material;
+          material.map?.dispose();
+          material.dispose();
+        }
         if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.LineLoop) {
           child.geometry.dispose();
           const m = child.material;

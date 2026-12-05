@@ -77,7 +77,7 @@ def test_lru_cache_and_selective_gzip_middleware():
     d1 = r1.json()
     assert d1["diagnostics"]["cacheHit"] is False
     assert d1["diagnostics"]["converged"] is True
-    assert len(d1["diagnostics"]["gridShape"]) == 2
+    assert len(d1["diagnostics"]["gridShape"]) == 3
 
     hits_before = client.get("/api/metrics").json()["cache"]["hits"]
     r2 = client.post("/api/simulate", json={"config": unique_cfg})

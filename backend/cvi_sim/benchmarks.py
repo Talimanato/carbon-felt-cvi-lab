@@ -1,0 +1,491 @@
+from __future__ import annotations
+
+from typing import Any, Literal, Optional
+import math
+
+from pydantic import BaseModel, Field
+
+from .config import ArrangementObject, Config
+from .solver_coupled import run_simulation
+
+RHO_PYC = 2.10
+
+
+def benzinger_arrangement() -> list[ArrangementObject]:
+    # Benzinger/Hüttinger 1999: cylindrical felt specimens about 36 mm diameter x 20 mm.
+    # Radial infiltration was excluded experimentally, so the reduced quantitative benchmark
+    # intentionally uses an axisymmetric specimen rather than the large industrial charge.
+    return [
+        ArrangementObject(
+            id="benzinger-felt",
+            kind="felt",
+            shape="cylinder",
+            role="porous",
+            material="carbon-felt",
+            x=0.0,
+            y=0.0,
+            z=0.0,
+            diameter=36.0,
+            thickness=20.0,
+        ),
+        ArrangementObject(
+            id="benzinger-radial-seal",
+            kind="baffle",
+            shape="annulus",
+            role="solid",
+            material="graphite",
+            x=0.0,
+            y=0.0,
+            z=0.0,
+            diameter=40.0,
+            innerDiameter=36.0,
+            height=24.0,
+        ),
+    ]
+
+
+def _benzinger_config(case_id: str) -> Config:
+    common: dict[str, Any] = dict(
+        diameter=80.0,
+        height=300.0,
+        layout="single",
+        layers=1,
+        thickness=20.0,
+        gap=5.0,
+        initialDensity=RHO_PYC * (1.0 - 0.88),
+        route="bottom",
+        gas="methane",
+        temperature=1100.0,
+        flow=5.0,
+        heatingMode="resistance",
+        solverMode="axisymmetric",
+        gridResolution="standard",
+        macroSteps=4,
+    )
+    if case_id == "benzinger1999-felt-i":
+        return Config(**common, hours=144.0, pressure=20.0, carrier="hydrogen", fraction=87.5)
+    if case_id == "benzinger1999-felt-ii":
+        return Config(**common, hours=96.0, pressure=30.0, carrier="hydrogen", fraction=87.5)
+    if case_id == "benzinger1999-felt-iii":
+        return Config(**common, hours=120.0, pressure=20.0, carrier="nitrogen", fraction=100.0)
+    raise KeyError(case_id)
+
+
+def tang_arrangement(config: Config) -> list[ArrangementObject]:
+    # Tang et al. 2018: rectangular randomly distributed carbon felt,
+    # 36 x 16 x 58 mm, initially 0.12 g/cm3 and 93% porosity. Fig. 1 shows the
+    # sample holder inside a small externally heated graphite tube with only a
+    # narrow gas channel; the paper does not print the tube diameter/length.
+    # A 50 x 100 mm tube with a 1 mm heated wall is therefore a transparent
+    # proxy: it leaves only about 1.4 mm radial clearance around the graphite
+    # sample-holder cup, preserving the reported narrow-channel configuration.
+    felt = ArrangementObject(
+        id="tang2018-felt",
+        kind="felt",
+        shape="box",
+        role="porous",
+        material="carbon-felt",
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        width=36.0,
+        depth=16.0,
+        height=58.0,
+    )
+    wall = ArrangementObject(
+        id="tang2018-heated-graphite-wall",
+        kind="heater-tube",
+        shape="annulus",
+        role="heater",
+        material="graphite",
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        diameter=config.diameter - 0.5,
+        innerDiameter=config.diameter - 2.5,
+        height=80.0,
+    )
+    def holder_box(obj_id: str, x: float, y: float, z: float, width: float, depth: float, height: float) -> ArrangementObject:
+        return ArrangementObject(
+            id=obj_id,
+            kind="baffle",
+            shape="box",
+            role="solid",
+            material="graphite",
+            x=x,
+            y=y,
+            z=z,
+            width=width,
+            depth=depth,
+            height=height,
+        )
+
+    # Graphite holder support proxy. Fig. 1 shows the preform lying in the lower
+    # part of the tube with the gas channel above it; it does not justify a
+    # sealed cup around the side walls. A bottom graphite support therefore
+    # blocks underside bypass while leaving the exposed top/side surfaces open.
+    # Its exact shape is not printed, so this remains an explicit inference.
+    holder = [
+        holder_box("tang2018-holder-bottom", 0.0, -30.0, 0.0, 40.0, 20.0, 2.0),
+    ]
+    return [felt, wall] + holder
+
+
+def _tang_config() -> Config:
+    # 1343 K = 1070 C. fiberDensity is inferred directly from rho0/(1-eps0)=0.12/0.07.
+    # flow=0.5 SLM gives order-0.5 s residence in the narrow hot channel proxy;
+    # it remains an inference because the exact graphite-holder passage area is not printed.
+    return Config(
+        diameter=50.0,
+        height=100.0,
+        layout="single",
+        layers=1,
+        thickness=58.0,
+        initialDensity=0.12,
+        fiberDensity=1.714,
+        fiberRadiusUm=6.5,
+        route="bottom",
+        gas="methane",
+        carrier="nitrogen",
+        fraction=100.0,
+        temperature=1070.0,
+        pressure=30.0,
+        flow=0.5,
+        heatingMode="resistance",
+        solverMode="3d",
+        gridResolution="standard",
+        macroSteps=2,
+        hours=120.0,
+    )
+
+
+def _benchmark_config(case_id: str) -> Config:
+    if case_id == "tang2018-felt-transient":
+        return _tang_config()
+    return _benzinger_config(case_id)
+
+
+def _benchmark_arrangement(case_id: str, config: Config) -> list[ArrangementObject]:
+    if case_id == "tang2018-felt-transient":
+        return tang_arrangement(config)
+    return benzinger_arrangement()
+
+
+QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
+    {
+        "id": "benzinger1999-felt-i",
+        "paper": "Benzinger & Hüttinger, Carbon 37 (1999) 941–946",
+        "doi": "10.1016/S0008-6223(98)00247-4",
+        "evidenceLevel": "quantitative-endpoint-proxy",
+        "sample": {"diameterMm": 36.0, "thicknessMm": 20.0, "initialPorosityPct": 88.0},
+        "conditions": {"temperatureC": 1100.0, "pressureKPa": 20.0, "gas": "CH4/H2=7:1", "residenceTimeS": 0.33},
+        "target": {"timeHours": 144.0, "finalTotalPorosityPct": 14.53},
+        "knownGap": "原文可访问摘要给出端点、样品直径、厚度和停留时间，但未给出可唯一换算流量的完整反应管尺寸；flow=5 SLM 是工程代理工况。",
+    },
+    {
+        "id": "benzinger1999-felt-ii",
+        "paper": "Benzinger & Hüttinger, Carbon 37 (1999) 941–946",
+        "doi": "10.1016/S0008-6223(98)00247-4",
+        "evidenceLevel": "quantitative-endpoint-proxy",
+        "sample": {"diameterMm": 36.0, "thicknessMm": 20.0, "initialPorosityPct": 88.0},
+        "conditions": {"temperatureC": 1100.0, "pressureKPa": 30.0, "gas": "CH4/H2=7:1", "residenceTimeS": 0.33},
+        "target": {"timeHours": 96.0, "finalTotalPorosityPct": 19.02},
+        "knownGap": "缺少唯一反应管几何/流量；氢气抑制与孔口封闭耦合使单 kineticScale 不应被当作跨工况普适参数。",
+    },
+    {
+        "id": "benzinger1999-felt-iii",
+        "paper": "Benzinger & Hüttinger, Carbon 37 (1999) 941–946",
+        "doi": "10.1016/S0008-6223(98)00247-4",
+        "evidenceLevel": "quantitative-endpoint-proxy",
+        "sample": {"diameterMm": 36.0, "thicknessMm": 20.0, "initialPorosityPct": 88.0},
+        "conditions": {"temperatureC": 1100.0, "pressureKPa": 20.0, "gas": "pure CH4", "residenceTimeS": 0.33},
+        "target": {"timeHours": 120.0, "finalTotalPorosityPct": 19.87},
+        "knownGap": "纯甲烷末端出现外表面沉积；端点可用于时间尺度检查，但不能单独验证完整瞬态曲线。",
+    },
+    {
+        "id": "tang2018-felt-transient",
+        "paper": "Tang et al., Chemical Engineering Science 176 (2018) 107–115",
+        "doi": "10.1016/j.ces.2017.10.029",
+        "evidenceLevel": "quantitative-transient-curve-digitized-proxy",
+        "sample": {"widthMm": 36.0, "depthMm": 16.0, "heightMm": 58.0, "initialPorosityPct": 93.0, "initialDensityGcm3": 0.12, "fiberDiameterUm": 13.0},
+        "conditions": {"temperatureC": 1070.0, "pressureKPa": 30.0, "gas": "pure CH4", "residenceTimeS": 0.5},
+        "target": {
+            "timeHours": 120.0,
+            "finalTotalPorosityPct": 24.0,
+            "transientDensityGcm3": [
+                {"timeHours": 0.0, "densityGcm3": 0.12},
+                {"timeHours": 12.0, "densityGcm3": 0.25},
+                {"timeHours": 24.0, "densityGcm3": 0.43},
+                {"timeHours": 48.0, "densityGcm3": 0.81},
+                {"timeHours": 72.0, "densityGcm3": 1.15},
+                {"timeHours": 96.0, "densityGcm3": 1.53},
+                {"timeHours": 120.0, "densityGcm3": 1.66},
+            ],
+        },
+        "knownGap": "曲线点从论文 Fig. 8 数字化读取，约有图像读数误差；原文给出停留时间但未印出石墨管内径/长度和样品 holder 的精确通道截面；50×100 mm、0.5 SLM 和底部石墨 holder 支撑是按 Fig. 1 窄通道结构和停留时间推断的透明代理边界。",
+    },
+]
+
+CONTEXTUAL_PAPER_DATA: list[dict[str, Any]] = [
+    {
+        "id": "zhang2002-cvi-felt-conditions",
+        "paper": "Zhang, Hu & Hüttinger, Carbon 40 (2002) 2529–2545",
+        "evidenceLevel": "conditions-cross-check-only",
+        "conditions": {"temperatureC": [1070.0, 1095.0], "methanePressureKPa": [5.0, 30.0], "fiberVolumeFractionPct": 7.1, "durationHours": [20.0, 120.0]},
+        "use": "用于检查模型工况覆盖范围和内外致密化趋势；当前可访问摘要未提供足够端点数值，不能伪造定量真值。",
+    },
+    {
+        "id": "zhang2006-surface-area-ratio",
+        "paper": "Zhang, Zhu & Hüttinger, ASTM 50 (2006) 107–114",
+        "evidenceLevel": "microstructure-cross-check-only",
+        "conditions": {"temperatureC": 1095.0, "methanePressureKPa": 22.5, "fiberVolumeFractionPct": [7.1, 14.2], "surfaceAreaVolumeMmInv": [33.0, 71.0], "durationHours": [20.0, 120.0]},
+        "use": "用于约束纤维半径/比表面积对渗流—沉积耦合的影响；摘要没有给出可审计的密度表，不能作为定量真值。",
+    },
+    {
+        "id": "zhou2024-industrial-geometry",
+        "paper": "Zhou et al., Coatings 14 (2024) 756",
+        "doi": "10.3390/coatings14060756",
+        "evidenceLevel": "industrial-geometry-cross-check",
+        "conditions": {"tubeOuterDiameterMm": 1185.0, "tubeInnerDiameterMm": 1130.0, "tubeHeightMm": 560.0, "reportedAverageDensityImprovementPct": 5.7, "reportedDensificationRateIncreasePct": 26.5},
+        "use": "用于核对工业炉分区、进气稳流和直立圆筒几何差距；不是碳毡端点增重真值。",
+    },
+]
+
+
+class BenchmarkRunRequest(BaseModel):
+    caseIds: Optional[list[str]] = Field(default=None, max_length=8)
+    kineticScale: float = Field(default=1.0, ge=0.02, le=50.0)
+    gridResolution: Literal["fast", "standard", "fine"] = "standard"
+    macroSteps: int = Field(default=4, ge=2, le=8)
+    fitSharedScale: bool = False
+    includeHoldoutValidation: bool = True
+    includeGridSensitivity: bool = False
+    includeFlowSensitivity: bool = True
+
+
+def _sample_volume_m3(case_id: str) -> float:
+    if case_id == "tang2018-felt-transient":
+        return 0.036 * 0.016 * 0.058
+    return math.pi * (0.018 ** 2) * 0.020
+
+
+def _interpolated_frame_value(frames: list[dict[str, Any]], key: str, time_h: float) -> float:
+    ordered = sorted(frames, key=lambda frame: float(frame.get("time", 0.0)))
+    if not ordered:
+        return 0.0
+    if time_h <= float(ordered[0].get("time", 0.0)):
+        return float(ordered[0][key])
+    if time_h >= float(ordered[-1].get("time", 0.0)):
+        return float(ordered[-1][key])
+    for before, after in zip(ordered[:-1], ordered[1:]):
+        t0 = float(before.get("time", 0.0))
+        t1 = float(after.get("time", 0.0))
+        if t0 <= time_h <= t1 and t1 > t0:
+            alpha = (time_h - t0) / (t1 - t0)
+            return float(before[key]) * (1.0 - alpha) + float(after[key]) * alpha
+    return float(ordered[-1][key])
+
+
+def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multiplier: float = 1.0) -> tuple[list[dict[str, Any]], float]:
+    selected = {case["id"]: case for case in QUANTITATIVE_BENCHMARKS}
+    if req.caseIds:
+        missing = [case_id for case_id in req.caseIds if case_id not in selected]
+        if missing:
+            raise ValueError("未知文献基准: " + ", ".join(missing))
+        selected = {case_id: selected[case_id] for case_id in req.caseIds}
+
+    rows: list[dict[str, Any]] = []
+    for case_id, meta in selected.items():
+        config = _benchmark_config(case_id)
+        data = config.model_dump()
+        data["gridResolution"] = req.gridResolution
+        data["macroSteps"] = req.macroSteps
+        data["kineticScale"] = kinetic_scale
+        data["kineticScaleSource"] = "manual" if kinetic_scale != 1.0 else "nominal"
+        data["flow"] = min(20.0, max(0.1, data["flow"] * flow_multiplier))
+        config = Config(**data)
+        arrangement = _benchmark_arrangement(case_id, config)
+        result = run_simulation(config, arrangement)
+        final = result["frames"][-1]
+        target_porosity = float(meta["target"]["finalTotalPorosityPct"])
+        predicted_porosity = float(final["porosity"])
+        predicted_density = float(final["mean"])
+        initial_density = float(meta["sample"].get("initialDensityGcm3", config.initialDensity))
+        transient_target = meta["target"].get("transientDensityGcm3") or []
+        if transient_target:
+            target_density = float(transient_target[-1]["densityGcm3"])
+        else:
+            target_density = RHO_PYC * (1.0 - target_porosity / 100.0)
+        density_error_pct = (predicted_density - target_density) / max(target_density - initial_density, 1e-9) * 100.0
+
+        transient_rows: list[dict[str, float]] = []
+        transient_abs_errors: list[float] = []
+        transient_signed_errors: list[float] = []
+        transient_sq_errors: list[float] = []
+        for point in transient_target:
+            t_h = float(point["timeHours"])
+            target_d = float(point["densityGcm3"])
+            pred_d = _interpolated_frame_value(result["frames"], "mean", t_h)
+            if t_h <= 0.0:
+                rel_err = 0.0 if abs(pred_d - target_d) < 0.02 else (pred_d - target_d) / max(target_d, 1e-9) * 100.0
+            else:
+                rel_err = (pred_d - target_d) / max(target_d - initial_density, 1e-9) * 100.0
+                transient_abs_errors.append(abs(rel_err))
+                transient_signed_errors.append(rel_err)
+                transient_sq_errors.append(rel_err ** 2)
+            transient_rows.append({
+                "timeHours": t_h,
+                "targetDensityGcm3": target_d,
+                "predictedDensityGcm3": pred_d,
+                "densityGainRelativeErrorPct": rel_err,
+            })
+
+        if transient_sq_errors:
+            objective_error = math.sqrt(sum(transient_sq_errors) / len(transient_sq_errors))
+            transient_mean_abs = sum(transient_abs_errors) / len(transient_abs_errors)
+            transient_signed_mean = sum(transient_signed_errors) / len(transient_signed_errors)
+        else:
+            objective_error = density_error_pct
+            transient_mean_abs = None
+            transient_signed_mean = density_error_pct
+
+        volume_cm3 = _sample_volume_m3(case_id) * 1.0e6
+        rows.append({
+            **meta,
+            "prediction": {
+                "solverModeUsed": result["solverModeUsed"],
+                "finalPorosityPct": predicted_porosity,
+                "finalDensityGcm3": predicted_density,
+                "massGainG": float(final["gain"]),
+                "sampleVolumeCm3": volume_cm3,
+                "transientDensityCurve": transient_rows,
+            },
+            "targetDerived": {
+                "finalDensityGcm3": target_density,
+                "massGainG": (target_density - initial_density) * volume_cm3,
+            },
+            "error": {
+                "porosityPointPct": predicted_porosity - target_porosity,
+                "densityGainRelativePct": density_error_pct,
+                "objectiveDensityGainRelativePct": objective_error,
+                "transientMeanAbsDensityGainRelativePct": transient_mean_abs,
+                "transientSignedMeanDensityGainRelativePct": transient_signed_mean,
+            },
+        })
+
+    abs_errors = [abs(row["error"]["transientMeanAbsDensityGainRelativePct"] if row["error"]["transientMeanAbsDensityGainRelativePct"] is not None else row["error"]["densityGainRelativePct"]) for row in rows]
+    mean_abs = sum(abs_errors) / len(abs_errors) if abs_errors else 0.0
+    return rows, mean_abs
+
+
+def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
+    kinetic_scale = req.kineticScale
+    scale_trials: list[dict[str, float]] = []
+    if req.fitSharedScale and req.caseIds and len(req.caseIds) < 3:
+        raise ValueError("共享跨工况拟合必须至少同时包含三个独立文献工况；单端点请关闭 fitSharedScale")
+    if req.fitSharedScale:
+        # Shared-scale cross-validation: one coefficient must simultaneously explain all
+        # Benzinger endpoint cases. This deliberately avoids the overfitting caused by
+        # fitting each paper condition independently.
+        candidates = [0.05, 0.1, 0.14, 0.18, 0.25, 0.5, 1.0]
+        scored = []
+        rows_by_scale: dict[float, dict[str, dict[str, Any]]] = {}
+        for candidate in candidates:
+            trial_req = req.model_copy(update={"fitSharedScale": False})
+            trial_rows, trial_mean_abs = _evaluate_rows(trial_req, candidate)
+            trial_mean_sq = sum(row["error"]["objectiveDensityGainRelativePct"] ** 2 for row in trial_rows) / max(len(trial_rows), 1)
+            scored.append((trial_mean_sq, candidate, trial_rows, trial_mean_abs))
+            rows_by_scale[candidate] = {row["id"]: row for row in trial_rows}
+            scale_trials.append({"kineticScale": candidate, "meanAbsDensityGainRelativeErrorPct": trial_mean_abs})
+        _, kinetic_scale, rows, mean_abs = min(scored, key=lambda item: item[0])
+    else:
+        rows, mean_abs = _evaluate_rows(req, kinetic_scale)
+
+    holdout_rows: list[dict[str, Any]] = []
+    if req.fitSharedScale and req.includeHoldoutValidation and len(rows) >= 3:
+        for held_out in rows:
+            training_ids = [row["id"] for row in rows if row["id"] != held_out["id"]]
+            best_scale = min(
+                rows_by_scale,
+                key=lambda scale: sum(rows_by_scale[scale][case_id]["error"]["objectiveDensityGainRelativePct"] ** 2 for case_id in training_ids),
+            )
+            validation_row = rows_by_scale[best_scale][held_out["id"]]
+            holdout_rows.append({
+                "caseId": held_out["id"],
+                "trainingCases": training_ids,
+                "kineticScale": best_scale,
+                "predictedFinalPorosityPct": validation_row["prediction"]["finalPorosityPct"],
+                "targetFinalPorosityPct": validation_row["target"]["finalTotalPorosityPct"],
+                "densityGainRelativeErrorPct": validation_row["error"]["densityGainRelativePct"],
+            })
+
+    holdout_mean_abs = (
+        sum(abs(row["densityGainRelativeErrorPct"]) for row in holdout_rows) / len(holdout_rows)
+        if holdout_rows else None
+    )
+    conservative_error = max(mean_abs, holdout_mean_abs or 0.0)
+    if conservative_error <= 10.0:
+        time_scale_status = "endpoint-time-scale-close-under-proxy"
+    elif conservative_error <= 30.0:
+        time_scale_status = "endpoint-time-scale-moderate-proxy"
+    else:
+        time_scale_status = "endpoint-time-scale-not-validated"
+
+    grid_sensitivity: dict[str, Any] | None = None
+    if req.includeGridSensitivity and req.gridResolution != "standard":
+        standard_req = req.model_copy(update={"gridResolution": "standard", "fitSharedScale": False, "includeGridSensitivity": False})
+        standard_rows, standard_mean_abs = _evaluate_rows(standard_req, kinetic_scale)
+        grid_sensitivity = {
+            "referenceGrid": "standard",
+            "meanAbsDensityGainRelativeErrorPct": standard_mean_abs,
+            "meanAbsoluteErrorShiftPctPoints": standard_mean_abs - mean_abs,
+            "casePorosityShiftPctPoints": {
+                row["id"]: row["prediction"]["finalPorosityPct"] - next(base for base in rows if base["id"] == row["id"])["prediction"]["finalPorosityPct"]
+                for row in standard_rows
+            },
+        }
+
+    flow_sensitivity: dict[str, Any] | None = None
+    if req.includeFlowSensitivity:
+        flow_case_rows: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            entry = flow_case_rows.setdefault(row["id"], {"caseId": row["id"], "factorResults": []})
+            entry["factorResults"].append({
+                "flowMultiplier": 1.0,
+                "finalPorosityPct": row["prediction"]["finalPorosityPct"],
+                "densityGainRelativeErrorPct": row["error"]["densityGainRelativePct"],
+            })
+        for factor in (0.5, 1.5):
+            factor_rows, _ = _evaluate_rows(req, kinetic_scale, flow_multiplier=factor)
+            for row in factor_rows:
+                entry = flow_case_rows.setdefault(row["id"], {"caseId": row["id"], "factorResults": []})
+                entry["factorResults"].append({
+                    "flowMultiplier": factor,
+                    "finalPorosityPct": row["prediction"]["finalPorosityPct"],
+                    "densityGainRelativeErrorPct": row["error"]["densityGainRelativePct"],
+                })
+        for entry in flow_case_rows.values():
+            porosity_values = [item["finalPorosityPct"] for item in entry["factorResults"]]
+            error_values = [item["densityGainRelativeErrorPct"] for item in entry["factorResults"]]
+            entry["finalPorosityRangePct"] = [min(porosity_values), max(porosity_values)]
+            entry["densityGainErrorRangePct"] = [min(error_values), max(error_values)]
+        flow_sensitivity = {
+            "assumption": "论文停留时间已知但反应管几何/流量不能唯一复原；此处显示流量 ±50% 对端点误差的敏感性。",
+            "cases": list(flow_case_rows.values()),
+        }
+
+    return {
+        "status": "ok",
+        "timeScaleStatus": time_scale_status,
+        "meanAbsDensityGainRelativeErrorPct": mean_abs,
+        "kineticScale": kinetic_scale,
+        "sharedScaleFitted": req.fitSharedScale,
+        "scaleTrials": scale_trials,
+        "quantitativeCases": rows,
+        "holdoutValidation": holdout_rows,
+        "holdoutMeanAbsDensityGainRelativeErrorPct": holdout_mean_abs,
+        "gridSensitivity": grid_sensitivity,
+        "flowSensitivity": flow_sensitivity,
+        "contextualPapers": CONTEXTUAL_PAPER_DATA,
+        "interpretation": "这是跨论文/跨工况端点代理验证，不是严格原始数据复现；误差大时表示时间尺度、氢气抑制、流动穿透或几何边界仍有物理缺口。",
+    }

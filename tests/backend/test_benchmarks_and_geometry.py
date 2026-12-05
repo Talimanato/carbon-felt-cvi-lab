@@ -1,0 +1,398 @@
+import math
+
+import pytest
+import numpy as np
+
+from backend.cvi_sim import benchmarks
+from backend.cvi_sim.benchmarks import BenchmarkRunRequest, benzinger_arrangement, run_quantitative_benchmarks
+from backend.cvi_sim.config import ArrangementObject, Config, generate_arrangement
+from backend.cvi_sim.geometry import GAS, GRATE, HEATER, SOLID_GRAPHITE, SUSCEPTOR, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
+
+
+def test_auto_mode_does_not_erase_nonaxisymmetric_support_hardware():
+    cfg = Config(layout="stack", layers=1, hours=1, macroSteps=2, gridResolution="fast")
+    arrangement = generate_arrangement(cfg)
+    assert any(obj.kind == "post" for obj in arrangement)
+    assert not is_axisymmetric_case(cfg, arrangement)
+
+
+def test_3d_backend_homogenizes_grate_trays_without_erasing_posts():
+    cfg = Config(layout="stack", layers=1, hours=1, macroSteps=2, gridResolution="fast", solverMode="3d")
+    grid = build_3d_grid(cfg)
+    assert int((grid.region == GRATE).sum()) > 40
+    assert int((grid.region == SOLID_GRAPHITE).sum()) > 0
+    assert float(grid.solid_frac.sum()) > 100.0
+
+
+def test_benzinger_specimen_geometry_is_explicitly_small_scale():
+    arrangement = benzinger_arrangement()
+    assert arrangement[0].diameter == pytest.approx(36.0)
+    assert arrangement[0].thickness == pytest.approx(20.0)
+    expected_cm3 = math.pi * 1.8**2 * 2.0
+    assert expected_cm3 == pytest.approx(20.36, abs=0.01)
+
+
+def test_shared_literature_scale_uses_all_endpoint_cases(monkeypatch):
+    def fake_runner(config, arrangement):
+        # Synthetic truth: porosity falls linearly with kinetic scale; the best shared
+        # coefficient is near 0.5 for all three cases, with different target offsets.
+        target_eps = 0.1902 if config.pressure == 30.0 else (0.1453 if config.carrier == "hydrogen" else 0.1987)
+        eps = max(0.08, target_eps + (config.kineticScale - 0.5) * 0.2)
+        density = 2.1 * (1.0 - eps)
+        return {
+            "solverModeUsed": "axisymmetric",
+            "frames": [{"porosity": eps * 100.0, "mean": density, "gain": 100.0 * config.kineticScale}],
+        }
+
+    monkeypatch.setattr(benchmarks, "run_simulation", fake_runner)
+    result = run_quantitative_benchmarks(
+        BenchmarkRunRequest(caseIds=["benzinger1999-felt-i", "benzinger1999-felt-ii", "benzinger1999-felt-iii"], gridResolution="fast", macroSteps=2, fitSharedScale=True)
+    )
+    assert result["sharedScaleFitted"] is True
+    assert result["kineticScale"] == pytest.approx(0.5)
+    assert len(result["quantitativeCases"]) == 3
+    assert len(result["scaleTrials"]) == 7
+    assert result["timeScaleStatus"] in {
+        "endpoint-time-scale-close-under-proxy",
+        "endpoint-time-scale-moderate-proxy",
+        "endpoint-time-scale-not-validated",
+    }
+
+
+def test_annular_heater_wall_preserves_open_bore():
+    cfg = Config(diameter=45.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=1.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    wall = ArrangementObject(
+        id="wall", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+        x=0.0, y=0.0, z=0.0, diameter=44.5, innerDiameter=42.5, height=80.0,
+    )
+    grid = build_3d_grid(cfg, [wall])
+    assert int((grid.region == HEATER).sum()) > 0
+    center_ix = int(np.argmin(np.abs(grid.x_centers)))
+    center_iz = int(np.argmin(np.abs(grid.z_centers)))
+    mid_y = grid.region.shape[1] // 2
+    assert grid.region[center_iz, mid_y, center_ix] == GAS
+
+
+def test_annular_heater_wall_is_closed_in_horizontal_plane():
+    from collections import deque
+
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="standard", solverMode="3d")
+    wall = ArrangementObject(
+        id="closed-wall", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+        x=0.0, y=0.0, z=0.0, diameter=60.0, innerDiameter=58.0, height=60.0,
+    )
+    grid = build_3d_grid(cfg, [wall])
+    iy = grid.region.shape[1] // 2
+    passable = grid.region[:, iy, :] == GAS
+    nz, nx = passable.shape
+    center = (nz // 2, nx // 2)
+    seen = np.zeros_like(passable)
+    queue = deque([center])
+    seen[center] = True
+    while queue:
+        iz, ix = queue.popleft()
+        for dz, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            jz, jx = iz + dz, ix + dx
+            if 0 <= jz < nz and 0 <= jx < nx and passable[jz, jx] and not seen[jz, jx]:
+                seen[jz, jx] = True
+                queue.append((jz, jx))
+    xs = (np.arange(nx) + 0.5) * cfg.diameter / nx - cfg.diameter / 2.0
+    zs = (np.arange(nz) + 0.5) * cfg.diameter / nz - cfg.diameter / 2.0
+    pz, px = np.meshgrid(zs, xs, indexing="ij")
+    assert not np.any(seen & (np.hypot(px, pz) > 30.0))
+
+
+def test_small_induction_furnace_keeps_susceptor_inside_wall():
+    cfg = Config(
+        diameter=30.0, height=100.0, layout="single", layers=1, thickness=20.0,
+        heatingMode="induction", gridResolution="fast", solverMode="3d", hours=0.0, macroSteps=2,
+    )
+    grid = build_3d_grid(cfg)
+    assert int((grid.region == SUSCEPTOR).sum()) > 0
+
+
+def test_tang_holder_bottom_is_not_deleted_by_felt_on_fast_grid():
+    cfg = Config(diameter=50.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    from backend.cvi_sim.benchmarks import tang_arrangement
+    grid = build_3d_grid(cfg, tang_arrangement(cfg))
+    assert int((grid.region == SOLID_GRAPHITE).sum()) > 80
+
+
+def test_blocked_inlet_fails_instead_of_reporting_zero_feed_convergence():
+    from backend.cvi_sim.solver_coupled import run_simulation
+    cfg = Config(diameter=80.0, height=80.0, layout="single", layers=1, thickness=20.0, gridResolution="fast", solverMode="3d", hours=0.01, macroSteps=2)
+    blocker = ArrangementObject(
+        id="bottom-block", kind="baffle", shape="box", role="solid", material="graphite",
+        x=0.0, y=-40.0, z=0.0, width=78.0, depth=78.0, height=5.0,
+    )
+    with pytest.raises(ValueError, match="进气口完全"):
+        run_simulation(cfg, [blocker])
+
+
+def test_porous_media_at_inlet_is_permeable_not_treated_as_blocked():
+    cfg = Config(diameter=80.0, height=80.0, layout="single", layers=1, thickness=65.0, gridResolution="fast", solverMode="3d", hours=0.0, macroSteps=2)
+    grid = build_3d_grid(cfg)
+    assert int(grid.inlet_mask.sum()) > 0
+
+
+def test_vertical_tube_layout_volume_and_solver_mode_are_three_dimensional():
+    cfg = Config(
+        layout="tube", diameter=1300.0, height=900.0, loadingDiameter=91.0,
+        thickness=30.0, tubeHeight=560.0, gridResolution="fast", solverMode="3d",
+        hours=1.0, macroSteps=2,
+    )
+    arrangement = generate_arrangement(cfg)
+    felt = next(obj for obj in arrangement if obj.role == "porous")
+    assert felt.height == pytest.approx(560.0)
+    assert felt.diameter == pytest.approx(1183.0)
+    assert felt.innerDiameter == pytest.approx(1123.0)
+    assert not is_axisymmetric_case(cfg, arrangement)
+    tray = next(obj for obj in arrangement if obj.kind == "tray")
+    assert tray.diameter > felt.diameter
+
+    grid = build_3d_grid(cfg, arrangement)
+    volume_mm3 = float((grid.porous_frac * grid.cell_vol).sum()) * 1e9
+    theoretical = math.pi * ((felt.diameter / 2) ** 2 - (felt.innerDiameter / 2) ** 2) * felt.height
+    assert volume_mm3 == pytest.approx(theoretical, rel=0.08)
+
+
+def test_fiber_radius_controls_surface_area_per_volume():
+    import numpy as np
+    from backend.cvi_sim.materials import felt_microstructure, mixture_gas_properties
+
+    eps = np.array([[0.929]])
+    T = np.array([[1373.15]])
+    gas = mixture_gas_properties(T, 20000.0, "methane", "nitrogen", 100.0)
+    coarse = felt_microstructure(eps, 0.929, T, gas, "methane", 4.5e-6)
+    fine = felt_microstructure(eps, 0.929, T, gas, "methane", 2.25e-6)
+    assert fine.s_v[0, 0] == pytest.approx(2.0 * coarse.s_v[0, 0], rel=0.02)
+    assert fine.kappa[0, 0] < coarse.kappa[0, 0]
+    assert Config(fiberRadiusUm=2.25).fiberRadiusUm == pytest.approx(2.25)
+
+
+def test_axisymmetric_vertical_tube_preserves_full_height_and_samples_radial_wall():
+    cfg = Config(
+        layout="tube", diameter=1300.0, height=900.0, loadingDiameter=91.0,
+        thickness=30.0, tubeHeight=560.0, solverMode="axisymmetric",
+        gridResolution="fast", hours=1.0, macroSteps=2, flow=12.0,
+    )
+    arrangement = generate_arrangement(cfg)
+    grid = build_axisymmetric_grid(cfg, arrangement)
+    felt = next(obj for obj in arrangement if obj.role == "porous")
+    volume_mm3 = float((grid.porous_frac * grid.vol).sum()) * 1e9
+    theoretical = math.pi * ((felt.diameter / 2) ** 2 - (felt.innerDiameter / 2) ** 2) * felt.height
+    assert volume_mm3 == pytest.approx(theoretical, rel=1e-6)
+
+    from backend.cvi_sim.solver_coupled import run_simulation
+    from backend.cvi_sim.solver_coupled import run_simulation
+    result = run_simulation(cfg)
+    profile = result["thicknessProfiles"][-1]
+    assert len(profile["positions"]) >= 2
+    assert len(profile["positions"]) == len(profile["densities"]) == len(profile["thiele"])
+
+
+def test_shifted_vertical_tube_profile_samples_object_height_not_furnace_midplane():
+    from backend.cvi_sim.solver_coupled import run_simulation
+    for solver in ("axisymmetric", "3d"):
+        cfg = Config(
+            layout="tube", diameter=1300.0, height=900.0, loadingDiameter=91.0,
+            thickness=30.0, tubeHeight=560.0, solverMode=solver,
+            gridResolution="fast", hours=0.0, macroSteps=2, flow=12.0,
+        )
+        arrangement = generate_arrangement(cfg)
+        for obj in arrangement:
+            if obj.role == "porous":
+                obj.y = 100.0
+        result = run_simulation(cfg, arrangement)
+        assert result["thicknessProfiles"][-1]["positions"]
+        assert result["thicknessProfiles"][-1]["densities"]
+
+
+def test_flow_sensitivity_range_includes_nominal_prediction(monkeypatch):
+    def fake_runner(config, arrangement):
+        eps = 0.20 - 0.01 * (config.flow / 10.0)
+        return {
+            "solverModeUsed": "axisymmetric",
+            "frames": [{"porosity": eps * 100.0, "mean": 2.1 * (1.0 - eps), "gain": 100.0}],
+        }
+
+    monkeypatch.setattr(benchmarks, "run_simulation", fake_runner)
+    result = run_quantitative_benchmarks(
+        BenchmarkRunRequest(caseIds=["benzinger1999-felt-i"], gridResolution="fast", macroSteps=2, fitSharedScale=False)
+    )
+    case = result["flowSensitivity"]["cases"][0]
+    factors = [row["flowMultiplier"] for row in case["factorResults"]]
+    assert 1.0 in factors
+    nominal = next(row["finalPorosityPct"] for row in case["factorResults"] if row["flowMultiplier"] == 1.0)
+    assert min(case["finalPorosityRangePct"]) <= nominal <= max(case["finalPorosityRangePct"])
+
+
+def test_tang_flow_sensitivity_uses_actual_half_flow(monkeypatch):
+    seen_flows = []
+
+    def fake_runner(config, arrangement):
+        seen_flows.append(config.flow)
+        return {
+            "solverModeUsed": "3d",
+            "frames": [{"time": 0.0, "porosity": 93.0, "mean": 0.12, "gain": 0.0}, {"time": 120.0, "porosity": 24.0, "mean": 1.66, "gain": 1.0}],
+        }
+
+    monkeypatch.setattr(benchmarks, "run_simulation", fake_runner)
+    run_quantitative_benchmarks(
+        BenchmarkRunRequest(caseIds=["tang2018-felt-transient"], gridResolution="fast", macroSteps=2, fitSharedScale=False)
+    )
+    assert min(seen_flows) == pytest.approx(0.25)
+    assert max(seen_flows) == pytest.approx(0.75)
+
+
+def test_eccentric_ports_are_three_dimensional_and_custom_sensors_are_used():
+    cfg = Config(route="bottom", inletX=100.0, outletZ=-80.0, gridResolution="fast", solverMode="auto", sensorLayout="custom")
+    arrangement = generate_arrangement(cfg)
+    assert not is_axisymmetric_case(cfg, arrangement)
+    grid = build_3d_grid(cfg, arrangement)
+    assert int(grid.inlet_mask.sum()) > 0
+    assert int(grid.outlet_mask.sum()) > 0
+
+    from backend.cvi_sim.solver_coupled import _evaluate_sensors
+    readings = _evaluate_sensors(cfg, lambda x, y, z: (1000.0, 10.0, 0.1, 1.0))
+    labels = {row["label"] for row in readings}
+    assert {"自定义1", "自定义2", "自定义3"}.issubset(labels)
+    assert any(row["x"] == pytest.approx(cfg.sensor1X) for row in readings)
+
+
+def test_tube_subgrid_profile_and_effectiveness_are_reported():
+    from backend.cvi_sim.solver_coupled import run_simulation
+    cfg = Config(layout="tube", solverMode="3d", gridResolution="fast", macroSteps=2, hours=1.0)
+    result = run_simulation(cfg)
+    profile = result["thicknessProfiles"][-1]
+    assert len(profile["positions"]) >= 5
+    assert profile.get("model") == "thin-shell-subgrid-first-order"
+    assert max(profile["densities"]) >= min(profile["densities"])
+    effectiveness = result["frames"][-1]["diagnostics"]["meanSubgridEffectiveness"]
+    assert 0.0 < effectiveness <= 1.0
+    assert len(result["voxel"]["c5StagesB64"]) >= 2
+    assert "c5" in result["slice2d"]["stages"][-1]
+
+
+def test_tang_microstructure_surface_area_and_diffusivity_are_literature_consistent():
+    import numpy as np
+    from backend.cvi_sim.materials import felt_microstructure, mixture_gas_properties
+
+    temp = np.array([1343.0])
+    gas = mixture_gas_properties(temp, 30000.0, "methane", "nitrogen", 100.0)
+    initial = felt_microstructure(np.array([0.93]), 0.93, temp, gas, "methane", 6.5e-6)
+    mid = felt_microstructure(np.array([0.48]), 0.93, temp, gas, "methane", 6.5e-6)
+    dense = felt_microstructure(np.array([0.10]), 0.93, temp, gas, "methane", 6.5e-6)
+
+    # Tang 2018 Fig. 3: random felt S/V is O(2e4 m^-1) initially, rises only
+    # modestly during densification, then collapses as fibers coalesce.
+    assert 1.5e4 < initial.s_v[0] < 3.0e4
+    assert initial.s_v[0] < mid.s_v[0] < 5.0e4
+    assert dense.s_v[0] < mid.s_v[0]
+
+    # Tang 2018 Fig. 6: effective methane diffusivity is roughly 8e-4 m²/s at
+    # 93% porosity and 1-2.5e-4 m²/s near 48% porosity at 1343 K/30 kPa.
+    assert 6.0e-4 < initial.d_eff[0][0] < 1.1e-3
+    assert 1.0e-4 < mid.d_eff[0][0] < 2.8e-4
+
+
+def test_grate_tray_at_inlet_remains_a_permeable_port():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    tray = ArrangementObject(
+        id="bottom-grate", kind="tray", shape="grate-disc", role="solid", material="graphite",
+        x=0.0, y=-50.0, z=0.0, diameter=70.0, thickness=3.0,
+    )
+    grid = build_3d_grid(cfg, [tray])
+    assert int((grid.region[:, 0, :] == GRATE).sum()) > 0
+    assert int(grid.inlet_mask.sum()) > 0
+
+
+def test_baffle_felt_overlap_is_independent_of_arrangement_order():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    felt = ArrangementObject(
+        id="felt", kind="felt", shape="box", role="porous", material="carbon-felt",
+        x=0.0, y=0.0, z=0.0, width=30.0, depth=20.0, height=30.0,
+    )
+    baffle = ArrangementObject(
+        id="side-baffle", kind="baffle", shape="box", role="solid", material="graphite",
+        x=12.0, y=0.0, z=0.0, width=4.0, depth=20.0, height=30.0,
+    )
+    first = build_3d_grid(cfg, [felt, baffle])
+    reversed_grid = build_3d_grid(cfg, [baffle, felt])
+    np.testing.assert_array_equal(first.region, reversed_grid.region)
+    np.testing.assert_allclose(first.porous_frac, reversed_grid.porous_frac)
+    assert int((first.region == SOLID_GRAPHITE).sum()) > 0
+
+
+def test_narrow_annular_heater_keeps_centerline_bore_open():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    wall = ArrangementObject(
+        id="narrow-heater", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+        x=0.0, y=0.0, z=0.0, diameter=10.0, innerDiameter=6.0, height=60.0,
+    )
+    grid = build_3d_grid(cfg, [wall])
+    center_ix = int(np.argmin(np.abs(grid.x_centers)))
+    center_iz = int(np.argmin(np.abs(grid.z_centers)))
+    mid_y = grid.region.shape[1] // 2
+    bore_pos = (center_iz, center_ix)
+    assert grid.region[bore_pos[0], mid_y, bore_pos[1]] == GAS
+    from collections import deque
+    passable = grid.region[:, mid_y, :] == GAS
+    seen = np.zeros_like(passable)
+    queue = deque([bore_pos])
+    seen[bore_pos] = True
+    while queue:
+        iz, ix = queue.popleft()
+        for dz, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            jz, jx = iz + dz, ix + dx
+            if 0 <= jz < passable.shape[0] and 0 <= jx < passable.shape[1] and passable[jz, jx] and not seen[jz, jx]:
+                seen[jz, jx] = True
+                queue.append((jz, jx))
+    assert not (seen[0].any() or seen[-1].any() or seen[:, 0].any() or seen[:, -1].any())
+
+
+def test_zero_inner_diameter_annular_heater_is_filled_not_hollow():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    wall = ArrangementObject(
+        id="filled-heater", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+        x=0.0, y=0.0, z=0.0, diameter=20.0, innerDiameter=0.0, height=60.0,
+    )
+    grid = build_3d_grid(cfg, [wall])
+    center_ix = int(np.argmin(np.abs(grid.x_centers)))
+    center_iz = int(np.argmin(np.abs(grid.z_centers)))
+    mid_y = grid.region.shape[1] // 2
+    assert grid.region[center_iz, mid_y, center_ix] == HEATER
+
+
+def test_adjacent_annular_heaters_keep_both_centerline_bores_open():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    tubes = [
+        ArrangementObject(
+            id=f"tube-{sign}", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+            x=6.0 * sign, y=0.0, z=0.0, diameter=10.0, innerDiameter=6.0, height=60.0,
+        )
+        for sign in (-1.0, 1.0)
+    ]
+    grid = build_3d_grid(cfg, tubes)
+    mid_y = grid.region.shape[1] // 2
+    for tube in tubes:
+        ix = int(np.argmin(np.abs(grid.x_centers * 1000.0 - tube.x)))
+        iz = int(np.argmin(np.abs(grid.z_centers * 1000.0 - tube.z)))
+        assert grid.region[iz, mid_y, ix] == GAS
+
+
+def test_vertically_offset_annular_heaters_do_not_reserve_bores_outside_their_height():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d", route="side")
+    tubes = [
+        ArrangementObject(
+            id=f"offset-tube-{sign}", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+            x=6.0 * sign, y=25.0 * sign, z=0.0, diameter=10.0, innerDiameter=6.0, height=20.0,
+        )
+        for sign in (-1.0, 1.0)
+    ]
+    grid = build_3d_grid(cfg, tubes)
+    for tube in tubes:
+        ix = int(np.argmin(np.abs(grid.x_centers * 1000.0 - tube.x)))
+        iz = int(np.argmin(np.abs(grid.z_centers * 1000.0 - tube.z)))
+        iy = int(np.argmin(np.abs(grid.y_centers * 1000.0 - tube.y)))
+        assert grid.region[iz, iy, ix] == GAS

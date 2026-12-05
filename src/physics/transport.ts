@@ -39,14 +39,30 @@ function index(nx: number, ny: number, x: number, y: number, z: number): number 
   return (z * ny + y) * nx + x;
 }
 
-function boundaryCoordinates(grid: TransportGrid, boundary: FlowBoundary, plane: number): [number, number, number][] {
+function boundaryCoordinates(grid: TransportGrid, boundary: FlowBoundary, plane: number, inlet = true): [number, number, number][] {
   const result: [number, number, number][] = [];
   const aMax = boundary.axis === 'x' ? grid.ny : grid.nx;
   const bMax = boundary.axis === 'z' ? grid.ny : grid.nz;
+  const centerA = inlet ? boundary.inletA : boundary.outletA;
+  const centerB = inlet ? boundary.inletB : boundary.outletB;
+  const radiusA = inlet ? boundary.inletRadiusA : boundary.outletRadiusA;
+  const radiusB = inlet ? boundary.inletRadiusB : boundary.outletRadiusB;
   for (let a = 0; a < aMax; a++) for (let b = 0; b < bMax; b++) {
-    const x = boundary.axis === 'x' ? plane : a;
+    if (centerA != null && centerB != null) {
+      const fa = aMax > 1 ? a / (aMax - 1) : 0.5;
+      const fb = bMax > 1 ? b / (bMax - 1) : 0.5;
+      const ra = Math.max(radiusA ?? 0.18, 1 / Math.max(aMax - 1, 1));
+      const rb = Math.max(radiusB ?? 0.18, 1 / Math.max(bMax - 1, 1));
+      if (((fa - centerA) / ra) ** 2 + ((fb - centerB) / rb) ** 2 > 1) continue;
+    }
+    let x = boundary.axis === 'x' ? plane : a;
     const y = boundary.axis === 'y' ? plane : (boundary.axis === 'x' ? a : b);
     const z = boundary.axis === 'z' ? plane : b;
+    if (boundary.axis === 'x') {
+      const inward = plane === 0 ? 1 : -1;
+      while (x >= 0 && x < grid.nx && grid.solid[index(grid.nx, grid.ny, x, y, z)]) x += inward;
+      if (x < 0 || x >= grid.nx) continue;
+    }
     result.push([x, y, z]);
   }
   return result;
@@ -58,7 +74,13 @@ function boundaryCoordinates(grid: TransportGrid, boundary: FlowBoundary, plane:
 export function solveSpeciesTransport(
   grid: TransportGrid,
   boundary: FlowBoundary,
-  options: { diffusivity?: number; reaction?: number; steps?: number; inletValue?: number } = {},
+  options: {
+    diffusivity?: number;
+    reaction?: number;
+    steps?: number;
+    inletValue?: number;
+    onIteration?: (iteration: number, total: number) => void;
+  } = {},
 ): TransportResult {
   const diffusivity = options.diffusivity ?? 0.025;
   const reaction = options.reaction ?? 0.015;
@@ -73,12 +95,12 @@ export function solveSpeciesTransport(
   const outletPlane = boundary.inletAt === 'min' ? axisSize - 1 : 0;
 
   const applyBoundary = (field: Float32Array): void => {
-    for (const [x, y, z] of boundaryCoordinates(grid, boundary, inletPlane)) {
+    for (const [x, y, z] of boundaryCoordinates(grid, boundary, inletPlane, true)) {
       const id = index(grid.nx, grid.ny, x, y, z);
       if (!grid.solid[id]) field[id] = inletValue;
     }
     const offset = boundary.inletAt === 'min' ? -1 : 1;
-    for (const [x, y, z] of boundaryCoordinates(grid, boundary, outletPlane)) {
+    for (const [x, y, z] of boundaryCoordinates(grid, boundary, outletPlane, false)) {
       const id = index(grid.nx, grid.ny, x, y, z);
       const nx = boundary.axis === 'x' ? x + offset : x;
       const ny = boundary.axis === 'y' ? y + offset : y;
@@ -118,6 +140,7 @@ export function solveSpeciesTransport(
       next[id] = Math.max(0, Math.min(1.5, c + dt * (diffusivity * laplacian - ux * dcx - uy * dcy - uz * dcz - sink)));
     }
     concentration.set(next);
+    if (options.onIteration && (iteration % 24 === 23 || iteration === steps - 1)) options.onIteration(iteration + 1, steps);
   }
   applyBoundary(concentration);
   let total = 0; let countFluid = 0; let porousTotal = 0; let porousCount = 0;

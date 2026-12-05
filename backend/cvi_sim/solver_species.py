@@ -10,6 +10,7 @@ from .config import Config
 from .geometry import (
     CONDUCTIVE_SPACER,
     DISTRIBUTOR,
+    GRATE,
     ELECTRODE_BOT,
     ELECTRODE_TOP,
     GAS,
@@ -37,7 +38,10 @@ class SpeciesResult:
     weisz_prater: np.ndarray    # local Weisz-Prater criterion [-]
     inlet_c_flux: float         # mol C/s entering reactor
     total_c_rate: float         # mol C/s depositing in reactor
-    carbon_efficiency: float    # fraction of supplied carbon deposited [0..1]
+    carbon_efficiency: float    # fraction of supplied carbon deposited; unclipped mass-balance diagnostic
+    effectiveness: np.ndarray | None = None  # subgrid reaction-diffusion effectiveness factor
+    c5: np.ndarray | None = None       # C2H2 acetylene intermediate [mol/m^3]
+    thiele_allocation: np.ndarray | None = None  # pre-effectiveness Thiele for subgrid mass allocation
 
 
 def _gas_void_fraction(region: np.ndarray, porous_frac: np.ndarray, eps_felt: np.ndarray) -> np.ndarray:
@@ -53,6 +57,7 @@ def _gas_void_fraction(region: np.ndarray, porous_frac: np.ndarray, eps_felt: np
     p_mask = region == POROUS
     void[p_mask] = porous_frac[p_mask] * eps_felt[p_mask] + (1.0 - porous_frac[p_mask])
     void[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)] = 0.45
+    void[region == GRATE] = 0.72
     return void
 
 
@@ -74,7 +79,52 @@ def _species_effective_diff(
     p_mask = region == POROUS
     d[p_mask] = porous_frac[p_mask] * d_eff_i[p_mask] + (1.0 - porous_frac[p_mask]) * d_mol_i[p_mask]
     d[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)] = 0.35 * d_mol_i[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)]
+    d[region == GRATE] = 0.65 * d_mol_i[region == GRATE]
     return np.maximum(d, 1.0e-12)
+
+
+# Apparent first-order disappearance rates of initially pure C2H4 computed from the
+# Norinaga/Deutschmann detailed gas-phase mechanism (230 species/758 reactions) at 30 kPa.
+# They represent the fast downstream light-hydrocarbon conversion timescale, not methane
+# initiation; methane initiation remains a calibrated/surface-assisted effective step.
+NORINAGA_C2H4_T_K = np.array([1073.0, 1173.0, 1273.0, 1343.0, 1423.0, 1523.0])
+NORINAGA_C2H4_K_S = np.array([4.47018857e-4, 6.87950216e-3, 6.79969580e-2, 2.71559616e-1, 1.09763954, 4.97189219])
+NORINAGA_C2H2_YIELD = np.array([0.50044347, 0.60540253, 0.67440441, 0.70688645, 0.73254237, 0.75215754])
+# Apparent first-order disappearance of C2H2 at x=0.01 in methane, same mechanism.
+# The concentration-dependent part is linearized during Picard iteration.
+NORINAGA_C2H2_K01_S = np.array([1.75797333e-2, 7.53867902e-2, 2.58067157e-1, 5.48866119e-1, 1.19030554, 2.80633448])
+NORINAGA_C2H2_INIT_FRAC = np.array([0.26391111, 0.28376593, 0.30211757, 0.31423250, 0.32747249, 0.34327478])
+
+
+def _norinaga_c2h4_rate(T_K: np.ndarray, pressure_kpa: float) -> np.ndarray:
+    log_k = np.interp(np.asarray(T_K), NORINAGA_C2H4_T_K, np.log(NORINAGA_C2H4_K_S))
+    pressure_factor = np.clip(pressure_kpa / 30.0, 0.2, 5.0) ** 0.32
+    return np.exp(log_k) * pressure_factor
+
+
+def _norinaga_c2h2_yield(T_K: np.ndarray) -> np.ndarray:
+    return np.interp(np.asarray(T_K), NORINAGA_C2H4_T_K, NORINAGA_C2H2_YIELD)
+
+
+def _norinaga_c2h2_aromatic_rate(T_K: np.ndarray, pressure_kpa: float, c_c2h2: np.ndarray) -> np.ndarray:
+    """Linearized apparent C2H2 aromatic-formation coefficient [1/s].
+
+    The detailed mechanism is nonlinear. At each temperature the rate is anchored
+    at x_C2H2=0.01; the concentration-independent initiation fraction is fitted
+    from the detailed mechanism at each temperature (about 26-34%).
+    """
+    T = np.asarray(T_K)
+    k01 = np.exp(np.interp(T, NORINAGA_C2H4_T_K, np.log(NORINAGA_C2H2_K01_S)))
+    # At fixed C2H2 mole fraction the detailed rate scales nearly linearly with
+    # pressure at 1343 K (fitted exponent ~1.00), unlike the weaker C2H4 law.
+    pressure_factor = np.clip(pressure_kpa / 30.0, 0.2, 5.0)
+    k01 = k01 * pressure_factor
+    c_ref_mol_m3 = 0.01 * max(pressure_kpa * 1000.0, 100.0) / (R_GAS * np.maximum(T, 300.0))
+    init_frac = np.interp(T, NORINAGA_C2H4_T_K, NORINAGA_C2H2_INIT_FRAC)
+    a_init = init_frac * k01
+    c_ref_kmol_m3 = np.maximum(c_ref_mol_m3 / 1000.0, 1.0e-12)
+    b_assoc = (1.0 - init_frac) * k01 / c_ref_kmol_m3
+    return a_init + b_assoc * np.maximum(c_c2h2, 0.0) / 1000.0
 
 
 def _reaction_rates(
@@ -93,18 +143,41 @@ def _reaction_rates(
         nu_h2_from_1 = 2.5
         nu_h2_surf1 = 4.0
     else:
-        k_g1 = 1.43e10 * np.exp(-285000.0 / rt)
+        # Detailed homogeneous methane pyrolysis is orders of magnitude too slow to
+        # initiate CVI within a ~0.5 s narrow-channel residence time; CVI initiation
+        # is therefore surface/radical assisted. The original Arrhenius form is kept,
+        # but its pre-exponential is reduced by a transparent effective-initiation
+        # factor of 1e-2 so that the five-species transient matches paper-scale
+        # densification rather than instantly converting methane to C2 intermediates.
+        k_g1 = 1.43e8 * np.exp(-285000.0 / rt)
         n_c1 = 1.0
         nu_c2_from_1 = 0.5
-        nu_h2_from_1 = 1.5
+        nu_h2_from_1 = 1.0
         nu_h2_surf1 = 2.0
 
-    k_g2 = 9.7e5 * np.exp(-175000.0 / rt)
+    if config.gas == "methane":
+        k_g2 = _norinaga_c2h4_rate(T, config.pressure)
+    else:
+        k_g2 = 9.7e5 * np.exp(-175000.0 / rt)
 
-    # Heterogeneous rate velocities [m/s]
-    k_s1 = 4.5e2 * np.exp(-195000.0 / rt)
-    k_s2 = 1.6e2 * np.exp(-152000.0 / rt)
-    k_s3 = 2.8e2 * np.exp(-138000.0 / rt)
+    # Heterogeneous rate velocities [m/s]. For methane CVI the light-hydrocarbon
+    # values follow the deposition kinetic table in Mokashi et al. (2024), whose
+    # activation energies come from Tesner and whose pre-exponential factors/H2
+    # inhibition functions were fitted to packed-bed methane pyrolysis experiments.
+    # kineticScale remains an exposed single-factor calibration correction; it does
+    # not alter gas-phase chemistry or transport properties.
+    kinetic_scale = float(np.clip(config.kineticScale, 0.02, 50.0))
+    if config.gas == "methane":
+        k_s1 = kinetic_scale * 4.0e12 * np.exp(-446000.0 / rt)
+    else:
+        # No equally validated propane-specific surface constant is available in the
+        # current reduced network; retain the former engineering value there.
+        k_s1 = kinetic_scale * 4.5e2 * np.exp(-195000.0 / rt)
+    k_s2 = kinetic_scale * 7.25e3 * np.exp(-155000.0 / rt)   # C2H4
+    k_s5 = kinetic_scale * 2.03e2 * np.exp(-126000.0 / rt)   # C2H2
+    k_s3 = kinetic_scale * 2.35e6 * np.exp(-217000.0 / rt)   # C6H6/PAH surrogate
+
+    y_c2h2 = _norinaga_c2h2_yield(T) if config.gas == "methane" else np.ones_like(T) * 0.65
 
     k_h2_ads = 1.6 * np.exp(15000.0 / rt)
     i_h2o = 1.0 / (1.0 + config.humidityPpm / 600.0)
@@ -118,17 +191,98 @@ def _reaction_rates(
     return {
         "k_g1": k_g1,
         "k_g2": k_g2,
+        "y_c2h2": y_c2h2,
         "n_c1": n_c1,
         "nu_c2_from_1": nu_c2_from_1,
         "nu_h2_from_1": nu_h2_from_1,
         "nu_h2_surf1": nu_h2_surf1,
+        "nu_h2_surf_c2": 2.0 if config.gas == "methane" else 1.0,
         "k_s1": k_s1,
         "k_s2": k_s2,
+        "k_s5": k_s5,
         "k_s3": k_s3,
         "k_h2_ads": k_h2_ads,
         "i_h2o": i_h2o,
         "f_ecvi": f_ecvi,
     }
+
+
+def _ratio_inhibition(c_h2: np.ndarray, c_reactant: np.ndarray, coefficient: float) -> np.ndarray:
+    ratio = c_h2 / np.maximum(c_reactant, 1.0e-30)
+    return np.clip(coefficient / np.maximum(coefficient + ratio, 1.0e-30), 0.0, 1.0)
+
+
+def _surface_terms(
+    config: Config,
+    micro: FeltMicrostructure,
+    p_porous: np.ndarray,
+    subgrid_mask: np.ndarray,
+    half_thick: float,
+    c1: np.ndarray,
+    c2: np.ndarray,
+    c3: np.ndarray,
+    c4: np.ndarray,
+    c5: np.ndarray,
+    kin: dict[str, np.ndarray | float],
+) -> dict[str, np.ndarray]:
+    """Species-specific inhibited surface factors [1/m after multiplication by k and c].
+
+    Mokashi et al. (2024) express inhibition as I_i=a_i/(a_i+[H2]/[precursor_i]).
+    The ratio form is essential: a trace intermediate can be strongly inhibited even
+    when the absolute hydrogen concentration is moderate.
+    """
+    if config.gas == "methane":
+        i1 = _ratio_inhibition(c4, c1, 2.094)
+    else:
+        # Propane does not yet have a validated ratio-inhibition constant in this
+        # reduced network; retain the former absolute-H2 engineering inhibition.
+        i1 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
+    i2 = _ratio_inhibition(c4, c2, 1.594)
+    i5 = _ratio_inhibition(c4, c5, 4.497)
+    i3 = _ratio_inhibition(c4, c3, 0.519)
+
+    def branch(k_s: np.ndarray, inhib: np.ndarray, d_eff: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        k_app = micro.s_v * inhib * kin["i_h2o"] * kin["f_ecvi"] * k_s
+        _, eta = _effectiveness_factor(k_app, d_eff, half_thick, subgrid_mask)
+        base = p_porous * inhib
+        return base * eta, eta, base
+
+    surf1, eta1, base1 = branch(kin["k_s1"], i1, micro.d_eff[0])
+    surf2, eta2, base2 = branch(kin["k_s2"], i2, micro.d_eff[1])
+    surf5, eta5, base5 = branch(kin["k_s5"], i5, micro.d_eff[4])
+    surf3, eta3, base3 = branch(kin["k_s3"], i3, micro.d_eff[2])
+    return {
+        "surf1": surf1,
+        "surf2": surf2,
+        "surf3": surf3,
+        "surf5": surf5,
+        "base1": base1,
+        "base2": base2,
+        "base3": base3,
+        "base5": base5,
+        "eta1": eta1,
+        "eta2": eta2,
+        "eta3": eta3,
+        "eta5": eta5,
+    }
+
+
+def _tube_subgrid_mask(config: Config, grid: CylindricalGrid | CartesianGrid3D) -> np.ndarray:
+    if config.layout != "tube":
+        return np.zeros(grid.region.shape, dtype=bool)
+    wall_m = max(config.thickness / 1000.0, 1.0e-6)
+    if hasattr(grid, "dx"):
+        cell_scale = min(float(grid.dx), float(grid.dz))
+    else:
+        cell_scale = float(grid.dr)
+    # Apply the thin-shell correction only when the wall is not resolved by multiple cells.
+    return (grid.region == POROUS) & (wall_m < 1.2 * cell_scale)
+
+
+def _effectiveness_factor(k_app: np.ndarray, d_eff: np.ndarray, half_thick: float, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    phi = np.where(mask, half_thick * np.sqrt(np.maximum(k_app, 0.0) / np.maximum(d_eff, 1.0e-10)), 0.0)
+    eta = np.where(mask, np.where(phi > 1.0e-8, np.tanh(phi) / np.maximum(phi, 1.0e-12), 1.0), 1.0)
+    return phi, np.clip(eta, 0.0, 1.0)
 
 
 def solve_species_2d(
@@ -176,33 +330,43 @@ def solve_species_2d(
     void = _gas_void_fraction(grid.region, grid.porous_frac, micro.eps)
     kin = _reaction_rates(config, T_K, micro, j_mag)
 
-    # Advective volume fluxes [m^3/s] on faces
-    u_e = 0.5 * (ur[:, :-1] + ur[:, 1:])
-    u_n = 0.5 * (uy[:-1, :] + uy[1:, :])
-    q_e = u_e * grid.area_r[:, 1:-1]
-    q_n = u_n * grid.area_y[1:-1, :]
+    # Keep the species inlet concentration and the incompressible flow boundary
+    # at the same inlet temperature. This preserves the imposed molar feed flux;
+    # hot-zone thermal expansion remains a documented compressibility limitation.
+    q_e = ur * grid.area_r[:, 1:-1]
+    q_n = uy * grid.area_y[1:-1, :]
     face_opaque_r = opaque[:, :-1] | opaque[:, 1:]
     face_opaque_y = opaque[:-1, :] | opaque[1:, :]
     q_e[face_opaque_r] = 0.0
     q_n[face_opaque_y] = 0.0
-
-    # Physical inlet volume flux into domain for Robin/Dirichlet inlet
+    # Imposed inlet volume flux for the mass-conserving boundary source
     q_in_total = (config.flow / 60000.0) * (101325.0 / p_pa) * (t_in_k / 273.15)
     inlet_row = 0 if config.route == "bottom" else ny - 1
+    boundary_area = np.zeros((ny, nr), dtype=np.float64)
+    boundary_area[inlet_row, :] = grid.area_y[0 if config.route == "bottom" else -1, :]
+    inlet_face_areas = boundary_area[grid.inlet_mask]
+    q_in_cell = np.zeros((ny, nr), dtype=np.float64)
+    q_in_cell[grid.inlet_mask] = q_in_total * inlet_face_areas / max(float(np.sum(inlet_face_areas)), 1.0e-18)
     outlet_row = ny - 1 if config.route == "bottom" else 0
     inlet_r_mask = grid.inlet_mask[inlet_row, :]
     outlet_r_mask = grid.outlet_mask[outlet_row, :]
 
-    # Outlet advection outflow [m^3/s]
-    u_out_mag = np.abs(uy[outlet_row, outlet_r_mask])
-    q_out_cells = u_out_mag * grid.area_y[outlet_row, outlet_r_mask]
+    # Outlet advection uses the inward-adjacent staggered normal face flux.
+    # Velocity magnitude cannot represent an outlet: it mixes tangential flow and
+    # loses the sign of backflow. Negative normal flow is not treated as a feed
+    # because the exhaust composition is unknown; it simply gives no outflow sink.
+    q_out_cells = np.zeros((ny, nr), dtype=np.float64)
+    if config.route == "bottom":
+        q_out_cells[-1, :] = np.maximum(q_n[-1, :], 0.0)
+    else:
+        q_out_cells[0, :] = np.maximum(-q_n[0, :], 0.0)
 
     rows = [idx.ravel(), idx[:, :-1].ravel(), idx[:, 1:].ravel(), idx[:-1, :].ravel(), idx[1:, :].ravel()]
     cols = [idx.ravel(), idx[:, 1:].ravel(), idx[:, :-1].ravel(), idx[1:, :].ravel(), idx[:-1, :].ravel()]
 
     d_eff_fields = [
         _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], micro.d_eff[i])
-        for i in range(4)
+        for i in range(5)
     ]
 
     def solve_scalar_2d(sp_idx: int, source: np.ndarray, sink_coeff: np.ndarray, c_in_val: float) -> np.ndarray:
@@ -218,6 +382,8 @@ def solve_species_2d(
         as_ = diff_n + np.maximum(q_n, 0.0)
 
         # Conservative divergence adjustment for thermal expansion: div(u) > 0
+        # Only interior face fluxes enter the variable-coefficient divergence
+        # correction; the inlet flux is a fixed boundary source in the RHS.
         div_q = np.zeros((ny, nr), dtype=np.float64)
         div_q[:, :-1] += q_e
         div_q[:, 1:] -= q_e
@@ -235,18 +401,20 @@ def solve_species_2d(
         # actually exact FVM integral of div(u c) is sum(q_out_face * c_upwind) - sum(q_in_face * c_upwind),
         # which already equals ae_row * c_P - sum(a_nb c_nb) + div_q * c_P!
         ap += div_q + np.maximum(sink_coeff, 0.0) * grid.vol
-        ap[outlet_row, outlet_r_mask] += q_out_cells
+        ap[grid.outlet_mask] += q_out_cells[grid.outlet_mask]
         ap = np.maximum(ap, 1.0e-18)
 
         rhs = source * grid.vol
-        fixed = opaque | grid.inlet_mask
+        # Danckwerts-style inlet flux: the feed rate is a boundary source,
+        # not a fixed concentration reservoir that can amplify feed by back-diffusion.
+        rhs[grid.inlet_mask] += q_in_cell[grid.inlet_mask] * c_in_val
+        fixed = opaque
         ae_m = np.where(fixed[:, :-1], 0.0, ae)
         aw_m = np.where(fixed[:, 1:], 0.0, aw)
         an_m = np.where(fixed[:-1, :], 0.0, an)
         as_m = np.where(fixed[1:, :], 0.0, as_)
         ap_m = np.where(fixed, 1.0, ap)
         rhs = np.where(opaque, 0.0, rhs)
-        rhs[grid.inlet_mask] = c_in_val
 
         mat = sp.coo_matrix(
             (np.concatenate([ap_m.ravel(), -ae_m.ravel(), -aw_m.ravel(), -an_m.ravel(), -as_m.ravel()]),
@@ -260,46 +428,73 @@ def solve_species_2d(
     c2 = np.zeros((ny, nr), dtype=np.float64)
     c3 = np.zeros((ny, nr), dtype=np.float64)
     c4 = np.full((ny, nr), c4_in, dtype=np.float64)
+    c5 = np.zeros((ny, nr), dtype=np.float64)
     c1[opaque] = 0.0
     c4[opaque] = 0.0
 
     p_porous = np.where(grid.region == POROUS, grid.porous_frac * micro.s_v * kin["i_h2o"] * kin["f_ecvi"], 0.0)
+    subgrid_mask = _tube_subgrid_mask(config, grid)
+    half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
+    effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
     for _ in range(picard_iters):
-        i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
         i_h2_gas = 1.0 / (1.0 + 2.2 * c4)
-        surf_factor = p_porous * i_h2
+        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
+        effectiveness = terms["eta2"]
 
-        sink_1 = void * kin["k_g1"] * i_h2_gas + surf_factor * kin["k_s1"]
+        sink_1 = void * kin["k_g1"] * i_h2_gas + terms["surf1"] * kin["k_s1"]
         c1 = solve_scalar_2d(0, np.zeros((ny, nr)), sink_1, c1_in)
 
         src_2 = void * kin["nu_c2_from_1"] * kin["k_g1"] * i_h2_gas * c1
-        sink_2 = void * kin["k_g2"] + surf_factor * kin["k_s2"]
+        sink_2 = void * kin["k_g2"] + terms["surf2"] * kin["k_s2"]
         c2 = solve_scalar_2d(1, src_2, sink_2, 0.0)
 
-        src_3 = void * (1.0 / 3.0) * kin["k_g2"] * c2
-        sink_3 = surf_factor * kin["k_s3"]
+        if config.gas == "methane":
+            k_g3 = _norinaga_c2h2_aromatic_rate(T_K, config.pressure, c5)
+            src_5 = void * kin["y_c2h2"] * kin["k_g2"] * c2
+            sink_5 = void * k_g3 + terms["surf5"] * kin["k_s5"]
+            c5 = solve_scalar_2d(4, src_5, sink_5, 0.0)
+            src_3 = void * (1.0 / 3.0) * k_g3 * c5
+        else:
+            # Propane retains the previous lumped light-intermediate pathway until
+            # a propane-specific detailed mechanism is integrated.
+            src_3 = void * (1.0 / 3.0) * kin["k_g2"] * c2
+        sink_3 = terms["surf3"] * kin["k_s3"]
         c3 = solve_scalar_2d(2, src_3, sink_3, 0.0)
 
         src_4 = (
             void * kin["nu_h2_from_1"] * kin["k_g1"] * i_h2_gas * c1
-            + surf_factor * (kin["nu_h2_surf1"] * kin["k_s1"] * c1 + kin["k_s2"] * c2 + 3.0 * kin["k_s3"] * c3)
+            + void * (kin["y_c2h2"] * kin["k_g2"] * c2 if config.gas == "methane" else 0.0)
+            + terms["surf1"] * kin["nu_h2_surf1"] * kin["k_s1"] * c1
+            + terms["surf2"] * kin["nu_h2_surf_c2"] * kin["k_s2"] * c2
+            + terms["surf5"] * kin["k_s5"] * c5
+            + terms["surf3"] * 3.0 * kin["k_s3"] * c3
         )
         c4 = solve_scalar_2d(3, src_4, np.zeros((ny, nr)), c4_in)
 
-    i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
-    surf_factor = p_porous * i_h2
-    r_c = surf_factor * (n_c1 * kin["k_s1"] * c1 + 2.0 * kin["k_s2"] * c2 + 6.0 * kin["k_s3"] * c3)
+    # Keep the exact surface linearization used in the final species balance.
+    # Recomputing inhibition here would make deposition inconsistent with the carbon
+    # removed from the gas phase when the nonlinear H2/precursor ratio is still evolving.
+    effectiveness = terms["eta2"]
+    r_c = (
+        terms["surf1"] * n_c1 * kin["k_s1"] * c1
+        + terms["surf2"] * 2.0 * kin["k_s2"] * c2
+        + terms["surf5"] * 2.0 * kin["k_s5"] * c5
+        + terms["surf3"] * 6.0 * kin["k_s3"] * c3
+    )
 
     # Thiele modulus & Weisz-Prater inside porous region
-    half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
-    k_app = np.where(
-        grid.region == POROUS,
-        micro.s_v * i_h2 * kin["i_h2o"] * kin["f_ecvi"] * kin["k_s2"],
-        0.0,
+    r_c_intrinsic = (
+        terms["base1"] * n_c1 * kin["k_s1"] * c1
+        + terms["base2"] * 2.0 * kin["k_s2"] * c2
+        + terms["base5"] * 2.0 * kin["k_s5"] * c5
+        + terms["base3"] * 6.0 * kin["k_s3"] * c3
     )
+    c_ref_wp = np.maximum(c1 + 2.0 * (c2 + c5) + 6.0 * c3, 1.0e-9)
+    k_app = np.where(grid.region == POROUS, r_c / c_ref_wp, 0.0)
+    k_app_intrinsic = np.where(grid.region == POROUS, r_c_intrinsic / c_ref_wp, 0.0)
     thiele = np.where(grid.region == POROUS, half_thick * np.sqrt(k_app / np.maximum(micro.d_eff[1], 1.0e-10)), 0.0)
-    c_ref_wp = np.maximum(c1 + 2.0 * c2 + 6.0 * c3, 1.0e-9)
+    thiele_allocation = np.where(grid.region == POROUS, half_thick * np.sqrt(k_app_intrinsic / np.maximum(micro.d_eff[1], 1.0e-10)), 0.0)
     weisz_prater = np.where(
         grid.region == POROUS,
         (half_thick ** 2) * r_c / np.maximum(micro.d_eff[1] * c_ref_wp, 1.0e-12),
@@ -307,7 +502,7 @@ def solve_species_2d(
     )
 
     total_c_rate = float(np.sum(r_c * grid.vol))
-    efficiency = min(1.0, total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
+    efficiency = (total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
 
     return SpeciesResult(
         c1=c1,
@@ -320,6 +515,9 @@ def solve_species_2d(
         inlet_c_flux=inlet_c_flux,
         total_c_rate=total_c_rate,
         carbon_efficiency=efficiency,
+        effectiveness=effectiveness,
+        c5=c5,
+        thiele_allocation=thiele_allocation,
     )
 
 
@@ -351,6 +549,11 @@ def solve_species_3d(
     n_c1 = 3.0 if config.gas == "propane" else 1.0
     mol_tot_s = (config.flow / 60000.0) * (101325.0 / (R_GAS * 273.15))
     inlet_c_flux = mol_tot_s * x_prec_in * n_c1
+    q_in_total = (config.flow / 60000.0) * (101325.0 / p_pa) * (t_in_k / 273.15)
+    q_in_cell = np.zeros((nz, ny, nx), dtype=np.float64)
+    n_inlet = int(np.sum(grid.inlet_mask))
+    if n_inlet > 0:
+        q_in_cell[grid.inlet_mask] = q_in_total / n_inlet
 
     if config.gas == "argon" or config.fraction <= 0.0:
         zeros = np.zeros((nz, ny, nx), dtype=np.float64)
@@ -373,13 +576,21 @@ def solve_species_3d(
     fy_o = opaque[:, :-1, :] | opaque[:, 1:, :]
     fz_o = opaque[:-1, :, :] | opaque[1:, :, :]
 
-    q_x = np.where(fx_o, 0.0, 0.5 * (ux[:, :, :-1] + ux[:, :, 1:]) * ax)
-    q_y = np.where(fy_o, 0.0, 0.5 * (uy[:, :-1, :] + uy[:, 1:, :]) * ay)
-    q_z = np.where(fz_o, 0.0, 0.5 * (uz[:-1, :, :] + uz[1:, :, :]) * az)
+    # Use the same incompressible velocity basis as the inlet concentration so
+    # the imposed carbon molar feed is not artificially diluted or amplified.
+    q_x = np.where(fx_o, 0.0, ux * ax)
+    q_y = np.where(fy_o, 0.0, uy * ay)
+    q_z = np.where(fz_o, 0.0, uz * az)
 
     out_face_area = ay if config.route in ("bottom", "top") else ax
-    u_out_mag = np.sqrt(ux ** 2 + uy ** 2 + uz ** 2)
-    q_out_field = np.where(grid.outlet_mask, u_out_mag * out_face_area, 0.0)
+    q_out_field = np.zeros((nz, ny, nx), dtype=np.float64)
+    for iz, iy, ix in np.argwhere(grid.outlet_mask):
+        if config.route == "bottom" and iy > 0:
+            q_out_field[iz, iy, ix] = max(float(uy[iz, iy - 1, ix]), 0.0) * out_face_area
+        elif config.route == "top" and iy < ny - 1:
+            q_out_field[iz, iy, ix] = max(-float(uy[iz, iy, ix]), 0.0) * out_face_area
+        elif config.route == "side" and ix > 0:
+            q_out_field[iz, iy, ix] = max(float(ux[iz, iy, ix - 1]), 0.0) * out_face_area
 
     row_cat = np.concatenate([
         idx.ravel(),
@@ -396,9 +607,11 @@ def solve_species_3d(
 
     d_eff_fields = [
         _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], micro.d_eff[i])
-        for i in range(4)
+        for i in range(5)
     ]
 
+    # Same here: prescribed inlet flux belongs to the RHS, not to the
+    # concentration-dependent divergence correction.
     div_q = np.zeros((nz, ny, nx), dtype=np.float64)
     div_q[:, :, :-1] += q_x
     div_q[:, :, 1:] -= q_x
@@ -407,7 +620,7 @@ def solve_species_3d(
     div_q[:-1, :, :] += q_z
     div_q[1:, :, :] -= q_z
 
-    fixed = opaque | grid.inlet_mask
+    fixed = opaque
 
     def solve_scalar_3d(sp_idx: int, source: np.ndarray, sink_coeff: np.ndarray, c_in_val: float, x0: np.ndarray) -> np.ndarray:
         d = d_eff_fields[sp_idx]
@@ -437,6 +650,8 @@ def solve_species_3d(
         ap = np.maximum(ap, 1.0e-18)
 
         rhs = source * grid.cell_vol
+        # Same imposed-feed boundary flux in 3D; inlet cells remain unknowns.
+        rhs[grid.inlet_mask] += q_in_cell[grid.inlet_mask] * c_in_val
         ae_m = np.where(fixed[:, :, :-1], 0.0, ae)
         aw_m = np.where(fixed[:, :, 1:], 0.0, aw)
         an_m = np.where(fixed[:, :-1, :], 0.0, an)
@@ -445,7 +660,6 @@ def solve_species_3d(
         ab_m = np.where(fixed[1:, :, :], 0.0, ab)
         ap_m = np.where(fixed, 1.0, ap)
         rhs = np.where(opaque, 0.0, rhs)
-        rhs[grid.inlet_mask] = c_in_val
 
         vals = np.concatenate([ap_m.ravel(), -ae_m.ravel(), -aw_m.ravel(), -an_m.ravel(), -as_m.ravel(), -af_m.ravel(), -ab_m.ravel()])
         mat = sp.coo_matrix((vals, (row_cat, col_cat)), shape=(n_tot, n_tot)).tocsr()
@@ -458,43 +672,70 @@ def solve_species_3d(
     c2 = np.zeros((nz, ny, nx), dtype=np.float64)
     c3 = np.zeros((nz, ny, nx), dtype=np.float64)
     c4 = np.where(opaque, 0.0, c4_in)
+    c5 = np.zeros((nz, ny, nx), dtype=np.float64)
 
     p_porous = np.where(grid.region == POROUS, grid.porous_frac * micro.s_v * kin["i_h2o"] * kin["f_ecvi"], 0.0)
+    subgrid_mask = _tube_subgrid_mask(config, grid)
+    half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
+    effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
     for _ in range(picard_iters):
-        i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
         i_h2_gas = 1.0 / (1.0 + 2.2 * c4)
-        surf_factor = p_porous * i_h2
+        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
+        effectiveness = terms["eta2"]
 
-        sink_1 = void * kin["k_g1"] * i_h2_gas + surf_factor * kin["k_s1"]
+        sink_1 = void * kin["k_g1"] * i_h2_gas + terms["surf1"] * kin["k_s1"]
         c1 = solve_scalar_3d(0, np.zeros((nz, ny, nx)), sink_1, c1_in, c1)
 
         src_2 = void * kin["nu_c2_from_1"] * kin["k_g1"] * i_h2_gas * c1
-        sink_2 = void * kin["k_g2"] + surf_factor * kin["k_s2"]
+        sink_2 = void * kin["k_g2"] + terms["surf2"] * kin["k_s2"]
         c2 = solve_scalar_3d(1, src_2, sink_2, 0.0, c2)
 
-        src_3 = void * (1.0 / 3.0) * kin["k_g2"] * c2
-        sink_3 = surf_factor * kin["k_s3"]
+        if config.gas == "methane":
+            k_g3 = _norinaga_c2h2_aromatic_rate(T_K, config.pressure, c5)
+            src_5 = void * kin["y_c2h2"] * kin["k_g2"] * c2
+            sink_5 = void * k_g3 + terms["surf5"] * kin["k_s5"]
+            c5 = solve_scalar_3d(4, src_5, sink_5, 0.0, c5)
+            src_3 = void * (1.0 / 3.0) * k_g3 * c5
+        else:
+            # Propane retains the previous lumped light-intermediate pathway until
+            # a propane-specific detailed mechanism is integrated.
+            src_3 = void * (1.0 / 3.0) * kin["k_g2"] * c2
+        sink_3 = terms["surf3"] * kin["k_s3"]
         c3 = solve_scalar_3d(2, src_3, sink_3, 0.0, c3)
 
         src_4 = (
             void * kin["nu_h2_from_1"] * kin["k_g1"] * i_h2_gas * c1
-            + surf_factor * (kin["nu_h2_surf1"] * kin["k_s1"] * c1 + kin["k_s2"] * c2 + 3.0 * kin["k_s3"] * c3)
+            + void * (kin["y_c2h2"] * kin["k_g2"] * c2 if config.gas == "methane" else 0.0)
+            + terms["surf1"] * kin["nu_h2_surf1"] * kin["k_s1"] * c1
+            + terms["surf2"] * kin["nu_h2_surf_c2"] * kin["k_s2"] * c2
+            + terms["surf5"] * kin["k_s5"] * c5
+            + terms["surf3"] * 3.0 * kin["k_s3"] * c3
         )
         c4 = solve_scalar_3d(3, src_4, np.zeros((nz, ny, nx)), c4_in, c4)
 
-    i_h2 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
-    surf_factor = p_porous * i_h2
-    r_c = surf_factor * (n_c1 * kin["k_s1"] * c1 + 2.0 * kin["k_s2"] * c2 + 6.0 * kin["k_s3"] * c3)
-
-    half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
-    k_app = np.where(
-        grid.region == POROUS,
-        micro.s_v * i_h2 * kin["i_h2o"] * kin["f_ecvi"] * kin["k_s2"],
-        0.0,
+    # Keep the exact surface linearization used in the final species balance.
+    # Recomputing inhibition here would make deposition inconsistent with the carbon
+    # removed from the gas phase when the nonlinear H2/precursor ratio is still evolving.
+    effectiveness = terms["eta2"]
+    r_c = (
+        terms["surf1"] * n_c1 * kin["k_s1"] * c1
+        + terms["surf2"] * 2.0 * kin["k_s2"] * c2
+        + terms["surf5"] * 2.0 * kin["k_s5"] * c5
+        + terms["surf3"] * 6.0 * kin["k_s3"] * c3
     )
+
+    r_c_intrinsic = (
+        terms["base1"] * n_c1 * kin["k_s1"] * c1
+        + terms["base2"] * 2.0 * kin["k_s2"] * c2
+        + terms["base5"] * 2.0 * kin["k_s5"] * c5
+        + terms["base3"] * 6.0 * kin["k_s3"] * c3
+    )
+    c_ref_wp = np.maximum(c1 + 2.0 * (c2 + c5) + 6.0 * c3, 1.0e-9)
+    k_app = np.where(grid.region == POROUS, r_c / c_ref_wp, 0.0)
+    k_app_intrinsic = np.where(grid.region == POROUS, r_c_intrinsic / c_ref_wp, 0.0)
     thiele = np.where(grid.region == POROUS, half_thick * np.sqrt(k_app / np.maximum(micro.d_eff[1], 1.0e-10)), 0.0)
-    c_ref_wp = np.maximum(c1 + 2.0 * c2 + 6.0 * c3, 1.0e-9)
+    thiele_allocation = np.where(grid.region == POROUS, half_thick * np.sqrt(k_app_intrinsic / np.maximum(micro.d_eff[1], 1.0e-10)), 0.0)
     weisz_prater = np.where(
         grid.region == POROUS,
         (half_thick ** 2) * r_c / np.maximum(micro.d_eff[1] * c_ref_wp, 1.0e-12),
@@ -502,7 +743,7 @@ def solve_species_3d(
     )
 
     total_c_rate = float(np.sum(r_c) * grid.cell_vol)
-    efficiency = min(1.0, total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
+    efficiency = (total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
 
     return SpeciesResult(
         c1=c1,
@@ -515,4 +756,7 @@ def solve_species_3d(
         inlet_c_flux=inlet_c_flux,
         total_c_rate=total_c_rate,
         carbon_efficiency=efficiency,
+        effectiveness=effectiveness,
+        c5=c5,
+        thiele_allocation=thiele_allocation,
     )

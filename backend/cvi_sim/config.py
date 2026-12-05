@@ -4,24 +4,26 @@ import math
 from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-Layout = Literal["stack", "channel", "single", "annular", "rack", "staggered"]
+Layout = Literal["stack", "channel", "single", "annular", "rack", "staggered", "tube"]
 Route = Literal["bottom", "top", "side"]
 Gas = Literal["methane", "propane", "argon"]
 Carrier = Literal["nitrogen", "hydrogen", "argon"]
 HeatingMode = Literal["resistance", "induction", "ecvi"]
-SensorLayout = Literal["none", "wall", "load", "distributed"]
+SensorLayout = Literal["none", "wall", "load", "distributed", "custom"]
 SolverMode = Literal["auto", "axisymmetric", "3d"]
 GridResolution = Literal["fast", "standard", "fine"]
+KineticScaleSource = Literal["nominal", "manual", "calibrated"]
 
 
 class Config(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    diameter: float = Field(default=600.0, ge=200.0, le=1400.0)
-    height: float = Field(default=900.0, ge=300.0, le=2000.0)
+    diameter: float = Field(default=600.0, ge=30.0, le=1400.0)
+    height: float = Field(default=900.0, ge=80.0, le=2000.0)
     layout: Layout = "stack"
     layers: int = Field(default=6, ge=1, le=12)
     thickness: float = Field(default=35.0, ge=10.0, le=80.0)
+    tubeHeight: float = Field(default=560.0, ge=100.0, le=1600.0)
     gap: float = Field(default=35.0, ge=5.0, le=100.0)
     loadingDiameter: float = Field(default=78.0, ge=55.0, le=92.0)
     channels: float = Field(default=18.0, ge=5.0, le=40.0)
@@ -31,14 +33,16 @@ class Config(BaseModel):
     columns: int = Field(default=3, ge=2, le=4)
     stagger: float = Field(default=40.0, ge=0.0, le=50.0)
     initialDensity: float = Field(default=0.20, ge=0.10, le=0.60)
+    fiberDensity: float = Field(default=2.10, ge=1.50, le=2.30)
+    fiberRadiusUm: float = Field(default=4.5, ge=2.0, le=15.0)
     route: Route = "bottom"
     gas: Gas = "methane"
     carrier: Carrier = "nitrogen"
     fraction: float = Field(default=35.0, ge=0.0, le=100.0)
-    flow: float = Field(default=5.0, ge=0.5, le=20.0)
+    flow: float = Field(default=5.0, ge=0.1, le=20.0)
     temperature: float = Field(default=1050.0, ge=800.0, le=1300.0)
     pressure: float = Field(default=10.0, ge=1.0, le=100.0)
-    hours: float = Field(default=60.0, ge=0.0, le=200.0)
+    hours: float = Field(default=60.0, ge=0.0, le=500.0)
     gravity: float = Field(default=9.81, ge=0.0, le=20.0)
     humidityPpm: float = Field(default=20.0, ge=0.0, le=5000.0)
     heatingMode: HeatingMode = "resistance"
@@ -46,7 +50,28 @@ class Config(BaseModel):
     coilFrequency: float = Field(default=20.0, ge=1.0, le=100.0)
     electrodeCurrent: float = Field(default=80.0, ge=0.0, le=500.0)
     sensorLayout: SensorLayout = "wall"
+    inletX: float = Field(default=0.0, ge=-700.0, le=700.0)
+    inletY: float = Field(default=0.0, ge=-1000.0, le=1000.0)
+    inletZ: float = Field(default=0.0, ge=-700.0, le=700.0)
+    outletX: float = Field(default=0.0, ge=-700.0, le=700.0)
+    outletY: float = Field(default=0.0, ge=-1000.0, le=1000.0)
+    outletZ: float = Field(default=0.0, ge=-700.0, le=700.0)
+    sensor1X: float = Field(default=234.0, ge=-700.0, le=700.0)
+    sensor1Y: float = Field(default=0.0, ge=-1000.0, le=1000.0)
+    sensor1Z: float = Field(default=0.0, ge=-700.0, le=700.0)
+    sensor2X: float = Field(default=0.0, ge=-700.0, le=700.0)
+    sensor2Y: float = Field(default=0.0, ge=-1000.0, le=1000.0)
+    sensor2Z: float = Field(default=0.0, ge=-700.0, le=700.0)
+    sensor3X: float = Field(default=0.0, ge=-700.0, le=700.0)
+    sensor3Y: float = Field(default=130.0, ge=-1000.0, le=1000.0)
+    sensor3Z: float = Field(default=0.0, ge=-700.0, le=700.0)
     sensorAccuracy: float = Field(default=2.0, ge=0.1, le=10.0)
+
+    # Reduced-order kinetic calibration. A value of 1 keeps the literature-informed
+    # nominal surface kinetic constants; paper-specific mass-gain data should fit this
+    # factor instead of silently treating the nominal constants as universal truth.
+    kineticScale: float = Field(default=1.0, ge=0.02, le=50.0)
+    kineticScaleSource: KineticScaleSource = "nominal"
 
     # New multiphysics backend controls
     solverMode: SolverMode = "auto"
@@ -55,8 +80,16 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def validate_loading_height(self) -> "Config":
+        if self.initialDensity / self.fiberDensity >= 0.92:
+            raise ValueError("初始密度相对纤维骨架密度过高，初始孔隙率必须至少保留 8%")
         if loading_height(self) * 100.0 > self.height * 82.0:
             raise ValueError("装填高度超出炉膛有效区域，请减少层数、厚度或层间距")
+        if self.solverMode == "axisymmetric" and any(abs(v) > 1.0e-9 for v in (self.inletX, self.inletZ, self.outletX, self.outletZ)):
+            raise ValueError("偏心进出气口不能用轴对称求解表示，请使用自动或全三维求解")
+        if self.layout == "tube":
+            outer = self.diameter * self.loadingDiameter / 100.0
+            if outer - 2.0 * self.thickness < 20.0:
+                raise ValueError("竖直圆筒壁厚过大，内径必须至少保留 20 mm")
         return self
 
 
@@ -127,7 +160,7 @@ SWEEPABLE_PARAMETERS = Literal[
 PARAM_BOUNDS: dict[str, tuple[float, float]] = {
     "temperature": (800.0, 1300.0),
     "pressure": (1.0, 100.0),
-    "flow": (0.5, 20.0),
+    "flow": (0.1, 20.0),
     "fraction": (0.0, 100.0),
     "hours": (0.0, 200.0),
     "initialDensity": (0.10, 0.60),
@@ -165,10 +198,12 @@ class SweepRequest(BaseModel):
 
 
 def layer_count(config: Config) -> int:
-    return 1 if config.layout == "single" else config.layers
+    return 1 if config.layout in ("single", "tube") else config.layers
 
 
 def loading_height(config: Config) -> float:
+    if config.layout == "tube":
+        return config.tubeHeight
     count = layer_count(config)
     return count * config.thickness + (count - 1) * config.gap
 
@@ -184,6 +219,8 @@ def is_rack(config: Config) -> bool:
 def support_radius(config: Config) -> float:
     furnace_radius = config.diameter / 2.0
     loading_radius = config.diameter * config.loadingDiameter / 200.0
+    if config.layout == "tube":
+        return min(furnace_radius * 0.93, loading_radius + 12.0)
     return min(furnace_radius * 0.86, loading_radius * 1.08 + 15.0)
 
 
@@ -223,6 +260,24 @@ def generate_felt_objects(config: Config) -> list[ArrangementObject]:
                             thickness=config.thickness,
                         )
                     )
+        elif config.layout == "tube":
+            outer = loading_radius * 2.0
+            inner = outer - 2.0 * config.thickness
+            objects.append(
+                ArrangementObject(
+                    id="felt-vertical-tube",
+                    kind="felt",
+                    shape="annulus",
+                    role="porous",
+                    material="carbon-felt",
+                    x=0.0,
+                    y=0.0,
+                    z=0.0,
+                    diameter=outer,
+                    innerDiameter=inner,
+                    height=config.tubeHeight,
+                )
+            )
         elif config.layout == "annular":
             pitch = loading_radius / config.rings
             channel = pitch * config.channels / 100.0
@@ -275,7 +330,7 @@ def generate_support_objects(
     layer_ys = sorted({item.y for item in felt_objects})
     loading_radius = config.diameter * config.loadingDiameter / 200.0
     for layer, y in enumerate(layer_ys):
-        tray_y = y - config.thickness / 2.0 - tray_t / 2.0
+        tray_y = y - (config.tubeHeight if config.layout == "tube" else config.thickness) / 2.0 - tray_t / 2.0
         if is_rack(config):
             pieces = [item for item in felt_objects if abs(item.y - y) < 1e-6]
             min_x = min(item.x - (item.width or 0.0) / 2.0 for item in pieces)
@@ -317,7 +372,7 @@ def generate_support_objects(
                 )
             )
     bottom_y = -config.height / 2.0 + 16.8
-    top_tray = max([y - config.thickness / 2.0 - tray_t / 2.0 for y in layer_ys] + [bottom_y + 24.0])
+    top_tray = max([y - (config.tubeHeight if config.layout == "tube" else config.thickness) / 2.0 - tray_t / 2.0 for y in layer_ys] + [bottom_y + 24.0])
     for post in range(3):
         angle = post * math.pi * 2.0 / 3.0 + math.pi / 6.0
         objects.append(

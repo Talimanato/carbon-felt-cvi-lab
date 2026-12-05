@@ -17,7 +17,13 @@ export interface VoxelDensificationResult {
 // Reduced-order porous densification on the shared reactor grid. Density is the bulk density
 // inside the felt material (g/cm³), while porous occupancy fractions determine the mass in each voxel.
 // The kinetic scale is an uncalibrated engineering coefficient and must be fitted to experimental mass gain.
-export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentration: Float32Array, temperatureField?: Float32Array): VoxelDensificationResult {
+export function densifyVoxels(
+  configInput: Config,
+  grid: VoxelGrid,
+  concentration: Float32Array,
+  temperatureField?: Float32Array,
+  onIteration?: (iteration: number, total: number) => void,
+): VoxelDensificationResult {
   const config = validateConfig(configInput);
   const count = grid.nx * grid.ny * grid.nz;
   if (concentration.length !== count) throw new Error('组分场与网格尺寸不一致');
@@ -45,7 +51,7 @@ export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentratio
   // Reference point: 1050 °C, 35% methane, 10 kPa, 5 SLM. These factors are deliberate,
   // exposed reduced-order calibration knobs rather than fundamental kinetic constants.
   const humidityFactor = 1 / (1 + config.humidityPpm / 800);
-  const kineticScale = 0.012 * uniformActivation * gasActivity * carrierFactor * humidityFactor
+  const kineticScale = config.kineticScale * 0.012 * uniformActivation * gasActivity * carrierFactor * humidityFactor
     * (config.fraction / 35) * (config.pressure / 10) * Math.sqrt(5 / config.flow);
   const densityFrames: Float32Array[] = [];
   const mean: number[] = [];
@@ -57,7 +63,7 @@ export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentratio
   const dt = config.hours / 600;
   let suppliedCarbon = 0;
   let depositedCarbon = 0;
-  const initialPorosity = Math.max(0.02, 1 - config.initialDensity / SOLID_DENSITY);
+  const initialPorosity = Math.max(0.02, 1 - config.initialDensity / config.fiberDensity);
 
   const snapshot = (time: number): void => {
     densityFrames.push(new Float32Array(densities));
@@ -73,7 +79,7 @@ export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentratio
     mean.push(meanDensity);
     uniformity.push(Math.max(0, 100 * (1 - Math.sqrt(variance) / Math.max(meanDensity, 1e-9))));
     gainSeries.push(gain);
-    porositySeries.push(100 * (1 - meanDensity / SOLID_DENSITY));
+    porositySeries.push(100 * Math.max(0, initialPorosity - (meanDensity - storedInitialDensity) / SOLID_DENSITY));
     suppliedSeries.push(suppliedCarbon);
   };
 
@@ -85,8 +91,8 @@ export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentratio
     if (kineticScale > 0) {
       for (let id = 0; id < count; id++) {
         if (!materialVolumes[id] || grid.solid[id]) continue;
-        const porosity = Math.max(0, 1 - densities[id] / SOLID_DENSITY);
-        const surfaceFactor = Math.max(0, porosity / initialPorosity) ** 0.67;
+        const porosity = Math.max(0, initialPorosity - (densities[id] - storedInitialDensity) / SOLID_DENSITY);
+        const surfaceFactor = (Math.max(0, porosity / initialPorosity) ** 0.67) * (4.5 / config.fiberRadiusUm);
         const localActivation = temperatureField
           ? Math.exp(-125000 / 8.314 * (1 / (temperatureField[id] + 273.15) - 1 / 1323.15)) / uniformActivation
           : 1;
@@ -103,6 +109,7 @@ export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentratio
       depositedCarbon += (densities[id] - before) * materialVolumes[id];
     }
     if (step % 10 === 0) snapshot(step * dt);
+    if (onIteration && (step % 20 === 0 || step === 600)) onIteration(step, 600);
   }
   return { densityFrames, concentration, mean, uniformity, gain: gainSeries, porosity: porositySeries,
     suppliedCarbon: suppliedSeries, times, voxelVolume, initialMass };
