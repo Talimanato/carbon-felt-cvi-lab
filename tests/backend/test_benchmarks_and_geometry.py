@@ -570,3 +570,8 @@ def test_benzinger_uses_carbon_fiber_not_pyrocarbon_density():
 def test_benchmark_target_density_counts_only_deposited_carbon():
     row = benchmarks._evaluate_case_row("benzinger1999-felt-i", "fast", 2, 1.0, 1.0)
     assert row["targetDerived"]["finalDensityGcm3"] == pytest.approx(0.216 + 2.10 * (88.0 - 14.53) / 100.0)
+
+
+def test_li_density_targets_do_not_roundtrip_through_porosity():
+    row = benchmarks._evaluate_case_row("li2006-felt-h2-0kpa", "fast", 2, 1.0, 1.0)
+    assert row["targetDerived"]["finalDensityGcm3"] == pytest.approx(1.87005)
