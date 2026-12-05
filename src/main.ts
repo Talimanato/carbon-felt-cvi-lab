@@ -745,6 +745,7 @@ function updateFrame(): void {
     if (needsSceneReset) {
       needsSceneReset = false;
       scene?.setLoading(storedConfig, createCells(storedConfig), arrangement);
+      scene?.setEmView(emView);
     }
     updateDiagnosticsStrip();
     updateLegend();
