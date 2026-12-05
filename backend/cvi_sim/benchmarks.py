@@ -332,7 +332,7 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multipli
             },
         })
 
-    abs_errors = [abs(row["error"]["objectiveDensityGainRelativePct"]) for row in rows]
+    abs_errors = [abs(row["error"]["transientMeanAbsDensityGainRelativePct"] if row["error"]["transientMeanAbsDensityGainRelativePct"] is not None else row["error"]["densityGainRelativePct"]) for row in rows]
     mean_abs = sum(abs_errors) / len(abs_errors) if abs_errors else 0.0
     return rows, mean_abs
 
