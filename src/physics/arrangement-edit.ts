@@ -16,11 +16,19 @@ function maxRadialExtent(item: ArrangementObject, x = item.x, z = item.z): numbe
   }
   const hw = (item.width ?? 0) / 2;
   const hd = (item.depth ?? 0) / 2;
+  const angle = item.rotationY * Math.PI / 180;
+  const ca = Math.cos(angle);
+  const sa = Math.sin(angle);
+  const cornerRadius = (lx: number, lz: number) => {
+    const rx = lx * ca - lz * sa;
+    const rz = lx * sa + lz * ca;
+    return Math.hypot(x + rx, z + rz);
+  };
   return Math.max(
-    Math.hypot(x - hw, z - hd),
-    Math.hypot(x - hw, z + hd),
-    Math.hypot(x + hw, z - hd),
-    Math.hypot(x + hw, z + hd),
+    cornerRadius(-hw, -hd),
+    cornerRadius(-hw, hd),
+    cornerRadius(hw, -hd),
+    cornerRadius(hw, hd),
   );
 }
 
