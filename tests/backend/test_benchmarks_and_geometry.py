@@ -322,3 +322,29 @@ def test_baffle_felt_overlap_is_independent_of_arrangement_order():
     np.testing.assert_array_equal(first.region, reversed_grid.region)
     np.testing.assert_allclose(first.porous_frac, reversed_grid.porous_frac)
     assert int((first.region == SOLID_GRAPHITE).sum()) > 0
+
+
+def test_narrow_annular_heater_keeps_centerline_bore_open():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    wall = ArrangementObject(
+        id="narrow-heater", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+        x=0.0, y=0.0, z=0.0, diameter=10.0, innerDiameter=6.0, height=60.0,
+    )
+    grid = build_3d_grid(cfg, [wall])
+    center_ix = int(np.argmin(np.abs(grid.x_centers)))
+    center_iz = int(np.argmin(np.abs(grid.z_centers)))
+    mid_y = grid.region.shape[1] // 2
+    assert grid.region[center_iz, mid_y, center_ix] == GAS
+
+
+def test_zero_inner_diameter_annular_heater_is_filled_not_hollow():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    wall = ArrangementObject(
+        id="filled-heater", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+        x=0.0, y=0.0, z=0.0, diameter=20.0, innerDiameter=0.0, height=60.0,
+    )
+    grid = build_3d_grid(cfg, [wall])
+    center_ix = int(np.argmin(np.abs(grid.x_centers)))
+    center_iz = int(np.argmin(np.abs(grid.z_centers)))
+    mid_y = grid.region.shape[1] // 2
+    assert grid.region[center_iz, mid_y, center_ix] == HEATER
