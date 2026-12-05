@@ -17,7 +17,13 @@ export interface VoxelDensificationResult {
 // Reduced-order porous densification on the shared reactor grid. Density is the bulk density
 // inside the felt material (g/cm³), while porous occupancy fractions determine the mass in each voxel.
 // The kinetic scale is an uncalibrated engineering coefficient and must be fitted to experimental mass gain.
-export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentration: Float32Array, temperatureField?: Float32Array): VoxelDensificationResult {
+export function densifyVoxels(
+  configInput: Config,
+  grid: VoxelGrid,
+  concentration: Float32Array,
+  temperatureField?: Float32Array,
+  onIteration?: (iteration: number, total: number) => void,
+): VoxelDensificationResult {
   const config = validateConfig(configInput);
   const count = grid.nx * grid.ny * grid.nz;
   if (concentration.length !== count) throw new Error('组分场与网格尺寸不一致');
@@ -103,6 +109,7 @@ export function densifyVoxels(configInput: Config, grid: VoxelGrid, concentratio
       depositedCarbon += (densities[id] - before) * materialVolumes[id];
     }
     if (step % 10 === 0) snapshot(step * dt);
+    if (onIteration && (step % 20 === 0 || step === 600)) onIteration(step, 600);
   }
   return { densityFrames, concentration, mean, uniformity, gain: gainSeries, porosity: porositySeries,
     suppliedCarbon: suppliedSeries, times, voxelVolume, initialMass };
