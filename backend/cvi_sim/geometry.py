@@ -448,9 +448,13 @@ def build_3d_grid(
             owner_layer[p_mask] = layer_idx
         elif item.role == "heater" and config.heatingMode == "resistance":
             rad_h = max((item.diameter or 18.0) / 2.0, dx_mm * 0.65)
-            h_cov = np.hypot(px_2d - item.x, pz_2d - item.z) <= rad_h
+            dist_h = np.hypot(px_2d - item.x, pz_2d - item.z)
+            h_cov = dist_h <= rad_h
+            if item.shape == "annulus":
+                wall_mm = max(((item.diameter or 0.0) - (item.innerDiameter or 0.0)) / 2.0, dx_mm * 0.65)
+                h_cov &= dist_h >= max(rad_h - wall_mm, 0.0)
             if not np.any(h_cov & (~outside_2d)):
-                dist_2d = np.where(~outside_2d, np.hypot(px_2d - item.x, pz_2d - item.z), 1e9)
+                dist_2d = np.where(~outside_2d, np.abs(dist_h - max(rad_h - dx_mm * 0.5, 0.0)) if item.shape == "annulus" else dist_h, 1e9)
                 iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)
                 h_cov[iz_b, ix_b] = True
             h_mask = h_cov[:, None, :] & (y_overlap[None, :, None] > 0.2) & (region == GAS)
