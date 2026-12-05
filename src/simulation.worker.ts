@@ -15,7 +15,7 @@ import { boundaryForRoute, voxelizeFurnace } from './physics/voxelize';
 function solveMultiphysics(config: Config, arrangement?: ArrangementObject[]) {
   const objects = arrangement ?? generateArrangement(config);
   const grid = voxelizeFurnace(config, 24, 36, 24, objects);
-  const boundary = boundaryForRoute(config.route);
+  const boundary = boundaryForRoute(config.route, config);
   const electromagnetic = solveElectromagneticField(config, grid, objects);
   const thermal = solveThermalField(config, grid, 420, objects, electromagnetic.power);
   const solver = new LatticeBoltzmannFlow(grid.nx, grid.ny, grid.nz, grid.solid, grid.porous, grid.solidFraction);
