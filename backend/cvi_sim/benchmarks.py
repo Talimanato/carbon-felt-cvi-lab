@@ -370,7 +370,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
                 "kineticScale": best_scale,
                 "predictedFinalPorosityPct": validation_row["prediction"]["finalPorosityPct"],
                 "targetFinalPorosityPct": validation_row["target"]["finalTotalPorosityPct"],
-                "densityGainRelativeErrorPct": validation_row["error"]["objectiveDensityGainRelativePct"],
+                "densityGainRelativeErrorPct": validation_row["error"]["densityGainRelativePct"],
             })
 
     holdout_mean_abs = (
@@ -407,7 +407,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             entry["factorResults"].append({
                 "flowMultiplier": 1.0,
                 "finalPorosityPct": row["prediction"]["finalPorosityPct"],
-                "densityGainRelativeErrorPct": row["error"]["objectiveDensityGainRelativePct"],
+                "densityGainRelativeErrorPct": row["error"]["densityGainRelativePct"],
             })
         for factor in (0.5, 1.5):
             factor_rows, _ = _evaluate_rows(req, kinetic_scale, flow_multiplier=factor)
@@ -416,7 +416,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
                 entry["factorResults"].append({
                     "flowMultiplier": factor,
                     "finalPorosityPct": row["prediction"]["finalPorosityPct"],
-                    "densityGainRelativeErrorPct": row["error"]["objectiveDensityGainRelativePct"],
+                    "densityGainRelativeErrorPct": row["error"]["densityGainRelativePct"],
                 })
         for entry in flow_case_rows.values():
             porosity_values = [item["finalPorosityPct"] for item in entry["factorResults"]]
