@@ -9,7 +9,7 @@ Route = Literal["bottom", "top", "side"]
 Gas = Literal["methane", "propane", "argon"]
 Carrier = Literal["nitrogen", "hydrogen", "argon"]
 HeatingMode = Literal["resistance", "induction", "ecvi"]
-SensorLayout = Literal["none", "wall", "load", "distributed"]
+SensorLayout = Literal["none", "wall", "load", "distributed", "custom"]
 SolverMode = Literal["auto", "axisymmetric", "3d"]
 GridResolution = Literal["fast", "standard", "fine"]
 KineticScaleSource = Literal["nominal", "manual", "calibrated"]
@@ -33,6 +33,7 @@ class Config(BaseModel):
     columns: int = Field(default=3, ge=2, le=4)
     stagger: float = Field(default=40.0, ge=0.0, le=50.0)
     initialDensity: float = Field(default=0.20, ge=0.10, le=0.60)
+    fiberDensity: float = Field(default=2.10, ge=1.50, le=2.30)
     fiberRadiusUm: float = Field(default=4.5, ge=2.0, le=15.0)
     route: Route = "bottom"
     gas: Gas = "methane"
@@ -49,6 +50,21 @@ class Config(BaseModel):
     coilFrequency: float = Field(default=20.0, ge=1.0, le=100.0)
     electrodeCurrent: float = Field(default=80.0, ge=0.0, le=500.0)
     sensorLayout: SensorLayout = "wall"
+    inletX: float = Field(default=0.0, ge=-700.0, le=700.0)
+    inletY: float = Field(default=-450.0, ge=-1000.0, le=1000.0)
+    inletZ: float = Field(default=0.0, ge=-700.0, le=700.0)
+    outletX: float = Field(default=0.0, ge=-700.0, le=700.0)
+    outletY: float = Field(default=450.0, ge=-1000.0, le=1000.0)
+    outletZ: float = Field(default=0.0, ge=-700.0, le=700.0)
+    sensor1X: float = Field(default=234.0, ge=-700.0, le=700.0)
+    sensor1Y: float = Field(default=0.0, ge=-1000.0, le=1000.0)
+    sensor1Z: float = Field(default=0.0, ge=-700.0, le=700.0)
+    sensor2X: float = Field(default=0.0, ge=-700.0, le=700.0)
+    sensor2Y: float = Field(default=0.0, ge=-1000.0, le=1000.0)
+    sensor2Z: float = Field(default=0.0, ge=-700.0, le=700.0)
+    sensor3X: float = Field(default=0.0, ge=-700.0, le=700.0)
+    sensor3Y: float = Field(default=130.0, ge=-1000.0, le=1000.0)
+    sensor3Z: float = Field(default=0.0, ge=-700.0, le=700.0)
     sensorAccuracy: float = Field(default=2.0, ge=0.1, le=10.0)
 
     # Reduced-order kinetic calibration. A value of 1 keeps the literature-informed
@@ -64,8 +80,12 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def validate_loading_height(self) -> "Config":
+        if self.initialDensity / self.fiberDensity >= 0.92:
+            raise ValueError("初始密度相对纤维骨架密度过高，初始孔隙率必须至少保留 8%")
         if loading_height(self) * 100.0 > self.height * 82.0:
             raise ValueError("装填高度超出炉膛有效区域，请减少层数、厚度或层间距")
+        if self.solverMode == "axisymmetric" and any(abs(v) > 1.0e-9 for v in (self.inletX, self.inletZ, self.outletX, self.outletZ)):
+            raise ValueError("偏心进出气口不能用轴对称求解表示，请使用自动或全三维求解")
         if self.layout == "tube":
             outer = self.diameter * self.loadingDiameter / 100.0
             if outer - 2.0 * self.thickness < 20.0:

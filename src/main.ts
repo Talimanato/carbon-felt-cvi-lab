@@ -90,7 +90,7 @@ const calibrationState: CalibrationFormState = {
 };
 let activeCalibrationAbort: AbortController | null = null;
 
-let frameIndex = 60;
+let frameIndex = 0;
 let mode: ViewMode = 'density';
 let speciesView: SpeciesView = 'c1';
 let emView: EmView = storedConfig.heatingMode === 'ecvi' ? 'j' : 'b';
@@ -220,7 +220,7 @@ function arrangementKey(config: Config): string {
 }
 
 function geometryKey(config: Config, arr: ArrangementObject[]): string {
-  return JSON.stringify([config.diameter, config.height, config.route, config.heatingMode, config.layout, arr]);
+  return JSON.stringify([config.diameter, config.height, config.route, config.heatingMode, config.layout, config.inletX, config.inletY, config.inletZ, config.outletX, config.outletY, config.outletZ, arr]);
 }
 
 function readConfig(): Config {
@@ -291,6 +291,9 @@ function updateFieldAvailability(config: Config): void {
   setFieldEnabled(form, 'stagger', config.layout === 'staggered' && layerCount(config) > 1);
 
   setFieldEnabled(form, 'fraction', config.gas !== 'argon');
+  for (const key of ['sensor1X','sensor1Y','sensor1Z','sensor2X','sensor2Y','sensor2Z','sensor3X','sensor3Y','sensor3Z'] as const) {
+    setFieldEnabled(form, key, config.sensorLayout === 'custom');
+  }
 }
 
 const KIND_NAMES: Record<ArrangementObject['kind'], string> = {
@@ -460,7 +463,7 @@ function renderResults(): void {
     return;
   }
   if (!result) {
-    host.innerHTML = '<div class="compare-empty"><p>正在准备多物理场耦合求解结果...</p></div>';
+    host.innerHTML = '<div class="compare-empty"><p>尚未运行仿真。请设置工况和保温时长，然后点击「运行耦合仿真」。</p></div>';
     return;
   }
   if (view === 'trend') host.innerHTML = chart(result, frameIndex, baseline);
@@ -729,7 +732,18 @@ function updateBaselineCount(): void {
 function updateFrame(): void {
   element<HTMLInputElement>('#timeline').value = String(frameIndex);
   if (!result || result.frames.length === 0) {
-    element('#current-time').textContent = ((frameIndex / 60) * storedConfig.hours).toFixed(1);
+    element('#current-time').textContent = '0.0';
+    element('#playback-stage').textContent = 'h / 未运行';
+    element('#scene-status').textContent = '待运行 · 修改参数后点击「运行耦合仿真」';
+    element('#metric-density').textContent = '—';
+    element('#density-change').textContent = '尚未生成密度场';
+    element('#metric-uniformity').textContent = '—';
+    element('#metric-gain').textContent = '—';
+    element('#mass-description').textContent = '尚未开始仿真';
+    element('#metric-porosity').textContent = '—';
+    updateDiagnosticsStrip();
+    updateLegend();
+    renderResults();
     return;
   }
 
@@ -1016,8 +1030,7 @@ element<HTMLSelectElement>('#process-recipe').addEventListener('change', e => {
     resetViewOverrides: true,
     recipeId: recipe.id,
   });
-  toast(`已载入配方：${recipe.name}`);
-  startSimulation();
+  toast(`已载入配方：${recipe.name}；点击「运行耦合仿真」开始计算`);
 });
 
 element('#defaults').addEventListener('click', () => {
@@ -1025,8 +1038,7 @@ element('#defaults').addEventListener('click', () => {
     resetViewOverrides: true,
     recipeId: 'standard-ch4',
   });
-  startSimulation();
-  toast('已恢复默认标准甲烷 CVI 工况');
+  toast('已恢复默认标准甲烷 CVI 工况；点击「运行耦合仿真」开始计算');
 });
 
 element('#export-config').addEventListener('click', () => {
@@ -1047,8 +1059,7 @@ element<HTMLInputElement>('#file-input').addEventListener('change', async e => {
     const cfg = validateConfig(parsed.config ?? parsed);
     const customArr = sanitizeArrangement(parsed.arrangement) ?? undefined;
     applyConfigState(cfg, customArr, { resetViewOverrides: true });
-    startSimulation();
-    toast('已导入并求解外部工况配置文件');
+    toast('已导入外部工况配置；点击「运行耦合仿真」开始计算');
   } catch {
     toast('导入失败：JSON 格式或字段范围不合法');
   } finally {
@@ -1296,6 +1307,10 @@ function stopPlayback(): void {
   playBtn.setAttribute('aria-label', '播放时间演化');
 }
 playBtn.addEventListener('click', () => {
+  if (!result) {
+    toast('请先运行耦合仿真，再播放时间演化');
+    return;
+  }
   if (playing) {
     stopPlayback();
     return;
@@ -1376,5 +1391,6 @@ updateLegend();
       })
       .catch(() => {});
   }
-  await startSimulation();
+  element('#calculation-status').textContent = '待运行 · 参数可调整，点击「运行耦合仿真」开始计算';
+  updateFrame();
 })();

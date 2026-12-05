@@ -384,7 +384,7 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
         quantitative_status = "uncalibrated-nominal-model"
         accuracy_statement = "当前结果使用名义动力学系数；可用于趋势、均匀性和敏感性分析，不应直接作为实验绝对增重/密度真值。"
     literature_checks: list[dict[str, Any]] = []
-    initial_porosity_pct = 100.0 * (1.0 - config.initialDensity / 2.10)
+    initial_porosity_pct = 100.0 * (1.0 - config.initialDensity / config.fiberDensity)
     benzinger_applicable = (
         config.gas == "methane"
         and config.heatingMode == "resistance"
