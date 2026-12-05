@@ -422,7 +422,10 @@ def build_3d_grid(
     # 2x2 subsampling in xz for smooth porous fractional occupancy
     sub_offsets = [-0.25 * dx_mm, 0.25 * dx_mm]
 
-    for item in objects:
+    # Solid blockers physically displace porous media when a coarse voxel
+    # straddles their interface. Rasterize porous items first so this precedence
+    # does not depend on user/import ordering.
+    for item in sorted(objects, key=lambda obj: 0 if obj.role == "porous" else 1):
         v_size = item.thickness if item.thickness is not None else (item.height or 0.0)
         if v_size <= 0.0:
             continue
@@ -451,15 +454,20 @@ def build_3d_grid(
             dist_h = np.hypot(px_2d - item.x, pz_2d - item.z)
             h_cov = dist_h <= rad_h
             if item.shape == "annulus":
-                # Center-only sampling can leave diagonal leaks in a one-cell-wide
-                # circular wall. Conservatively mark any cell intersected by the
-                # annulus using a 3x3 horizontal stencil; this slightly thickens
-                # the wall on coarse grids but preserves its impermeable closure.
-                h_cov = np.zeros_like(h_cov)
-                for ox in (-dx_mm / 3.0, 0.0, dx_mm / 3.0):
-                    for oz in (-dx_mm / 3.0, 0.0, dx_mm / 3.0):
-                        sample = _horizontal_mask_3d(item, px_2d + ox, pz_2d + oz, config, dx_mm) > 0.0
-                        h_cov |= sample
+                # Mark every Cartesian cell whose horizontal square intersects the
+                # annular band. Point stencils can still miss a thin wall between
+                # samples; this closest/farthest radial test is conservative and
+                # therefore preserves closure on coarse grids.
+                outer_r = max((item.diameter or 18.0) / 2.0, 0.0)
+                inner_r = max((item.innerDiameter or max((item.diameter or 18.0) - 2.0, 0.0)) / 2.0, 0.0)
+                rx = np.abs(px_2d - item.x)
+                rz = np.abs(pz_2d - item.z)
+                half_h = dx_mm / 2.0
+                nearest_x = np.maximum(rx - half_h, 0.0)
+                nearest_z = np.maximum(rz - half_h, 0.0)
+                min_radial = np.hypot(nearest_x, nearest_z)
+                max_radial = np.hypot(rx + half_h, rz + half_h)
+                h_cov = (min_radial <= outer_r) & (max_radial >= inner_r)
             if not np.any(h_cov & (~outside_2d)):
                 dist_2d = np.where(~outside_2d, np.abs(dist_h - max(rad_h - dx_mm * 0.5, 0.0)) if item.shape == "annulus" else dist_h, 1e9)
                 iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)
@@ -545,6 +553,13 @@ def build_3d_grid(
     inlet_mask = np.zeros((nz, ny, nx), dtype=bool)
     outlet_mask = np.zeros((nz, ny, nx), dtype=bool)
     load_h_m = loading_height(config) / 1000.0
+    port_permeable = (
+        (region == GAS)
+        | (region == POROUS)
+        | (region == GRATE)
+        | (region == DISTRIBUTOR)
+        | (region == CONDUCTIVE_SPACER)
+    )
 
     if config.route in ("bottom", "top"):
         r_nozzle = max(1.5 * dx, 0.24 * r_furnace)
@@ -565,13 +580,13 @@ def build_3d_grid(
             ix0 = int(np.argmin(np.abs(x_mm - out_x)))
             outlet_xz[iz0, ix0] = not outside_2d[iz0, ix0]
         if config.route == "bottom":
-            inlet_mask[:, 0, :] = inlet_xz & (region[:, 0, :] == GAS)
-            outlet_mask[:, -1, :] = outlet_xz & (region[:, -1, :] == GAS)
+            inlet_mask[:, 0, :] = inlet_xz & port_permeable[:, 0, :]
+            outlet_mask[:, -1, :] = outlet_xz & port_permeable[:, -1, :]
             y_dist = max(-height / 2.0 + 2.0 * dy, -load_h_m / 2.0 - config.thickness / 2000.0 - 0.04 * height)
             iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
         else:
-            inlet_mask[:, -1, :] = inlet_xz & (region[:, -1, :] == GAS)
-            outlet_mask[:, 0, :] = outlet_xz & (region[:, 0, :] == GAS)
+            inlet_mask[:, -1, :] = inlet_xz & port_permeable[:, -1, :]
+            outlet_mask[:, 0, :] = outlet_xz & port_permeable[:, 0, :]
             y_dist = min(height / 2.0 - 2.0 * dy, load_h_m / 2.0 + config.thickness / 2000.0 + 0.04 * height)
             iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
         dist_xz = (radial_2d / 1000.0 <= 0.86 * r_furnace) & (~outside_2d)
@@ -593,12 +608,12 @@ def build_3d_grid(
         # Find leftmost/rightmost gas cells along x for independent port windows.
         for iz in np.where(inlet_z)[0]:
             for iy in np.where(inlet_y)[0]:
-                gas_xs = np.where(region[iz, iy, :] == GAS)[0]
+                gas_xs = np.where(port_permeable[iz, iy, :])[0]
                 if len(gas_xs) >= 1:
                     inlet_mask[iz, iy, gas_xs[0]] = True
         for iz in np.where(outlet_z)[0]:
             for iy in np.where(outlet_y)[0]:
-                gas_xs = np.where(region[iz, iy, :] == GAS)[0]
+                gas_xs = np.where(port_permeable[iz, iy, :])[0]
                 if len(gas_xs) >= 1:
                     outlet_mask[iz, iy, gas_xs[-1]] = True
         inlet_area = float(np.sum(inlet_mask)) * dy * dz

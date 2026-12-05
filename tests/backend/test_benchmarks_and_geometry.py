@@ -120,9 +120,19 @@ def test_tang_holder_bottom_is_not_deleted_by_felt_on_fast_grid():
 
 def test_blocked_inlet_fails_instead_of_reporting_zero_feed_convergence():
     from backend.cvi_sim.solver_coupled import run_simulation
-    cfg = Config(height=80.0, layout="single", layers=1, thickness=65.0, gridResolution="fast", solverMode="3d", hours=0.01, macroSteps=2)
+    cfg = Config(diameter=80.0, height=80.0, layout="single", layers=1, thickness=20.0, gridResolution="fast", solverMode="3d", hours=0.01, macroSteps=2)
+    blocker = ArrangementObject(
+        id="bottom-block", kind="baffle", shape="box", role="solid", material="graphite",
+        x=0.0, y=-40.0, z=0.0, width=78.0, depth=78.0, height=5.0,
+    )
     with pytest.raises(ValueError, match="进气口完全"):
-        run_simulation(cfg)
+        run_simulation(cfg, [blocker])
+
+
+def test_porous_media_at_inlet_is_permeable_not_treated_as_blocked():
+    cfg = Config(diameter=80.0, height=80.0, layout="single", layers=1, thickness=65.0, gridResolution="fast", solverMode="3d", hours=0.0, macroSteps=2)
+    grid = build_3d_grid(cfg)
+    assert int(grid.inlet_mask.sum()) > 0
 
 
 def test_vertical_tube_layout_volume_and_solver_mode_are_three_dimensional():
@@ -284,3 +294,31 @@ def test_tang_microstructure_surface_area_and_diffusivity_are_literature_consist
     # 93% porosity and 1-2.5e-4 m²/s near 48% porosity at 1343 K/30 kPa.
     assert 6.0e-4 < initial.d_eff[0][0] < 1.1e-3
     assert 1.0e-4 < mid.d_eff[0][0] < 2.8e-4
+
+
+def test_grate_tray_at_inlet_remains_a_permeable_port():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    tray = ArrangementObject(
+        id="bottom-grate", kind="tray", shape="grate-disc", role="solid", material="graphite",
+        x=0.0, y=-50.0, z=0.0, diameter=70.0, thickness=3.0,
+    )
+    grid = build_3d_grid(cfg, [tray])
+    assert int((grid.region[:, 0, :] == GRATE).sum()) > 0
+    assert int(grid.inlet_mask.sum()) > 0
+
+
+def test_baffle_felt_overlap_is_independent_of_arrangement_order():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    felt = ArrangementObject(
+        id="felt", kind="felt", shape="box", role="porous", material="carbon-felt",
+        x=0.0, y=0.0, z=0.0, width=30.0, depth=20.0, height=30.0,
+    )
+    baffle = ArrangementObject(
+        id="side-baffle", kind="baffle", shape="box", role="solid", material="graphite",
+        x=12.0, y=0.0, z=0.0, width=4.0, depth=20.0, height=30.0,
+    )
+    first = build_3d_grid(cfg, [felt, baffle])
+    reversed_grid = build_3d_grid(cfg, [baffle, felt])
+    np.testing.assert_array_equal(first.region, reversed_grid.region)
+    np.testing.assert_allclose(first.porous_frac, reversed_grid.porous_frac)
+    assert int((first.region == SOLID_GRAPHITE).sum()) > 0
