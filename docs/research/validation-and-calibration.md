@@ -162,6 +162,10 @@ fast 网格 fixed-`kineticScale≈0.157` 敏感性给出两个重要否定结果
 
 当前没有把 `1.70` 硬编码为高氢工况默认值，因为 Lieberman/Hu/Hüttinger 的 particle–filler 机理表明织构取决于 C2/C6 最优比例，而不是氢气浓度的单调函数；在更多可核验织构数据加入前，`pyrocarbonDensity` 保持为用户显式材料和敏感性参数。
 
+### 5.9 低浓度芳构化线性化的负结果
+
+用 CRECK 详细气相机理对 1368 K、20 kPa、0.1 s 纯甲烷批式结果复核发现，当前五组分降阶网络在该极端短停留条件下给出的 C2H4/H2 约偏高 3–5 倍，苯/PAH  surrogate 约偏高两个数量级；原因是 Norinaga C2H2 芳构化表观速率在 `x_C2H2=0.01` 处锚定后向低浓度线性外推。 independent Norinaga batch checks at `x_C2H2=2e-5` give apparent disappearance coefficients closer to `0.11–0.17 s^-1` rather than the high-concentration `0.55 s^-1` scale. 因此当前芳构化项仍应视为上限型工程闭合；下一步需要把详细机理的速率表直接按温度/压力/C2H2 摩尔分数制表，而不是继续用单点线性化。
+
 ## 6. 当前仍然缺失、需要继续补强的内容
 
 1. Li/Deutschmann 或 Benzinger/Hüttinger 全文中经过核验的分步速率常数表，尤其是与浓度单位一致的氢气抑制函数；仅照搬 Arrhenius 常数而缺少抑制项会导致数量级错误，当前不会把不完整常数伪装成已验证机理；
