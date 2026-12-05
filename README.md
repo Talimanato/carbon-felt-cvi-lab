@@ -24,7 +24,7 @@
 
 ## 定量可信度边界
 
-CVI Lab 是工程代理模型，不应把未标定的绝对增重/密度直接当作实验真值。`kineticScale = 1` 是文献启发的名义动力学而非普适常数；严格论文复现必须输入论文几何、工艺和增重/密度数据，先执行 `/api/calibrate` 或结果面板“标定”页，再用更高网格做正向验证。当前 Benzinger 端点代理在 standard 网格下共享交叉标定系数约 0.35×、误差约 9.5%；这只说明端点时间尺度可工程比较，不证明完整瞬态曲线严格复现。自动模式现在会保留离散支撑柱、格栅托盘和加热管的真 3D 效应；详细流程、误差分级和文献边界见 [docs/research/validation-and-calibration.md](docs/research/validation-and-calibration.md)。
+CVI Lab 是工程代理模型，不应把未标定的绝对增重/密度直接当作实验真值。`kineticScale = 1` 是文献启发的名义动力学而非普适常数；严格论文复现必须输入论文几何、工艺和增重/密度数据，先执行 `/api/calibrate` 或结果面板“标定”页，再用更高网格做正向验证。当前 Benzinger 端点代理在 standard 网格下共享交叉标定系数约 0.35×、误差约 9.5%；这只说明端点时间尺度可工程比较，不证明完整瞬态曲线严格复现。自动模式现在会保留离散支撑柱、开孔格栅托盘和加热管的真 3D 效应；详细流程、误差分级和文献边界见 [docs/research/validation-and-calibration.md](docs/research/validation-and-calibration.md)。
 
 ## 快速启动
 
