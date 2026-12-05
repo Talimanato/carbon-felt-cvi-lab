@@ -422,8 +422,8 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         raise ValueError("共享跨工况拟合必须至少同时包含三个独立文献工况；单端点请关闭 fitSharedScale")
     if req.fitSharedScale:
         # Shared-scale cross-validation: one coefficient must simultaneously explain all
-        # selected literature cases. Evaluate every candidate/case pair as an independent
-        # worker task; the 3D Tang case otherwise makes coarse fitting serially expensive.
+        # selected literature cases. Coarse candidates are evaluated in parallel first;
+        # a bounded continuous refinement then removes the arbitrary grid spacing.
         candidates = [0.05, 0.1, 0.14, 0.18, 0.25, 0.5, 1.0]
         case_ids = req.caseIds or [case["id"] for case in QUANTITATIVE_BENCHMARKS]
         known_ids = {case["id"] for case in QUANTITATIVE_BENCHMARKS}
@@ -436,18 +436,59 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             for case_id in case_ids
         ]
         all_rows = _evaluate_payloads_parallel(payloads)
-        scored = []
         rows_by_scale: dict[float, dict[str, dict[str, Any]]] = {}
         offset = 0
         for candidate in candidates:
             trial_rows = all_rows[offset:offset + len(case_ids)]
             offset += len(case_ids)
-            trial_mean_abs = _mean_abs_error(trial_rows)
-            trial_mean_sq = sum(row["error"]["objectiveDensityGainRelativePct"] ** 2 for row in trial_rows) / max(len(trial_rows), 1)
-            scored.append((trial_mean_sq, candidate, trial_rows, trial_mean_abs))
             rows_by_scale[candidate] = {row["id"]: row for row in trial_rows}
-            scale_trials.append({"kineticScale": candidate, "meanAbsDensityGainRelativeErrorPct": trial_mean_abs})
-        _, kinetic_scale, rows, mean_abs = min(scored, key=lambda item: item[0])
+            scale_trials.append({"kineticScale": candidate, "meanAbsDensityGainRelativeErrorPct": _mean_abs_error(trial_rows)})
+
+        def objective_rows(scale: float, subset_ids: list[str]) -> float:
+            return sum(rows_by_scale[scale][case_id]["error"]["objectiveDensityGainRelativePct"] ** 2 for case_id in subset_ids) / max(len(subset_ids), 1)
+
+        def rows_at_scale(scale: float) -> dict[str, dict[str, Any]]:
+            key = round(float(scale), 8)
+            if key not in rows_by_scale:
+                trial_payloads = [
+                    (case_id, req.gridResolution, req.macroSteps, key, 1.0)
+                    for case_id in case_ids
+                ]
+                trial_rows = _evaluate_payloads_parallel(trial_payloads)
+                rows_by_scale[key] = {row["id"]: row for row in trial_rows}
+                scale_trials.append({"kineticScale": key, "meanAbsDensityGainRelativeErrorPct": _mean_abs_error(trial_rows)})
+            return rows_by_scale[key]
+
+        def objective(scale: float, subset_ids: list[str]) -> float:
+            rows_at_scale(scale)
+            return objective_rows(round(float(scale), 8), subset_ids)
+
+        def fit_scale(subset_ids: list[str]) -> float:
+            best_coarse = min(candidates, key=lambda scale: objective_rows(scale, subset_ids))
+            best_idx = candidates.index(best_coarse)
+            if best_idx == 0 or best_idx == len(candidates) - 1:
+                return best_coarse
+            try:
+                from scipy.optimize import minimize_scalar
+            except ImportError:
+                return best_coarse
+            lower = candidates[best_idx - 1]
+            upper = candidates[best_idx + 1]
+            opt = minimize_scalar(
+                lambda x: objective(float(x), subset_ids),
+                bounds=(lower, upper),
+                method="bounded",
+                options={"xatol": 0.004, "maxiter": 7},
+            )
+            refined = round(float(opt.x), 8)
+            if opt.success and lower < refined < upper and objective(refined, subset_ids) <= objective(best_coarse, subset_ids):
+                return refined
+            return best_coarse
+
+        kinetic_scale = fit_scale(case_ids)
+        rows_at_scale(kinetic_scale)
+        rows = [rows_by_scale[kinetic_scale][case_id] for case_id in case_ids]
+        mean_abs = _mean_abs_error(rows)
     else:
         rows, mean_abs = _evaluate_rows(req, kinetic_scale)
 
@@ -455,10 +496,8 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
     if req.fitSharedScale and req.includeHoldoutValidation and len(rows) >= 3:
         for held_out in rows:
             training_ids = [row["id"] for row in rows if row["id"] != held_out["id"]]
-            best_scale = min(
-                rows_by_scale,
-                key=lambda scale: sum(rows_by_scale[scale][case_id]["error"]["objectiveDensityGainRelativePct"] ** 2 for case_id in training_ids),
-            )
+            best_scale = fit_scale(training_ids)
+            rows_at_scale(best_scale)
             validation_row = rows_by_scale[best_scale][held_out["id"]]
             holdout_rows.append({
                 "caseId": held_out["id"],
@@ -524,6 +563,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             "cases": list(flow_case_rows.values()),
         }
 
+    scale_trials.sort(key=lambda trial: trial["kineticScale"])
     return {
         "status": "ok",
         "timeScaleStatus": time_scale_status,
