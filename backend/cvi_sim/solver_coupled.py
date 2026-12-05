@@ -350,6 +350,7 @@ def _thickness_profile_3d(
     grid: CartesianGrid3D,
     rho_g_cm3: np.ndarray,
     thiele: np.ndarray,
+    previous_profile: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     all_porous = rho_g_cm3[grid.region == POROUS]
     if all_porous.size == 0:
@@ -382,12 +383,13 @@ def _thickness_profile_3d(
             porous_x = np.where(grid.region[iz_mid, iy_mid, :] == POROUS)[0].astype(int).tolist()
         if not porous_x:
             return {"positions": [], "densities": [], "thiele": [], "crustingRatio": 1.0}
-        if len(porous_x) == 1 and config.layout == "tube":
-            # Subgrid thin-shell reconstruction: the global Cartesian cell cannot resolve
-            # radial concentration across a tube wall. Use the first-order slab solution
-            # c(x)/cs=cosh(phi*x)/cosh(phi), normalized so its integral matches the
-            # resolved cell-mean density. This is a stated model reconstruction, not
-            # interpolation of nonexistent neighboring grid cells.
+        wall_m = max(config.thickness / 1000.0, 1.0e-6)
+        unresolved_tube_cell = wall_m < 1.2 * min(float(grid.dx), float(grid.dz))
+        if len(porous_x) == 1 and config.layout == "tube" and unresolved_tube_cell:
+            # Incremental thin-shell reconstruction: distribute each macro-stage density
+            # increment with the first-order slab solution c(x)/cs=cosh(phi*x)/cosh(phi).
+            # Accumulating increments keeps deposited carbon immobile and monotone instead
+            # of reallocating previously fixed carbon whenever phi changes.
             ix0 = porous_x[0]
             mean_d = float(rho_g_cm3[iz_mid, iy_mid, ix0])
             phi = max(float(thiele[iz_mid, iy_mid, ix0]), 0.0)
@@ -398,8 +400,34 @@ def _thickness_profile_3d(
             else:
                 shape = np.ones_like(xs)
                 mean_shape = 1.0
-            gain = max(mean_d - config.initialDensity, 0.0)
-            dens_arr = config.initialDensity + gain * shape / max(mean_shape, 1.0e-12)
+            weights = shape / max(float(np.mean(shape)), 1.0e-12)
+            eps0_local = float(np.clip(1.0 - config.initialDensity / config.fiberDensity, 0.08, 0.96))
+            max_local_density = config.initialDensity + 2.10 * max(eps0_local - 0.06, 0.0)
+            prev_dens = np.full_like(xs, config.initialDensity, dtype=np.float64)
+            prev_mean = config.initialDensity
+            if previous_profile and previous_profile.get("model") == "thin-shell-subgrid-first-order" and len(previous_profile.get("densities", [])) == len(xs):
+                prev_dens = np.asarray(previous_profile["densities"], dtype=np.float64)
+                prev_mean = float(np.mean(prev_dens))
+            delta = max(mean_d - prev_mean, 0.0)
+            dens_arr = prev_dens.copy()
+            remaining = delta
+            active = np.ones(len(xs), dtype=bool)
+            # Waterfill capped nodes so total stage mass remains conserved while no
+            # subcell exceeds the same pore-closure density cap used by the solver.
+            for _ in range(8):
+                if remaining <= 1.0e-12 or not np.any(active):
+                    break
+                wsum = float(np.sum(weights[active]))
+                trial = dens_arr.copy()
+                trial[active] += remaining * len(xs) * weights[active] / max(wsum, 1.0e-12)
+                over = active & (trial > max_local_density)
+                if not np.any(over):
+                    dens_arr = trial
+                    break
+                excess = float(np.sum(trial[over] - max_local_density))
+                dens_arr = np.minimum(trial, max_local_density)
+                active[over] = False
+                remaining = excess / max(len(xs), 1)
             core_dens = float(dens_arr[len(xs) // 2])
             surface_dens = float(max(dens_arr[0], dens_arr[-1]))
             crusting_ratio = surface_dens / max(core_dens, 1.0e-6)
@@ -741,7 +769,7 @@ def run_simulation(
             thickness_profiles.append(_thickness_profile_2d(config, grid, rho_g_curr, spec_curr.thiele))
         else:
             streamlines_stages.append(_compute_streamlines_3d(config, grid, flow_curr.ux, flow_curr.uy, flow_curr.uz))
-            thickness_profiles.append(_thickness_profile_3d(config, grid, rho_g_curr, spec_curr.thiele))
+            thickness_profiles.append(_thickness_profile_3d(config, grid, rho_g_curr, spec_curr.thiele, thickness_profiles[-1] if thickness_profiles else None))
 
     # Main coupled loop: solve fields at macro step m, integrate densification over dt_macro_s
     for step_idx in range(n_macro + 1):
