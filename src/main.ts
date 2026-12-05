@@ -527,13 +527,19 @@ function bindCalibrationEvents(): void {
     if (!calibrationResult) return;
     try {
       const current = readConfig();
+      const maxPointHours = Math.max(...calibrationResult.points.map(p => p.timeHours), 0);
+      const usableFit = calibrationResult.quality !== 'poor-fit-do-not-use-quantitatively';
       const cfg = validateConfig({
         ...current,
+        hours: Math.max(current.hours, maxPointHours),
         kineticScale: calibrationResult.kineticScale,
-        kineticScaleSource: 'calibrated',
+        kineticScaleSource: usableFit ? 'calibrated' : 'manual',
       });
       applyConfigState(cfg, arrangement.map(o => ({ ...o })));
-      toast(`已应用标定系数 ${calibrationResult.kineticScale.toFixed(3)}×，正在按当前网格执行正向验证`);
+      const extensionNote = cfg.hours > current.hours ? `；保温已延长至 ${cfg.hours.toFixed(1)}h 以覆盖最晚实验点` : '';
+      toast(usableFit
+        ? `已应用标定系数 ${calibrationResult.kineticScale.toFixed(3)}×，正在按当前网格执行正向验证${extensionNote}`
+        : `拟合残差过大，系数仅按手动调参应用，不能作为定量标定${extensionNote}`);
       startSimulation();
     } catch (err) {
       toast(err instanceof Error ? err.message : '当前工况无效，无法应用标定系数');
