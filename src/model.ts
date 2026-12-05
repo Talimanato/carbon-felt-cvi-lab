@@ -458,7 +458,7 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   thickness: [10, 80], tubeHeight: [100, 1600], gap: [5, 100], initialDensity: [0.1, 0.6], fiberDensity: [1.5, 2.3], fiberRadiusUm: [2, 15],
   loadingDiameter: [55, 92], rings: [2, 5], bore: [10, 60],
   channels: [5, 40], rows: [2, 4], columns: [2, 4], stagger: [0, 50],
-  fraction: [0, 100], flow: [0.5, 20], temperature: [800, 1300],
+  fraction: [0, 100], flow: [0.1, 20], temperature: [800, 1300],
   pressure: [1, 100], hours: [0, 500], gravity: [0, 20], humidityPpm: [0, 5000],
   coilCurrent: [0, 1200], coilFrequency: [1, 100], electrodeCurrent: [0, 500], sensorAccuracy: [0.1, 10],
   kineticScale: [0.02, 50], macroSteps: [2, 16],

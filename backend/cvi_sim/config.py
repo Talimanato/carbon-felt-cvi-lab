@@ -39,7 +39,7 @@ class Config(BaseModel):
     gas: Gas = "methane"
     carrier: Carrier = "nitrogen"
     fraction: float = Field(default=35.0, ge=0.0, le=100.0)
-    flow: float = Field(default=5.0, ge=0.5, le=20.0)
+    flow: float = Field(default=5.0, ge=0.1, le=20.0)
     temperature: float = Field(default=1050.0, ge=800.0, le=1300.0)
     pressure: float = Field(default=10.0, ge=1.0, le=100.0)
     hours: float = Field(default=60.0, ge=0.0, le=500.0)
@@ -160,7 +160,7 @@ SWEEPABLE_PARAMETERS = Literal[
 PARAM_BOUNDS: dict[str, tuple[float, float]] = {
     "temperature": (800.0, 1300.0),
     "pressure": (1.0, 100.0),
-    "flow": (0.5, 20.0),
+    "flow": (0.1, 20.0),
     "fraction": (0.0, 100.0),
     "hours": (0.0, 200.0),
     "initialDensity": (0.10, 0.60),

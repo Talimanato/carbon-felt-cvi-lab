@@ -304,7 +304,7 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multipli
         data["macroSteps"] = req.macroSteps
         data["kineticScale"] = kinetic_scale
         data["kineticScaleSource"] = "manual" if kinetic_scale != 1.0 else "nominal"
-        data["flow"] = min(20.0, max(0.5, data["flow"] * flow_multiplier))
+        data["flow"] = min(20.0, max(0.1, data["flow"] * flow_multiplier))
         config = Config(**data)
         arrangement = _benchmark_arrangement(case_id, config)
         result = run_simulation(config, arrangement)
