@@ -828,11 +828,11 @@ def run_simulation(
 
         if use_rz:
             spec_res = solve_species_2d(
-                config, grid, gas_props, micro, T_k, flow_prev.ur_face, flow_prev.uy_face, np.abs(flow_prev.uy), em_res.j_mag, picard_iters=3
+                config, grid, gas_props, micro, T_k, flow_prev.ur_face, flow_prev.uy_face, em_res.j_mag, picard_iters=3
             )
         else:
             spec_res = solve_species_3d(
-                config, grid, gas_props, micro, T_k, flow_prev.ux_face, flow_prev.uy_face, flow_prev.uz_face, flow_prev.speed, em_res.j_mag, picard_iters=3
+                config, grid, gas_props, micro, T_k, flow_prev.ux_face, flow_prev.uy_face, flow_prev.uz_face, em_res.j_mag, picard_iters=3
             )
 
         rho_g_now = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
