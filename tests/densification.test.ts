@@ -71,3 +71,13 @@ test('pyrocarbon density controls offline pore filling', () => {
   const light = densifyVoxels(lightCfg, lightFixture.grid, lightFixture.concentration);
   assert.ok(light.porosity.at(-1)! < dense.porosity.at(-1)!);
 });
+
+test('offline densification retains closed residual porosity', () => {
+  const result = simulateVoxelDensification({
+    ...makeConfig(),
+    kineticScale: 100,
+    hours: 100,
+  });
+  const finalPorosity = result.porosity[result.porosity.length - 1];
+  assert.ok(finalPorosity >= 5.9, `expected residual closed porosity, got ${finalPorosity}`);
+});
