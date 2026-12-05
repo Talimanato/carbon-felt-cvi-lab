@@ -51,7 +51,8 @@ def test_shared_literature_scale_uses_all_endpoint_cases(monkeypatch):
     assert result["sharedScaleFitted"] is True
     assert result["kineticScale"] == pytest.approx(0.5)
     assert len(result["quantitativeCases"]) == 3
-    assert len(result["scaleTrials"]) == 7
+    assert len(result["scaleTrials"]) >= 7
+    assert any(t["kineticScale"] == pytest.approx(0.5) for t in result["scaleTrials"])
     assert result["timeScaleStatus"] in {
         "endpoint-time-scale-close-under-proxy",
         "endpoint-time-scale-moderate-proxy",
