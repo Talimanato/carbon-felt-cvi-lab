@@ -55,9 +55,14 @@ function boundaryCoordinates(grid: TransportGrid, boundary: FlowBoundary, plane:
       const rb = Math.max(radiusB ?? 0.18, 1 / Math.max(bMax - 1, 1));
       if (((fa - centerA) / ra) ** 2 + ((fb - centerB) / rb) ** 2 > 1) continue;
     }
-    const x = boundary.axis === 'x' ? plane : a;
+    let x = boundary.axis === 'x' ? plane : a;
     const y = boundary.axis === 'y' ? plane : (boundary.axis === 'x' ? a : b);
     const z = boundary.axis === 'z' ? plane : b;
+    if (boundary.axis === 'x') {
+      const inward = plane === 0 ? 1 : -1;
+      while (x >= 0 && x < grid.nx && grid.solid[index(grid.nx, grid.ny, x, y, z)]) x += inward;
+      if (x < 0 || x >= grid.nx) continue;
+    }
     result.push([x, y, z]);
   }
   return result;

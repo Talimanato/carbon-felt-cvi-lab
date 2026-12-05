@@ -98,9 +98,13 @@ export class LatticeBoltzmannFlow {
             const rb = Math.max(radiusB ?? 0.18, 1 / Math.max(bMax - 1, 1));
             if (((fa - centerA) / ra) ** 2 + ((fb - centerB) / rb) ** 2 > 1) continue;
           }
-          const x = boundary.axis === 'x' ? plane : a;
+          let x = boundary.axis === 'x' ? plane : a;
           const y = boundary.axis === 'y' ? plane : (boundary.axis === 'x' ? a : b);
           const z = boundary.axis === 'z' ? plane : b;
+          if (boundary.axis === 'x') {
+            const indices = Array.from({ length: this.nx }, (_, i) => isInlet ? i : this.nx - 1 - i);
+            x = indices.find(ix => !this.solid[this.cellIndex(ix, y, z)]) ?? plane;
+          }
           const cell = this.cellIndex(x, y, z);
           if (this.solid[cell]) continue;
           const ux = boundary.axis === 'x' ? sign * boundary.inletVelocity : 0;
