@@ -233,13 +233,17 @@ def build_axisymmetric_grid(
         frac = y_overlap[:, None] * r2_overlap[None, :]
         plate_mask = frac > 0.05
         porous_overlap = plate_mask & (region == POROUS)
-        porous_frac[porous_overlap] *= (1.0 - frac[porous_overlap])
+        # Plate and felt occupy disjoint subvolumes in a mixed contact cell. Cap the
+        # felt fraction by the volume not occupied by graphite rather than scaling the
+        # two fractions independently; scaling would invent free gas that is not present.
+        porous_frac[porous_overlap] = np.minimum(
+            porous_frac[porous_overlap],
+            np.maximum(1.0 - frac[porous_overlap], 0.0),
+        )
         owner_layer[porous_overlap & (porous_frac <= 1.0e-6)] = -1
-        solid_dominant = plate_mask & ((region != POROUS) | (frac >= 0.5))
-        region[solid_dominant] = SOLID_GRAPHITE
         solid_frac[plate_mask] = np.maximum(solid_frac[plate_mask], frac[plate_mask])
-        porous_frac[region != POROUS] = 0.0
-        owner_layer[region != POROUS] = np.where(owner_layer[region != POROUS] >= 0, -1, owner_layer[region != POROUS])
+        solid_only = plate_mask & ~(porous_overlap & (porous_frac > 1.0e-6))
+        region[solid_only] = SOLID_GRAPHITE
 
     # Mode-specific furnace hardware
     load_h_m = loading_height(config) / 1000.0

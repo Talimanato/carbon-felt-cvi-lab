@@ -6,7 +6,7 @@ import numpy as np
 from backend.cvi_sim import benchmarks
 from backend.cvi_sim.benchmarks import BenchmarkRunRequest, benzinger_arrangement, run_quantitative_benchmarks
 from backend.cvi_sim.config import ArrangementObject, Config, generate_arrangement
-from backend.cvi_sim.geometry import GAS, GRATE, HEATER, SOLID_GRAPHITE, SUSCEPTOR, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
+from backend.cvi_sim.geometry import GAS, GRATE, HEATER, POROUS, SOLID_GRAPHITE, SUSCEPTOR, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 
 
 def test_auto_mode_does_not_erase_nonaxisymmetric_support_hardware():
@@ -464,3 +464,13 @@ def test_explicit_axisymmetric_centered_felt_runs_with_generated_hardware_as_dis
 def test_auto_mode_still_refuses_axisymmetric_reduction_with_generated_hardware():
     cfg = Config(layout="single", solverMode="auto", hours=0.0, macroSteps=2, gridResolution="fast")
     assert not is_axisymmetric_case(cfg, generate_arrangement(cfg))
+
+
+def test_li_bottom_support_mixed_cells_do_not_invent_free_gas_volume():
+    cfg = benchmarks._benchmark_config("li2006-felt-h2-0kpa")
+    cfg.gridResolution = "fast"
+    grid = build_axisymmetric_grid(cfg, benchmarks._benchmark_arrangement("li2006-felt-h2-0kpa", cfg))
+    mixed = (grid.region == POROUS) & (grid.solid_frac > 0.0)
+    assert np.any(mixed)
+    assert np.all(grid.porous_frac[mixed] + grid.solid_frac[mixed] <= 1.0 + 1.0e-12)
+    assert np.max(grid.porous_frac[mixed] + grid.solid_frac[mixed]) == pytest.approx(1.0)
