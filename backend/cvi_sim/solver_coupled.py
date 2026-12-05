@@ -710,13 +710,18 @@ def run_simulation(
         rho_g_curr = np.where(porous_mask, rho_kg_curr / 1000.0, 0.0)
         por_pct = np.where(porous_mask, eps_curr * 100.0, 0.0)
         temp_c = therm_curr.temperature_k - 273.15
-        c_tot = (p_pa / (R_GAS * np.maximum(therm_curr.temperature_k, 250.0)))
-        c1_pct = spec_curr.c1 / np.maximum(c_tot, 1e-9) * 100.0
-        c2_pct = spec_curr.c2 / np.maximum(c_tot, 1e-9) * 100.0
-        c3_pct = spec_curr.c3 / np.maximum(c_tot, 1e-9) * 100.0
-        c4_pct = spec_curr.c4 / np.maximum(c_tot, 1e-9) * 100.0
+        # Species are solved on the same incompressible inlet-temperature molar
+        # basis as the flow field. Export mole fractions on that basis as well;
+        # dividing by the hot local molar density would fake compressible
+        # expansion and can produce impossible >100% readings.
+        t_in_k = float(np.mean(therm_curr.temperature_k[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
+        c_tot_ref = p_pa / (R_GAS * max(t_in_k, 250.0))
+        c1_pct = spec_curr.c1 / c_tot_ref * 100.0
+        c2_pct = spec_curr.c2 / c_tot_ref * 100.0
+        c3_pct = spec_curr.c3 / c_tot_ref * 100.0
+        c4_pct = spec_curr.c4 / c_tot_ref * 100.0
         c5_field = spec_curr.c5 if spec_curr.c5 is not None else np.zeros_like(spec_curr.c4)
-        c5_pct = c5_field / np.maximum(c_tot, 1e-9) * 100.0
+        c5_pct = c5_field / c_tot_ref * 100.0
 
         stage_times.append(stage_t)
         stage_density_3d.append(_encode_f32(project_to_3d(rho_g_curr, 0.0)))
@@ -823,11 +828,11 @@ def run_simulation(
 
         if use_rz:
             spec_res = solve_species_2d(
-                config, grid, gas_props, micro, T_k, flow_prev.ur, flow_prev.uy, em_res.j_mag, picard_iters=3
+                config, grid, gas_props, micro, T_k, flow_prev.ur_face, flow_prev.uy_face, np.abs(flow_prev.uy), em_res.j_mag, picard_iters=3
             )
         else:
             spec_res = solve_species_3d(
-                config, grid, gas_props, micro, T_k, flow_prev.ux, flow_prev.uy, flow_prev.uz, em_res.j_mag, picard_iters=3
+                config, grid, gas_props, micro, T_k, flow_prev.ux_face, flow_prev.uy_face, flow_prev.uz_face, flow_prev.speed, em_res.j_mag, picard_iters=3
             )
 
         rho_g_now = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
@@ -856,8 +861,9 @@ def run_simulation(
 
         # Evaluate virtual sensors on final macro state
         if step_idx == n_macro or config.hours == 0.0:
-            c_tot_field = p_pa / (R_GAS * np.maximum(T_k, 250.0))
-            conc_pct_field = spec_res.c1 / np.maximum(c_tot_field, 1e-9) * 100.0
+            t_in_k = float(np.mean(T_k[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
+            c_tot_ref = p_pa / (R_GAS * max(t_in_k, 250.0))
+            conc_pct_field = spec_res.c1 / c_tot_ref * 100.0
             if use_rz:
                 def sample_rz(px_mm: float, py_mm: float, pz_mm: float) -> tuple[float, float, float, float]:
                     r_m = math.hypot(px_mm, pz_mm) / 1000.0
