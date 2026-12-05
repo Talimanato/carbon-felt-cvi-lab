@@ -930,7 +930,13 @@ def run_simulation(
             s_v_sub = np.where(porous_mask, s_v_curve, 0.0)
             r_c_sub = r_c_base * (s_v_sub / s_v_base)
 
-            d_rho_pot = np.where(porous_mask, r_c_sub * M_CARBON * dt_sub, 0.0)
+            # r_c is already a rate per total mixed-grid-cell volume because the
+            # species solver multiplies by porous_frac. rho_felt_kg is instead the
+            # intrinsic bulk density of the felt portion, so converting the rate to
+            # a felt-density increment requires dividing by that same cell fill
+            # fraction; multiplying by felt_vol below then preserves total mass.
+            fill_frac = np.maximum(grid.porous_frac, 1.0e-9)
+            d_rho_pot = np.where(porous_mask, r_c_sub * M_CARBON * dt_sub / fill_frac, 0.0)
             cap = np.maximum(0.0, rho_max_kg - rho_felt_kg)
             d_rho = np.minimum(d_rho_pot, cap)
 
