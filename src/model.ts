@@ -303,6 +303,7 @@ export interface CalibrationResult {
   meanRelativeErrorPct: number;
   maxRelativeErrorPct: number;
   evaluations: Array<{ scale: number; cost: number; elapsedMs: number }>;
+  inverseGridResolution?: GridResolution;
   points: CalibrationPointResult[];
   calibratedConfig: Config;
   modelMeaning: {

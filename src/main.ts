@@ -14,6 +14,7 @@ import {
   type CalibrationMetric,
   type CalibrationResult,
   type Config,
+  type GridResolution,
   type Simulation,
   type SweepResult,
 } from './model';
@@ -529,17 +530,24 @@ function bindCalibrationEvents(): void {
       const current = readConfig();
       const maxPointHours = Math.max(...calibrationResult.points.map(p => p.timeHours), 0);
       const usableFit = calibrationResult.quality !== 'poor-fit-do-not-use-quantitatively';
+      const resolutionRank: Record<GridResolution, number> = { fast: 0, standard: 1, fine: 2 };
+      const inverseGrid = calibrationResult.inverseGridResolution;
+      const validationGrid = inverseGrid && resolutionRank[inverseGrid] > resolutionRank[current.gridResolution]
+        ? inverseGrid
+        : current.gridResolution;
       const cfg = validateConfig({
         ...current,
         hours: Math.max(current.hours, maxPointHours),
+        gridResolution: validationGrid,
         kineticScale: calibrationResult.kineticScale,
         kineticScaleSource: usableFit ? 'calibrated' : 'manual',
       });
       applyConfigState(cfg, arrangement.map(o => ({ ...o })));
       const extensionNote = cfg.hours > current.hours ? `；保温已延长至 ${cfg.hours.toFixed(1)}h 以覆盖最晚实验点` : '';
+      const gridNote = validationGrid !== current.gridResolution ? `；网格已升至 ${validationGrid} 以解析碳毡` : '';
       toast(usableFit
-        ? `已应用标定系数 ${calibrationResult.kineticScale.toFixed(3)}×，正在按当前网格执行正向验证${extensionNote}`
-        : `拟合残差过大，系数仅按手动调参应用，不能作为定量标定${extensionNote}`);
+        ? `已应用标定系数 ${calibrationResult.kineticScale.toFixed(3)}×，正在执行正向验证${extensionNote}${gridNote}`
+        : `拟合残差过大，系数仅按手动调参应用，不能作为定量标定${extensionNote}${gridNote}`);
       startSimulation();
     } catch (err) {
       toast(err instanceof Error ? err.message : '当前工况无效，无法应用标定系数');
