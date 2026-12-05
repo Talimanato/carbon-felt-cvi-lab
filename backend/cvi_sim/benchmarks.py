@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 from concurrent.futures import ProcessPoolExecutor
+import base64
 import math
+
+import numpy as np
 import os
 
 from pydantic import BaseModel, Field
@@ -161,15 +164,100 @@ def _tang_config() -> Config:
     )
 
 
+def li2006_arrangement(config: Config) -> list[ArrangementObject]:
+    # Li/Norinaga/Deutschmann Fig. 5: axisymmetric carbon felt cylinder of
+    # radius 20 mm and height 40 mm, with a narrow free-flow annulus outside it.
+    # The central bottom support plate blocks artificial axial feed through the
+    # felt so the annular side channel is the active inlet, as in the figure.
+    felt = ArrangementObject(
+        id="li2006-felt-cylinder",
+        kind="felt",
+        shape="cylinder",
+        role="porous",
+        material="carbon-felt",
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        diameter=40.0,
+        thickness=40.0,
+    )
+    bottom_plate = ArrangementObject(
+        id="li2006-bottom-support",
+        kind="baffle",
+        shape="cylinder",
+        role="solid",
+        material="graphite",
+        x=0.0,
+        y=-22.5,
+        z=0.0,
+        diameter=40.0,
+        thickness=5.0,
+    )
+    heated_wall = ArrangementObject(
+        id="li2006-heated-wall-proxy",
+        kind="heater-tube",
+        shape="annulus",
+        role="heater",
+        material="graphite",
+        x=24.0,
+        y=0.0,
+        z=0.0,
+        diameter=49.0,
+        innerDiameter=47.0,
+        height=45.0,
+    )
+    return [felt, bottom_plate, heated_wall]
+
+
+def _li2006_config(case_id: str) -> Config:
+    h2_kpa = 0.0
+    if case_id.endswith("-h2-4kpa"):
+        h2_kpa = 4.0
+    elif case_id.endswith("-h2-10kpa"):
+        h2_kpa = 10.0
+    # The paper wording is "20 kPa CH4 with x kPa H2": methane partial pressure
+    # remains 20 kPa and hydrogen is additional, so total pressure is 20+x kPa.
+    total_pressure = 20.0 + h2_kpa
+    methane_fraction = 100.0 * 20.0 / total_pressure
+    return Config(
+        diameter=50.0,
+        height=50.0,
+        layout="single",
+        layers=1,
+        thickness=40.0,
+        initialDensity=1.714 * 0.071,
+        fiberDensity=1.714,
+        fiberRadiusUm=6.5,
+        route="bottom",
+        gas="methane",
+        carrier="nitrogen" if h2_kpa == 0.0 else "hydrogen",
+        fraction=methane_fraction,
+        temperature=1095.0,
+        pressure=total_pressure,
+        flow=0.5,
+        heatingMode="resistance",
+        solverMode="axisymmetric",
+        gridResolution="standard",
+        macroSteps=4,
+        hours=120.0,
+        inletRadiusMm=21.0,
+        outletRadiusMm=21.0,
+    )
+
+
 def _benchmark_config(case_id: str) -> Config:
     if case_id == "tang2018-felt-transient":
         return _tang_config()
+    if case_id.startswith("li2006-felt"):
+        return _li2006_config(case_id)
     return _benzinger_config(case_id)
 
 
 def _benchmark_arrangement(case_id: str, config: Config) -> list[ArrangementObject]:
     if case_id == "tang2018-felt-transient":
         return tang_arrangement(config)
+    if case_id.startswith("li2006-felt"):
+        return li2006_arrangement(config)
     return benzinger_arrangement()
 
 
@@ -226,6 +314,45 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
         },
         "knownGap": "曲线点从论文 Fig. 8 数字化读取，约有图像读数误差；原文给出停留时间但未印出石墨管内径/长度和样品 holder 的精确通道截面；50×100 mm、0.5 SLM 和底部石墨 holder 支撑是按 Fig. 1 窄通道结构和停留时间推断的透明代理边界。",
     },
+    {
+        "id": "li2006-felt-h2-0kpa",
+        "paper": "Li, Norinaga & Deutschmann, Composites Science and Technology 68 (2008) 1097–1104",
+        "doi": "10.1016/j.compscitech.2007.07.007",
+        "evidenceLevel": "quantitative-spatial-endpoint-digitized-proxy",
+        "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
+        "conditions": {"temperatureC": 1095.0, "pressureKPa": 20.0, "gas": "pure CH4", "durationHours": 120.0},
+        "target": {"timeHours": 120.0, "finalTotalPorosityPct": 10.95, "radialDensityGcm3": [
+            {"radiusMm": 5.0, "densityGcm3": 1.85},
+            {"radiusMm": 15.0, "densityGcm3": 1.88},
+        ]},
+        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量未印在可访问文本中，0.5 SLM 是代理；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
+    },
+    {
+        "id": "li2006-felt-h2-4kpa",
+        "paper": "Li, Norinaga & Deutschmann, Composites Science and Technology 68 (2008) 1097–1104",
+        "doi": "10.1016/j.compscitech.2007.07.007",
+        "evidenceLevel": "quantitative-spatial-endpoint-digitized-proxy",
+        "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
+        "conditions": {"temperatureC": 1095.0, "pressureKPa": 24.0, "gas": "20 kPa CH4 + 4 kPa H2", "durationHours": 120.0},
+        "target": {"timeHours": 120.0, "finalTotalPorosityPct": 15.7, "radialDensityGcm3": [
+            {"radiusMm": 5.0, "densityGcm3": 1.84},
+            {"radiusMm": 15.0, "densityGcm3": 1.76},
+        ]},
+        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量未印在可访问文本中，0.5 SLM 是代理；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
+    },
+    {
+        "id": "li2006-felt-h2-10kpa",
+        "paper": "Li, Norinaga & Deutschmann, Composites Science and Technology 68 (2008) 1097–1104",
+        "doi": "10.1016/j.compscitech.2007.07.007",
+        "evidenceLevel": "quantitative-spatial-endpoint-digitized-proxy",
+        "sample": {"diameterMm": 40.0, "thicknessMm": 40.0, "initialPorosityPct": 92.9, "initialDensityGcm3": 0.122},
+        "conditions": {"temperatureC": 1095.0, "pressureKPa": 30.0, "gas": "20 kPa CH4 + 10 kPa H2", "durationHours": 120.0},
+        "target": {"timeHours": 120.0, "finalTotalPorosityPct": 30.95, "radialDensityGcm3": [
+            {"radiusMm": 5.0, "densityGcm3": 1.55},
+            {"radiusMm": 15.0, "densityGcm3": 1.35},
+        ]},
+        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量未印在可访问文本中，0.5 SLM 是代理；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
+    },
 ]
 
 CONTEXTUAL_PAPER_DATA: list[dict[str, Any]] = [
@@ -270,6 +397,8 @@ class BenchmarkRunRequest(BaseModel):
 def _sample_volume_m3(case_id: str) -> float:
     if case_id == "tang2018-felt-transient":
         return 0.036 * 0.016 * 0.058
+    if case_id.startswith("li2006-felt"):
+        return math.pi * (0.020 ** 2) * 0.040
     return math.pi * (0.018 ** 2) * 0.020
 
 
@@ -295,6 +424,44 @@ def _benchmark_worker_init() -> None:
     os.environ.setdefault("OMP_NUM_THREADS", "1")
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     os.environ.setdefault("MKL_NUM_THREADS", "1")
+
+
+def _decode_f32(encoded: str) -> np.ndarray:
+    return np.frombuffer(base64.b64decode(encoded), dtype=np.float32)
+
+
+def _radial_density_rows(result: dict[str, Any], target_points: list[dict[str, float]]) -> list[dict[str, float]]:
+    voxel = result.get("voxel") or {}
+    stages = voxel.get("densityStagesB64") or []
+    if not stages or not target_points:
+        return []
+    nx, ny, nz = int(voxel["nx"]), int(voxel["ny"]), int(voxel["nz"])
+    arr = _decode_f32(stages[-1]).reshape((nz, ny, nx))
+    dx, dz = float(voxel["dx"]), float(voxel["dz"])
+    r_f = (nx * dx) / 2.0
+    x = -r_f + (np.arange(nx) + 0.5) * dx
+    z = -r_f + (np.arange(nz) + 0.5) * dz
+    zz, xx = np.meshgrid(z, x, indexing="ij")
+    radial_mm = np.hypot(xx, zz)
+    rows = []
+    tol = max(dx, dz) * 0.8
+    for point in target_points:
+        target_r = float(point["radiusMm"])
+        radial_sel = np.abs(radial_mm - target_r) <= tol
+        vals = arr[radial_sel[:, None, :] & (arr > 0.05)]
+        if vals.size == 0:
+            flat = arr.reshape(nz, ny, nx)
+            iz, ix = np.unravel_index(np.argmin(np.abs(radial_mm - target_r)), radial_mm.shape)
+            vals = flat[iz, :, ix][flat[iz, :, ix] > 0.05]
+        pred = float(np.mean(vals)) if vals.size else 0.0
+        target = float(point["densityGcm3"])
+        rows.append({
+            "radiusMm": target_r,
+            "targetDensityGcm3": target,
+            "predictedDensityGcm3": pred,
+            "densityErrorGcm3": pred - target,
+        })
+    return rows
 
 
 def _evaluate_case_row(
@@ -362,6 +529,11 @@ def _evaluate_case_row(
         transient_mean_abs = None
         transient_signed_mean = density_error_pct
 
+    radial_rows = _radial_density_rows(result, meta["target"].get("radialDensityGcm3") or [])
+    radial_abs = [abs(row["densityErrorGcm3"]) for row in radial_rows]
+    radial_mean_abs = sum(radial_abs) / len(radial_abs) if radial_abs else None
+    radial_rms = math.sqrt(sum(row["densityErrorGcm3"] ** 2 for row in radial_rows) / len(radial_rows)) if radial_rows else None
+
     volume_cm3 = _sample_volume_m3(case_id) * 1.0e6
     return {
         **meta,
@@ -372,6 +544,7 @@ def _evaluate_case_row(
             "massGainG": float(final["gain"]),
             "sampleVolumeCm3": volume_cm3,
             "transientDensityCurve": transient_rows,
+            "radialDensityProfile": radial_rows,
         },
         "targetDerived": {
             "finalDensityGcm3": target_density,
@@ -383,6 +556,8 @@ def _evaluate_case_row(
             "objectiveDensityGainRelativePct": objective_error,
             "transientMeanAbsDensityGainRelativePct": transient_mean_abs,
             "transientSignedMeanDensityGainRelativePct": transient_signed_mean,
+            "radialMeanAbsDensityErrorGcm3": radial_mean_abs,
+            "radialRmsDensityErrorGcm3": radial_rms,
         },
     }
 

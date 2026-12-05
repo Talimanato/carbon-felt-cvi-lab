@@ -402,3 +402,16 @@ def test_vertically_offset_annular_heaters_do_not_reserve_bores_outside_their_he
         iz = int(np.argmin(np.abs(grid.z_centers * 1000.0 - tube.z)))
         iy = int(np.argmin(np.abs(grid.y_centers * 1000.0 - tube.y)))
         assert grid.region[iz, iy, ix] == GAS
+
+
+def test_li2006_annular_inlet_geometry_blocks_central_bottom_port():
+    cfg = benchmarks._benchmark_config("li2006-felt-h2-0kpa")
+    cfg.gridResolution = "fast"
+    arrangement = benchmarks._benchmark_arrangement("li2006-felt-h2-0kpa", cfg)
+    grid = build_axisymmetric_grid(cfg, arrangement)
+    r_mm = grid.r_centers * 1000.0
+    inlet_r = r_mm[np.where(grid.inlet_mask[0])[0]]
+    assert len(inlet_r) > 0
+    assert np.all(inlet_r > 19.0)
+    assert np.all(grid.region[0, r_mm < 19.0] == SOLID_GRAPHITE)
+    assert np.any(grid.region[0, r_mm > 20.0] == GAS)

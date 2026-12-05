@@ -19,7 +19,7 @@ class Config(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     diameter: float = Field(default=600.0, ge=30.0, le=1400.0)
-    height: float = Field(default=900.0, ge=80.0, le=2000.0)
+    height: float = Field(default=900.0, ge=50.0, le=2000.0)
     layout: Layout = "stack"
     layers: int = Field(default=6, ge=1, le=12)
     thickness: float = Field(default=35.0, ge=10.0, le=80.0)
@@ -50,6 +50,11 @@ class Config(BaseModel):
     coilFrequency: float = Field(default=20.0, ge=1.0, le=100.0)
     electrodeCurrent: float = Field(default=80.0, ge=0.0, le=500.0)
     sensorLayout: SensorLayout = "wall"
+    # Axisymmetric radial port positions [mm]. Zero keeps the default central nozzle;
+    # positive values represent an annular port centered at that radius. These are
+    # primarily needed for small literature reactors with side/annular feed channels.
+    inletRadiusMm: float = Field(default=0.0, ge=0.0, le=700.0)
+    outletRadiusMm: float = Field(default=0.0, ge=0.0, le=700.0)
     inletX: float = Field(default=0.0, ge=-700.0, le=700.0)
     inletY: float = Field(default=0.0, ge=-1000.0, le=1000.0)
     inletZ: float = Field(default=0.0, ge=-700.0, le=700.0)
