@@ -475,11 +475,25 @@ def build_3d_grid(
                     # cell, keep at least the nearest centerline cell open rather
                     # than silently converting the tube into a solid plug.
                     bore_center = dist_h < inner_r
+                    dist_bore = np.where(~outside_2d, dist_h, 1.0e9)
+                    iz_bore, ix_bore = np.unravel_index(np.argmin(dist_bore), dist_bore.shape)
+                    bore_center[iz_bore, ix_bore] = True
+                    cleared_wall = h_cov & bore_center
                     h_cov &= ~bore_center
-                    if not np.any(bore_center & (~outside_2d)):
-                        dist_bore = np.where(~outside_2d, dist_h, 1.0e9)
-                        iz_bore, ix_bore = np.unravel_index(np.argmin(dist_bore), dist_bore.shape)
-                        h_cov[iz_bore, ix_bore] = False
+                    # If the thin wall and bore fall into the same coarse cell,
+                    # opening the bore must not delete the wall. Displace that
+                    # unresolved wall fraction to the nearest outward neighbour;
+                    # this preserves an impermeable face-connected barrier while
+                    # keeping the physical centerline channel open.
+                    for izc, ixc in np.argwhere(cleared_wall):
+                        candidates = []
+                        for dzc, dxc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                            jzc, jxc = izc + dzc, ixc + dxc
+                            if 0 <= jzc < h_cov.shape[0] and 0 <= jxc < h_cov.shape[1] and not outside_2d[jzc, jxc] and not bore_center[jzc, jxc]:
+                                candidates.append((dist_h[jzc, jxc], jzc, jxc))
+                        if candidates:
+                            _, jzc, jxc = max(candidates)
+                            h_cov[jzc, jxc] = True
             if not np.any(h_cov & (~outside_2d)):
                 dist_2d = np.where(~outside_2d, np.abs(dist_h - max(rad_h - dx_mm * 0.5, 0.0)) if item.shape == "annulus" else dist_h, 1e9)
                 iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)
