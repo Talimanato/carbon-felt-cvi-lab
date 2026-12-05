@@ -147,3 +147,8 @@ test('kinetic calibration factor scales offline densification without breaking c
   assert.ok(high.gain > low.gain);
   assert.ok(high.gain <= high.suppliedCarbon + 1e-7);
 });
+
+test('kinetic scale provenance is validated and preserved', () => {
+  assert.equal(validateConfig({ ...DEFAULT, kineticScaleSource: 'calibrated' }).kineticScaleSource, 'calibrated');
+  assert.throws(() => validateConfig({ ...DEFAULT, kineticScaleSource: 'invented' }), /不支持的选项/);
+});

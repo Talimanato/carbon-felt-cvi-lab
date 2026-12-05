@@ -48,6 +48,7 @@ def test_calibration_recovers_known_linear_kinetic_scale():
     assert out["quality"] == "narrow-window-calibrated"
     assert len(out["evaluations"]) <= 3
     assert out["calibratedConfig"]["kineticScale"] == pytest.approx(2.0, abs=1e-3)
+    assert out["calibratedConfig"]["kineticScaleSource"] == "calibrated"
 
 
 def test_density_and_relative_gain_points_are_converted_to_mass_gain():
@@ -65,12 +66,51 @@ def test_density_and_relative_gain_points_are_converted_to_mass_gain():
     assert out["kineticScale"] == pytest.approx(2.0, abs=1e-3)
 
 
-def test_validation_metadata_distinguishes_nominal_and_calibrated():
+def test_validation_metadata_distinguishes_nominal_manual_and_calibrated():
     nominal = simulation_validation_metadata(Config())
-    calibrated = simulation_validation_metadata(Config(kineticScale=1.4))
+    manual = simulation_validation_metadata(Config(kineticScale=1.4))
+    calibrated = simulation_validation_metadata(Config(kineticScale=1.0, kineticScaleSource="calibrated"))
     assert nominal["quantitativeStatus"] == "uncalibrated-nominal-model"
+    assert manual["quantitativeStatus"] == "manual-adjusted-unvalidated"
     assert calibrated["quantitativeStatus"] == "single-factor-calibrated"
     assert "趋势" in nominal["accuracyStatement"]
+
+
+def zero_gain_runner(cfg, arrangement, cancel_event):
+    return {
+        "frames": [{"time": 0.0, "gain": 0.0, "mean": cfg.initialDensity, "uniformity": 100.0, "porosity": 90.0},
+                   {"time": cfg.hours, "gain": 0.0, "mean": cfg.initialDensity, "uniformity": 100.0, "porosity": 90.0}],
+        "volume": 1000.0,
+        "initialMass": cfg.initialDensity * 1000.0,
+        "config": cfg.model_dump(),
+    }
+
+
+def test_tiny_positive_target_missed_by_model_is_not_rated_calibrated():
+    req = CalibrationRequest(
+        config=Config(hours=10.0, gridResolution="fast", macroSteps=2),
+        points=[CalibrationPoint(timeHours=10.0, massGainG=1.0)],
+        maxEvaluations=3,
+    )
+    out = fit_kinetic_scale(req, sim_runner=zero_gain_runner)
+    assert abs(out["points"][0]["relativeErrorPct"]) == pytest.approx(100.0)
+    assert out["quality"] == "poor-fit-do-not-use-quantitatively"
+
+
+def test_unresolved_felt_volume_fails_instead_of_zero_error_fit():
+    def empty_runner(cfg, arrangement, cancel_event):
+        sim = zero_gain_runner(cfg, arrangement, cancel_event)
+        sim["volume"] = 0.0
+        sim["initialMass"] = 0.0
+        return sim
+
+    req = CalibrationRequest(
+        config=Config(hours=10.0, gridResolution="fast", macroSteps=2),
+        points=[CalibrationPoint(timeHours=10.0, meanDensity=0.3)],
+        maxEvaluations=3,
+    )
+    with pytest.raises(ValueError, match="未解析到有效碳毡体积"):
+        fit_kinetic_scale(req, sim_runner=empty_runner)
 
 
 def test_literature_benchmark_endpoint_and_kinetic_validation():

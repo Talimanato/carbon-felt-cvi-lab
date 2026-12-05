@@ -253,6 +253,7 @@ export function renderApp(config: Config): void {
             <div class="field-grid">
               ${numeric(config, '综合不确定度', 'sensorAccuracy', '%', 0.1, 10, 0.1)}
               ${numeric(config, '沉积动力学系数', 'kineticScale', '×', 0.02, 50, 0.01)}
+              <input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/>
             </div>
           </section>
 

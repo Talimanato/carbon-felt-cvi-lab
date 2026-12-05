@@ -109,8 +109,11 @@ def _cost_and_rows(
     at = np.asarray([p.timeHours for p in points], dtype=np.float64)
     pred_gain = _prediction_gains(sim, points)
     pred_mean = _interpolate(frames, frame_times, "mean", at)
-    initial_mass = max(float(sim.get("initialMass") or 0.0), 1.0e-9)
+    raw_initial_mass = float(sim.get("initialMass") or 0.0)
     volume = float(sim.get("volume") or 0.0)
+    if raw_initial_mass <= 1.0e-9 or volume <= 1.0e-9:
+        raise ValueError("标定网格未解析到有效碳毡体积；请改用 standard/fine 网格或检查装填几何")
+    initial_mass = max(raw_initial_mass, 1.0e-9)
     initial_density = float((sim.get("config") or {}).get("initialDensity") or 0.0)
     target_gain = _target_gains(points, initial_mass, volume, initial_density)
     weights = np.asarray([p.weight for p in points], dtype=np.float64)
@@ -119,6 +122,8 @@ def _cost_and_rows(
     # early-time point from dominating the inverse problem.
     denom = np.maximum(np.abs(target_gain), 0.01 * initial_mass)
     norm_err = (pred_gain - target_gain) / denom
+    strict_denom = np.where(np.abs(target_gain) > 1.0e-12, np.abs(target_gain), denom)
+    strict_err = (pred_gain - target_gain) / strict_denom
     cost = float(np.sum(weights * norm_err**2) / np.sum(weights))
 
     rows: list[dict[str, Any]] = []
@@ -134,7 +139,7 @@ def _cost_and_rows(
             "observedMassGainG": round(float(target_gain[i]), 4),
             "predictedMassGainG": round(float(pred_gain[i]), 4),
             "massGainErrorG": round(err, 4),
-            "relativeErrorPct": round(float(norm_err[i] * 100.0), 2),
+            "relativeErrorPct": round(float(strict_err[i] * 100.0), 2),
             "observedMeanDensity": p.meanDensity,
             "predictedMeanDensity": round(float(pred_mean[i]), 5),
             "weight": p.weight,
@@ -262,7 +267,7 @@ def fit_kinetic_scale(
     else:
         quality = "poor-fit-do-not-use-quantitatively"
 
-    final_config = Config(**{**raw, "kineticScale": best["scale"]})
+    final_config = Config(**{**raw, "kineticScale": best["scale"], "kineticScaleSource": "calibrated"})
     warnings = [
         "单参数 kineticScale 只能在相近炉型、温度、压力、流量和碳毡结构内使用，不能外推为通用动力学常数",
         "若论文缺少炉膛/装填尺寸、流量换算、初始密度和增重曲线，拟合结果会吸收几何与边界条件误差",
@@ -298,7 +303,17 @@ def fit_kinetic_scale(
 
 
 def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[float] = None) -> dict[str, Any]:
-    calibrated = abs(config.kineticScale - 1.0) > 1.0e-9
+    source = getattr(config, "kineticScaleSource", "nominal")
+    scale_changed = abs(config.kineticScale - 1.0) > 1.0e-9
+    if source == "calibrated":
+        quantitative_status = "single-factor-calibrated"
+        accuracy_statement = "当前结果使用论文/实验数据拟合的单一沉积动力学系数；只应在相近工况窗口内解释定量结果。"
+    elif scale_changed or source == "manual":
+        quantitative_status = "manual-adjusted-unvalidated"
+        accuracy_statement = "当前沉积动力学系数为手动调整值，尚未通过论文/实验数据标定；不能把输出宣称为实验定量复现。"
+    else:
+        quantitative_status = "uncalibrated-nominal-model"
+        accuracy_statement = "当前结果使用名义动力学系数；可用于趋势、均匀性和敏感性分析，不应直接作为实验绝对增重/密度真值。"
     literature_checks: list[dict[str, Any]] = []
     initial_porosity_pct = 100.0 * (1.0 - config.initialDensity / 2.10)
     benzinger_applicable = (
@@ -321,13 +336,10 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
             "caveat": "宽泛端点包络，不是严格复现；原文炉膛几何、流量和完整增重曲线未完整输入",
         })
     return {
-        "quantitativeStatus": "single-factor-calibrated" if calibrated else "uncalibrated-nominal-model",
+        "quantitativeStatus": quantitative_status,
         "kineticScale": config.kineticScale,
-        "accuracyStatement": (
-            "当前结果使用论文/实验数据拟合的单一沉积动力学系数；只应在相近工况窗口内解释定量结果。"
-            if calibrated else
-            "当前结果使用名义动力学系数；可用于趋势、均匀性和敏感性分析，不应直接作为实验绝对增重/密度真值。"
-        ),
+        "kineticScaleSource": source,
+        "accuracyStatement": accuracy_statement,
         "literatureChecks": literature_checks,
         "requiredForPaperReproduction": [
             "炉膛与装填几何、碳毡尺寸和初始密度",

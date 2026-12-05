@@ -12,6 +12,7 @@ HeatingMode = Literal["resistance", "induction", "ecvi"]
 SensorLayout = Literal["none", "wall", "load", "distributed"]
 SolverMode = Literal["auto", "axisymmetric", "3d"]
 GridResolution = Literal["fast", "standard", "fine"]
+KineticScaleSource = Literal["nominal", "manual", "calibrated"]
 
 
 class Config(BaseModel):
@@ -52,6 +53,7 @@ class Config(BaseModel):
     # nominal surface kinetic constants; paper-specific mass-gain data should fit this
     # factor instead of silently treating the nominal constants as universal truth.
     kineticScale: float = Field(default=1.0, ge=0.02, le=50.0)
+    kineticScaleSource: KineticScaleSource = "nominal"
 
     # New multiphysics backend controls
     solverMode: SolverMode = "auto"
