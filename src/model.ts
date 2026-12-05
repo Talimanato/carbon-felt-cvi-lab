@@ -473,7 +473,7 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   sensor3X: [-700, 700], sensor3Y: [-1000, 1000], sensor3Z: [-700, 700],
 };
 
-export const CURRENT_KINETIC_MODEL_VERSION = 'methane-li2008-split-v1';
+export const CURRENT_KINETIC_MODEL_VERSION = 'methane-li2008-split-v3';
 
 export function validateConfig(value: unknown): Config {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('工况数据格式无效');

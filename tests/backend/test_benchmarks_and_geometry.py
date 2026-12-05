@@ -513,3 +513,15 @@ def test_li_fiber_radius_matches_reported_surface_area_volume_ratio():
     phi = cfg.initialDensity / cfg.fiberDensity
     av_mm = 2.0 * phi / (cfg.fiberRadiusUm * 1.0e-3)
     assert av_mm == pytest.approx(33.0, rel=0.03)
+
+
+def test_creck_surface_activation_h2_competition():
+    from backend.cvi_sim.solver_species import _creck_methane_activation_h2_inhibition
+
+    T = np.array([1343.0])
+    zero = _creck_methane_activation_h2_inhibition(T, np.array([0.0]), np.array([1.0]))[0]
+    low = _creck_methane_activation_h2_inhibition(T, np.array([0.2]), np.array([1.0]))[0]
+    high = _creck_methane_activation_h2_inhibition(T, np.array([0.5]), np.array([1.0]))[0]
+    assert zero == pytest.approx(1.0)
+    assert low == pytest.approx(0.861, abs=0.005)
+    assert high == pytest.approx(0.713, abs=0.005)

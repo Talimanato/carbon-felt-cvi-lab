@@ -109,7 +109,7 @@ GRI_METHANE_PRESSURE_EXPONENT = 0.65066902
 # initiation rate [1/s]. The value is a reduced-order calibration placeholder for
 # the surface/radical-assisted methane consumption reported by Hu et al. (2019);
 # it is intentionally separate from the validated C2/PAH deposition constants.
-METHANE_SURFACE_ACTIVATION_VELOCITY_1343 = 0.5e-4
+METHANE_SURFACE_ACTIVATION_VELOCITY_1343 = 0.35e-4
 METHANE_SURFACE_ACTIVATION_EA = 450000.0  # J/mol, methane C-H activation scale
 
 
@@ -242,6 +242,25 @@ def _reaction_rates(
 def _ratio_inhibition(c_h2: np.ndarray, c_reactant: np.ndarray, coefficient: float) -> np.ndarray:
     ratio = c_h2 / np.maximum(c_reactant, 1.0e-30)
     return np.clip(coefficient / np.maximum(coefficient + ratio, 1.0e-30), 0.0, 1.0)
+
+
+def _creck_methane_activation_h2_inhibition(T_K: np.ndarray, c_h2: np.ndarray, c_ch4: np.ndarray) -> np.ndarray:
+    """Hydrogen competition factor for surface methane activation.
+
+    CRECK/Serse et al. (Carbon Trends 11, 2023, open CVI-CVD surface mechanism)
+    give the active-site consumption steps
+      C.(S)+CH4 -> C(B)+H(S)+CH3,  k=4.48e8 T^1.3 exp(-8530/RT)
+      C.(S)+H2  -> C(B)+H(S)+H,    k=9755 T^2.6 exp(-5453/RT)
+    in cm/mol/s with activation energies in cal/mol. In a quasi-steady active-site
+    balance their competition gives I=a/(a+[H2]/[CH4]) with a=k_CH4/k_H2.
+    """
+    T = np.clip(np.asarray(T_K), 800.0, 2000.0)
+    r_cal = 1.987
+    k_ch4 = 4.48e8 * T ** 1.3 * np.exp(-8530.0 / (r_cal * T))
+    k_h2 = 9755.0 * T ** 2.6 * np.exp(-5453.0 / (r_cal * T))
+    a = k_ch4 / np.maximum(k_h2, 1.0e-30)
+    ratio = c_h2 / np.maximum(c_ch4, 1.0e-30)
+    return np.clip(a / np.maximum(a + ratio, 1.0e-30), 0.0, 1.0)
 
 
 def _surface_terms(
@@ -472,15 +491,15 @@ def solve_species_2d(
     effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
     for _ in range(picard_iters):
-        # Effective reversible-inhibition surrogate for methane pyrolysis. The
-        # reduced network omits reverse/radical recombination steps, so without this
-        # term added H2 is far too weakly reflected in methane conversion. It is
-        # intentionally separate from the exact ratio-based surface inhibition.
-        i_h2_gas = 1.0 / (1.0 + 2.2 * c4)
+        # CRECK's detailed homogeneous methane mechanism does not reproduce the
+        # strong added-H2 inhibition assumed by the old lumped gas-phase model.
+        # Hydrogen instead inhibits only the surface/radical-assisted activation
+        # branch through active-site competition.
+        i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4, c1)
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
         effectiveness = terms["eta2"]
 
-        k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) * i_h2_gas
+        k1_eff = void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"] * i_h2_surface_activation
         sink_1 = k1_eff + terms["surf1"] * kin["k_s1"]
         c1 = solve_scalar_2d(0, np.zeros((ny, nr)), sink_1, c1_in)
 
@@ -719,11 +738,11 @@ def solve_species_3d(
     effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
     for _ in range(picard_iters):
-        i_h2_gas = 1.0 / (1.0 + 2.2 * c4)
+        i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4, c1)
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
         effectiveness = terms["eta2"]
 
-        k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) * i_h2_gas
+        k1_eff = void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"] * i_h2_surface_activation
         sink_1 = k1_eff + terms["surf1"] * kin["k_s1"]
         c1 = solve_scalar_3d(0, np.zeros((nz, ny, nx)), sink_1, c1_in, c1)
 
