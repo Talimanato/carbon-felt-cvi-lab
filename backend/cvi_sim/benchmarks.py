@@ -266,6 +266,13 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
     flow_sensitivity: dict[str, Any] | None = None
     if req.includeFlowSensitivity:
         flow_case_rows: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            entry = flow_case_rows.setdefault(row["id"], {"caseId": row["id"], "factorResults": []})
+            entry["factorResults"].append({
+                "flowMultiplier": 1.0,
+                "finalPorosityPct": row["prediction"]["finalPorosityPct"],
+                "densityGainRelativeErrorPct": row["error"]["densityGainRelativePct"],
+            })
         for factor in (0.5, 1.5):
             factor_rows, _ = _evaluate_rows(req, kinetic_scale, flow_multiplier=factor)
             for row in factor_rows:
