@@ -199,7 +199,7 @@ def li2006_arrangement(config: Config) -> list[ArrangementObject]:
         shape="annulus",
         role="heater",
         material="graphite",
-        x=24.0,
+        x=0.0,
         y=0.0,
         z=0.0,
         diameter=49.0,

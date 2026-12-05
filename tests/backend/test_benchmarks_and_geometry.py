@@ -186,7 +186,8 @@ def test_axisymmetric_vertical_tube_preserves_full_height_and_samples_radial_wal
 
     from backend.cvi_sim.solver_coupled import run_simulation
     from backend.cvi_sim.solver_coupled import run_simulation
-    result = run_simulation(cfg)
+    ideal_axisymmetric = [obj for obj in arrangement if obj.role == "porous"]
+    result = run_simulation(cfg, ideal_axisymmetric)
     profile = result["thicknessProfiles"][-1]
     assert len(profile["positions"]) >= 2
     assert len(profile["positions"]) == len(profile["densities"]) == len(profile["thiele"])
@@ -200,10 +201,9 @@ def test_shifted_vertical_tube_profile_samples_object_height_not_furnace_midplan
             thickness=30.0, tubeHeight=560.0, solverMode=solver,
             gridResolution="fast", hours=0.0, macroSteps=2, flow=12.0,
         )
-        arrangement = generate_arrangement(cfg)
+        arrangement = [obj for obj in generate_arrangement(cfg) if obj.role == "porous"]
         for obj in arrangement:
-            if obj.role == "porous":
-                obj.y = 100.0
+            obj.y = 100.0
         result = run_simulation(cfg, arrangement)
         assert result["thicknessProfiles"][-1]["positions"]
         assert result["thicknessProfiles"][-1]["densities"]
@@ -415,3 +415,18 @@ def test_li2006_annular_inlet_geometry_blocks_central_bottom_port():
     assert np.all(inlet_r > 19.0)
     assert np.all(grid.region[0, r_mm < 19.0] == SOLID_GRAPHITE)
     assert np.any(grid.region[0, r_mm > 20.0] == GAS)
+
+
+def test_explicit_axisymmetric_rejects_nonaxisymmetric_hardware_instead_of_recentered_approximation():
+    from backend.cvi_sim.solver_coupled import run_simulation
+    cfg = Config(layout="rack", solverMode="axisymmetric", hours=0.0, macroSteps=2, gridResolution="fast")
+    with pytest.raises(ValueError, match="轴对称求解"):
+        run_simulation(cfg)
+
+
+def test_axisymmetric_cylindrical_plate_does_not_recenter_offaxis_posts():
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="axisymmetric")
+    porous = ArrangementObject(id="felt", kind="felt", shape="cylinder", role="porous", material="carbon-felt", x=0.0, y=0.0, z=0.0, diameter=40.0, thickness=20.0)
+    offaxis_post = ArrangementObject(id="post", kind="post", shape="cylinder", role="solid", material="graphite", x=20.0, y=0.0, z=0.0, diameter=8.0, height=60.0)
+    grid = build_axisymmetric_grid(cfg, [porous, offaxis_post])
+    assert int((grid.region == SOLID_GRAPHITE).sum()) == 0

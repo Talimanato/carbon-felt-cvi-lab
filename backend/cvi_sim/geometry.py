@@ -22,15 +22,13 @@ GRATE = 10
 
 
 def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -> bool:
-    if config.solverMode == "axisymmetric":
-        return config.route != "side"
     if config.solverMode == "3d":
         return False
     if config.route == "side":
         return False
     if any(abs(v) > 1.0e-9 for v in (config.inletX, config.inletZ, config.outletX, config.outletZ)):
         return False
-    if config.layout in ("rack", "staggered", "tube"):
+    if config.layout in ("rack", "staggered"):
         return False
     porous_items = [item for item in arrangement if item.role == "porous"]
     if not porous_items:
@@ -227,20 +225,31 @@ def build_axisymmetric_grid(
         y_lo_s, y_hi_s = y0s - t_m / 2.0, y0s + t_m / 2.0
         y_overlap = np.maximum(0.0, np.minimum(y_faces[1:], y_hi_s) - np.maximum(y_faces[:-1], y_lo_s)) / dy
         r2_overlap = np.maximum(0.0, np.minimum(r_faces[1:] ** 2, r_out_s ** 2) - r_faces[:-1] ** 2) / np.maximum(r_faces[1:] ** 2 - r_faces[:-1] ** 2, 1e-18)
+        if math.hypot(item.x, item.z) > 1.0:
+            # A cylindrical plate in an RZ grid is by definition centered. Off-axis
+            # posts are discrete 3-D hardware and must never be remapped to the axis.
+            continue
         frac = y_overlap[:, None] * r2_overlap[None, :]
         plate_mask = frac > 0.05
-        overwritten_porous = plate_mask & (region == POROUS)
-        porous_frac[overwritten_porous] = 0.0
-        owner_layer[overwritten_porous] = -1
-        region[plate_mask] = SOLID_GRAPHITE
+        porous_overlap = plate_mask & (region == POROUS)
+        porous_frac[porous_overlap] *= (1.0 - frac[porous_overlap])
+        owner_layer[porous_overlap & (porous_frac <= 1.0e-6)] = -1
+        solid_dominant = plate_mask & ((region != POROUS) | (frac >= 0.5))
+        region[solid_dominant] = SOLID_GRAPHITE
         solid_frac[plate_mask] = np.maximum(solid_frac[plate_mask], frac[plate_mask])
+        porous_frac[region != POROUS] = 0.0
+        owner_layer[region != POROUS] = np.where(owner_layer[region != POROUS] >= 0, -1, owner_layer[region != POROUS])
 
     # Mode-specific furnace hardware
     load_h_m = loading_height(config) / 1000.0
     if config.heatingMode == "resistance":
         heaters = [item for item in objects if item.role == "heater"]
         if heaters:
-            r_h = float(np.mean([math.hypot(h.x, h.z) for h in heaters])) / 1000.0
+            centered_annulus = next((h for h in heaters if h.shape == "annulus" and math.hypot(h.x, h.z) <= 1.0), None)
+            if centered_annulus is not None:
+                r_h = ((centered_annulus.diameter or 0.0) + (centered_annulus.innerDiameter or 0.0)) / 4000.0
+            else:
+                r_h = float(np.mean([math.hypot(h.x, h.z) for h in heaters])) / 1000.0
             h_half = float(np.mean([(h.height or config.height * 0.78) for h in heaters])) / 2000.0
             y_h_center = float(np.mean([h.y for h in heaters])) / 1000.0
         else:
