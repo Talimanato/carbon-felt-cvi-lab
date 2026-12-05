@@ -22,7 +22,7 @@ class CalibrationPoint(BaseModel):
     timeHours: float = Field(ge=0.0, le=500.0)
     massGainG: Optional[float] = Field(default=None, ge=0.0)
     relativeMassGainPct: Optional[float] = Field(default=None, ge=0.0)
-    meanDensity: Optional[float] = Field(default=None, ge=0.0, le=2.1)
+    meanDensity: Optional[float] = Field(default=None, ge=0.0)
     weight: float = Field(default=1.0, gt=0.0, le=100.0)
 
     @model_validator(mode="after")
@@ -57,9 +57,13 @@ class CalibrationRequest(BaseModel):
             raise ValueError("标定点时间不能重复")
         if not any(t > 0.0 for t in times):
             raise ValueError("至少需要一个 timeHours > 0 的标定点")
+        initial_porosity = max(0.0, 1.0 - self.config.initialDensity / max(self.config.fiberDensity, 1.0e-9))
+        max_bulk_density = self.config.initialDensity + self.config.pyrocarbonDensity * initial_porosity
         for p in self.points:
             if p.meanDensity is not None and p.meanDensity < self.config.initialDensity:
                 raise ValueError("meanDensity 标定点低于初始密度，物理上不可用于增密标定")
+            if p.meanDensity is not None and p.meanDensity > max_bulk_density + 1.0e-9:
+                raise ValueError("meanDensity 标定点超过当前纤维/热解碳密度允许的完全致密化上限")
         return self
 
 
