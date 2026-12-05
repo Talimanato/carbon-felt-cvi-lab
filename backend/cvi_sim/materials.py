@@ -14,7 +14,7 @@ R_FIBER_0 = 4.5e-6  # m (9 um carbon fiber diameter)
 # specific-surface evolution. Values are used only as a shape factor; the initial
 # magnitude is computed from the configured fiber radius and initial solid fraction.
 FELT_SV_EPS = np.array([0.02, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 0.93])
-FELT_SV_REF = np.array([4.0e3, 1.0e4, 2.0e4, 2.7e4, 3.25e4, 3.55e4, 3.7e4, 3.6e4, 3.2e4, 2.4e4, 1.8e4])
+FELT_SV_REF = np.array([5.5e3, 1.7e4, 2.8e4, 3.25e4, 3.6e4, 3.8e4, 3.85e4, 3.8e4, 3.55e4, 2.7e4, 2.2e4])
 
 
 @dataclass(frozen=True)
