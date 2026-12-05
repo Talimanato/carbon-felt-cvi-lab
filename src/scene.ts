@@ -65,6 +65,26 @@ export interface FieldRange {
 }
 
 const SCALE = 1 / 600;
+
+function makeLabelSprite(text: string, color = '#dbeafe'): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256; canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgba(8, 15, 30, 0.72)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = 'rgba(125, 180, 255, 0.55)';
+  ctx.strokeRect(1, 1, canvas.width - 2, canvas.height - 2);
+  ctx.fillStyle = color;
+  ctx.font = '600 26px Inter, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+  const texture = new THREE.CanvasTexture(canvas);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
+  sprite.scale.set(0.13, 0.032, 1);
+  sprite.renderOrder = 20;
+  return sprite;
+}
+
 const WORKER_CELL_TEMP_BASE = 25;
 const SLICE_TEX_W = 96;
 const SLICE_TEX_H = 128;
@@ -1277,7 +1297,11 @@ export class FurnaceScene {
       outCone.rotation.z = -Math.PI / 2;
       outCone.position.set(r - 0.10, clampPortY(this.config.outletY), clampPortRadial(this.config.outletZ));
 
-      this.shellGroup.add(inletStub, inCollar, inCone, outletStub, outCollar, outCone);
+      const inTag = makeLabelSprite('进气口', '#bbf7d0');
+      inTag.position.set(-(outerR + 0.13), clampPortY(this.config.inletY) + 0.045, clampPortRadial(this.config.inletZ));
+      const outTag = makeLabelSprite('出气口', '#fecaca');
+      outTag.position.set(outerR + 0.13, clampPortY(this.config.outletY) + 0.045, clampPortRadial(this.config.outletZ));
+      this.shellGroup.add(inletStub, inCollar, inCone, outletStub, outCollar, outCone, inTag, outTag);
     } else {
       const topStub = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.16, 20), this.steelMat);
       const bottomIsInlet = route === 'bottom';
@@ -1308,7 +1332,11 @@ export class FurnaceScene {
       outCone.position.set(clampPortRadial(this.config.outletX), isBottomIn ? h * 0.5 - jetLen * 0.42 : -h * 0.5 + jetLen * 0.42, clampPortRadial(this.config.outletZ));
       if (!isBottomIn) outCone.rotation.x = Math.PI;
 
-      this.shellGroup.add(inCollar, outCollar, inCone, outCone);
+      const inTag = makeLabelSprite('进气口', '#bbf7d0');
+      inTag.position.set(clampPortRadial(this.config.inletX) + 0.055, inY, clampPortRadial(this.config.inletZ));
+      const outTag = makeLabelSprite('出气口', '#fecaca');
+      outTag.position.set(clampPortRadial(this.config.outletX) + 0.055, outY, clampPortRadial(this.config.outletZ));
+      this.shellGroup.add(inCollar, outCollar, inCone, outCone, inTag, outTag);
 
       // Perforated gas distributor baffle plate inside inlet plenum (mounted on 3 short standoffs to floor/lid)
       const distY = isBottomIn ? -h * 0.44 : h * 0.44;
@@ -2579,7 +2607,7 @@ export class FurnaceScene {
     }
 
     const rEdge = (this.config.diameter * 0.5) * SCALE;
-    for (const [, p] of seen) {
+    for (const [label, p] of seen) {
       const px = p.x * SCALE;
       const py = p.y * SCALE;
       const pz = p.z * SCALE;
@@ -2603,7 +2631,9 @@ export class FurnaceScene {
         stem.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), stemEnd.clone().sub(stemStart).normalize());
         this.sensorGroup.add(stem);
       }
-      this.sensorGroup.add(tip);
+      const tag = makeLabelSprite(label, '#bae6fd');
+      tag.position.copy(stemEnd).add(new THREE.Vector3(0, 0.025, 0));
+      this.sensorGroup.add(tip, tag);
     }
   }
 
