@@ -549,10 +549,16 @@ def build_3d_grid(
     else:  # 'side' inlet on -x wall -> outlet on +x wall
         z_halfwidth = max(1.5 * dz, 0.26 * r_furnace)
         y_halfwidth = max(2.0 * dy, 0.30 * height)
-        inlet_z = np.abs(z_centers - config.inletZ / 1000.0) <= z_halfwidth
-        inlet_y = np.abs(y_centers - config.inletY / 1000.0) <= y_halfwidth
-        outlet_z = np.abs(z_centers - config.outletZ / 1000.0) <= z_halfwidth
-        outlet_y = np.abs(y_centers - config.outletY / 1000.0) <= y_halfwidth
+        y_limit = max(0.0, height * 0.5 - y_halfwidth)
+        z_limit = max(0.0, r_furnace - z_halfwidth)
+        inlet_y_pos = float(np.clip(config.inletY / 1000.0, -y_limit, y_limit))
+        outlet_y_pos = float(np.clip(config.outletY / 1000.0, -y_limit, y_limit))
+        inlet_z_pos = float(np.clip(config.inletZ / 1000.0, -z_limit, z_limit))
+        outlet_z_pos = float(np.clip(config.outletZ / 1000.0, -z_limit, z_limit))
+        inlet_z = np.abs(z_centers - inlet_z_pos) <= z_halfwidth
+        inlet_y = np.abs(y_centers - inlet_y_pos) <= y_halfwidth
+        outlet_z = np.abs(z_centers - outlet_z_pos) <= z_halfwidth
+        outlet_y = np.abs(y_centers - outlet_y_pos) <= y_halfwidth
         # Find leftmost/rightmost gas cells along x for independent port windows.
         for iz in np.where(inlet_z)[0]:
             for iy in np.where(inlet_y)[0]:

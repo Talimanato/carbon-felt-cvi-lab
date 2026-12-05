@@ -1253,35 +1253,37 @@ export class FurnaceScene {
     });
 
     const route = this.config.route;
+    const clampPortRadial = (value: number): number => Math.max(-r * 0.76, Math.min(r * 0.76, value * SCALE));
+    const clampPortY = (value: number): number => Math.max(-h * 0.20, Math.min(h * 0.20, value * SCALE));
     if (route === 'side') {
       const sidePipeGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.20, 20);
       sidePipeGeo.rotateZ(Math.PI / 2);
 
       const inletStub = new THREE.Mesh(sidePipeGeo, this.steelMat);
-      inletStub.position.set(-(outerR + 0.09), this.config.inletY * SCALE, this.config.inletZ * SCALE);
+      inletStub.position.set(-(outerR + 0.09), clampPortY(this.config.inletY), clampPortRadial(this.config.inletZ));
       const inCollar = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.008, 10, 24), inletCollarMat);
       inCollar.rotation.y = Math.PI / 2;
-      inCollar.position.set(-(outerR + 0.02), this.config.inletY * SCALE, this.config.inletZ * SCALE);
+      inCollar.position.set(-(outerR + 0.02), clampPortY(this.config.inletY), clampPortRadial(this.config.inletZ));
       const inCone = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.22, 24, 1, true), jetPlumeMat);
       inCone.rotation.z = Math.PI / 2;
-      inCone.position.set(-r + 0.11, this.config.inletY * SCALE, this.config.inletZ * SCALE);
+      inCone.position.set(-r + 0.11, clampPortY(this.config.inletY), clampPortRadial(this.config.inletZ));
 
       const outletStub = new THREE.Mesh(sidePipeGeo, this.steelMat);
-      outletStub.position.set(outerR + 0.09, this.config.outletY * SCALE, this.config.outletZ * SCALE);
+      outletStub.position.set(outerR + 0.09, clampPortY(this.config.outletY), clampPortRadial(this.config.outletZ));
       const outCollar = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.008, 10, 24), outletCollarMat);
       outCollar.rotation.y = Math.PI / 2;
-      outCollar.position.set(outerR + 0.02, this.config.outletY * SCALE, this.config.outletZ * SCALE);
+      outCollar.position.set(outerR + 0.02, clampPortY(this.config.outletY), clampPortRadial(this.config.outletZ));
       const outCone = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.20, 24, 1, true), exhaustPlumeMat);
       outCone.rotation.z = -Math.PI / 2;
-      outCone.position.set(r - 0.10, this.config.outletY * SCALE, this.config.outletZ * SCALE);
+      outCone.position.set(r - 0.10, clampPortY(this.config.outletY), clampPortRadial(this.config.outletZ));
 
       this.shellGroup.add(inletStub, inCollar, inCone, outletStub, outCollar, outCone);
     } else {
       const topStub = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.16, 20), this.steelMat);
       const bottomIsInlet = route === 'bottom';
-      topStub.position.set((bottomIsInlet ? this.config.outletX : this.config.inletX) * SCALE, h * 0.5 + flangeH + 0.08, (bottomIsInlet ? this.config.outletZ : this.config.inletZ) * SCALE);
+      topStub.position.set(clampPortRadial(bottomIsInlet ? this.config.outletX : this.config.inletX), h * 0.5 + flangeH + 0.08, clampPortRadial(bottomIsInlet ? this.config.outletZ : this.config.inletZ));
       const botStub = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.15, 20), this.steelMat);
-      botStub.position.set((bottomIsInlet ? this.config.inletX : this.config.outletX) * SCALE, -(h * 0.5 + flangeH + 0.075), (bottomIsInlet ? this.config.inletZ : this.config.outletZ) * SCALE);
+      botStub.position.set(clampPortRadial(bottomIsInlet ? this.config.inletX : this.config.outletX), -(h * 0.5 + flangeH + 0.075), clampPortRadial(bottomIsInlet ? this.config.inletZ : this.config.outletZ));
       this.shellGroup.add(topStub, botStub);
 
       const isBottomIn = route === 'bottom';
@@ -1290,20 +1292,20 @@ export class FurnaceScene {
 
       const inCollar = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.008, 10, 28), inletCollarMat);
       inCollar.rotation.x = Math.PI / 2;
-      inCollar.position.set(this.config.inletX * SCALE, inY, this.config.inletZ * SCALE);
+      inCollar.position.set(clampPortRadial(this.config.inletX), inY, clampPortRadial(this.config.inletZ));
 
       const outCollar = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.008, 10, 28), outletCollarMat);
       outCollar.rotation.x = Math.PI / 2;
-      outCollar.position.set(this.config.outletX * SCALE, outY, this.config.outletZ * SCALE);
+      outCollar.position.set(clampPortRadial(this.config.outletX), outY, clampPortRadial(this.config.outletZ));
 
       // Flared blowing inlet jet cone inside inlet plenum + exhaust collector cone
       const jetLen = Math.min(0.24, h * 0.14);
       const inCone = new THREE.Mesh(new THREE.ConeGeometry(r * 0.34, jetLen, 28, 1, true), jetPlumeMat);
-      inCone.position.set(this.config.inletX * SCALE, isBottomIn ? -h * 0.5 + jetLen * 0.5 : h * 0.5 - jetLen * 0.5, this.config.inletZ * SCALE);
+      inCone.position.set(clampPortRadial(this.config.inletX), isBottomIn ? -h * 0.5 + jetLen * 0.5 : h * 0.5 - jetLen * 0.5, clampPortRadial(this.config.inletZ));
       if (isBottomIn) inCone.rotation.x = Math.PI; // Apex points into inlet throat, base flares upward into plenum
 
       const outCone = new THREE.Mesh(new THREE.ConeGeometry(r * 0.28, jetLen * 0.85, 28, 1, true), exhaustPlumeMat);
-      outCone.position.set(this.config.outletX * SCALE, isBottomIn ? h * 0.5 - jetLen * 0.42 : -h * 0.5 + jetLen * 0.42, this.config.outletZ * SCALE);
+      outCone.position.set(clampPortRadial(this.config.outletX), isBottomIn ? h * 0.5 - jetLen * 0.42 : -h * 0.5 + jetLen * 0.42, clampPortRadial(this.config.outletZ));
       if (!isBottomIn) outCone.rotation.x = Math.PI;
 
       this.shellGroup.add(inCollar, outCollar, inCone, outCone);
