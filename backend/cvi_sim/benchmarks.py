@@ -5,7 +5,7 @@ import math
 
 from pydantic import BaseModel, Field
 
-from .config import ArrangementObject, Config, generate_heater_objects
+from .config import ArrangementObject, Config
 from .solver_coupled import run_simulation
 
 RHO_PYC = 2.10
@@ -73,8 +73,12 @@ def _benzinger_config(case_id: str) -> Config:
 
 def tang_arrangement(config: Config) -> list[ArrangementObject]:
     # Tang et al. 2018: rectangular randomly distributed carbon felt,
-    # 36 x 16 x 58 mm, initially 0.12 g/cm3 and 93% porosity. The paper does not
-    # state the graphite tube diameter; the small-tube furnace and side channel are therefore proxy geometry.
+    # 36 x 16 x 58 mm, initially 0.12 g/cm3 and 93% porosity. Fig. 1 shows the
+    # sample holder inside a small externally heated graphite tube with only a
+    # narrow gas channel; the paper does not print the tube diameter/length.
+    # A 45 x 100 mm tube with a 1 mm heated wall is therefore a transparent
+    # minimum-size proxy: it barely clears the 39.4 mm diagonal of the felt
+    # cross-section while preserving the narrow-channel configuration.
     felt = ArrangementObject(
         id="tang2018-felt",
         kind="felt",
@@ -88,15 +92,29 @@ def tang_arrangement(config: Config) -> list[ArrangementObject]:
         depth=16.0,
         height=58.0,
     )
-    return [felt] + generate_heater_objects(config, count=4)
+    wall = ArrangementObject(
+        id="tang2018-heated-graphite-wall",
+        kind="heater-tube",
+        shape="annulus",
+        role="heater",
+        material="graphite",
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        diameter=config.diameter - 0.5,
+        innerDiameter=config.diameter - 2.5,
+        height=80.0,
+    )
+    return [felt, wall]
 
 
 def _tang_config() -> Config:
     # 1343 K = 1070 C. fiberDensity is inferred directly from rho0/(1-eps0)=0.12/0.07.
-    # flow=2 SLM is the closest engineering proxy for the reported 0.5 s narrow-channel residence time.
+    # flow=0.5 SLM gives order-0.5 s residence in the narrow hot channel proxy;
+    # it remains an inference because the exact graphite-holder passage area is not printed.
     return Config(
-        diameter=80.0,
-        height=300.0,
+        diameter=45.0,
+        height=100.0,
         layout="single",
         layers=1,
         thickness=58.0,
@@ -109,7 +127,7 @@ def _tang_config() -> Config:
         fraction=100.0,
         temperature=1070.0,
         pressure=30.0,
-        flow=2.0,
+        flow=0.5,
         heatingMode="resistance",
         solverMode="3d",
         gridResolution="standard",
@@ -181,7 +199,7 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
                 {"timeHours": 120.0, "densityGcm3": 1.66},
             ],
         },
-        "knownGap": "曲线点从论文 Fig. 8 数字化读取，约有图像读数误差；原文给出停留时间但未给出石墨管内径/窄通道截面，flow=2 SLM 是工程代理边界。",
+        "knownGap": "曲线点从论文 Fig. 8 数字化读取，约有图像读数误差；原文给出停留时间但未印出石墨管内径/长度和样品 holder 的精确通道截面；45×100 mm、0.5 SLM 是按 Fig. 1 窄通道结构和停留时间推断的透明代理边界。",
     },
 ]
 
