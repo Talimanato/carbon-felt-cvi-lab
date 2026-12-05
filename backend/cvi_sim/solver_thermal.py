@@ -10,6 +10,7 @@ from .config import Config
 from .geometry import (
     CONDUCTIVE_SPACER,
     DISTRIBUTOR,
+    GRATE,
     ELECTRODE_BOT,
     ELECTRODE_TOP,
     HEATER,
@@ -41,6 +42,7 @@ def _build_k_eff(region: np.ndarray, porous_frac: np.ndarray, k_gas: np.ndarray,
     p_mask = region == POROUS
     k[p_mask] = porous_frac[p_mask] * k_felt[p_mask] + (1.0 - porous_frac[p_mask]) * k_gas[p_mask]
     k[(region == SOLID_GRAPHITE) | (region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)] = 42.0
+    k[region == GRATE] = 16.0
     k[(region == HEATER) | (region == SUSCEPTOR) | (region == ELECTRODE_TOP) | (region == ELECTRODE_BOT)] = 55.0
     k[region == OUTSIDE] = 1.0e-6
     return np.maximum(k, 1.0e-4)

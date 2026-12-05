@@ -10,6 +10,7 @@ from .config import Config
 from .geometry import (
     CONDUCTIVE_SPACER,
     DISTRIBUTOR,
+    GRATE,
     ELECTRODE_BOT,
     ELECTRODE_TOP,
     GAS,
@@ -53,6 +54,7 @@ def _gas_void_fraction(region: np.ndarray, porous_frac: np.ndarray, eps_felt: np
     p_mask = region == POROUS
     void[p_mask] = porous_frac[p_mask] * eps_felt[p_mask] + (1.0 - porous_frac[p_mask])
     void[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)] = 0.45
+    void[region == GRATE] = 0.72
     return void
 
 
@@ -74,6 +76,7 @@ def _species_effective_diff(
     p_mask = region == POROUS
     d[p_mask] = porous_frac[p_mask] * d_eff_i[p_mask] + (1.0 - porous_frac[p_mask]) * d_mol_i[p_mask]
     d[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)] = 0.35 * d_mol_i[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)]
+    d[region == GRATE] = 0.65 * d_mol_i[region == GRATE]
     return np.maximum(d, 1.0e-12)
 
 

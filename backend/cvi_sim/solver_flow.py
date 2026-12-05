@@ -10,6 +10,7 @@ from .config import Config
 from .geometry import (
     CONDUCTIVE_SPACER,
     DISTRIBUTOR,
+    GRATE,
     ELECTRODE_BOT,
     ELECTRODE_TOP,
     HEATER,
@@ -66,6 +67,8 @@ def _darcy_drag(region: np.ndarray, porous_frac: np.ndarray, mu: np.ndarray, kap
     drag[p_mask] = porous_frac[p_mask] * mu[p_mask] / np.maximum(kappa_felt[p_mask], 1.0e-15)
     d_mask = (region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)
     drag[d_mask] = mu[d_mask] / 2.0e-9
+    g_mask = region == GRATE
+    drag[g_mask] = mu[g_mask] / 1.0e-8
     drag[_opaque_mask(region)] = 1.0e10
     return drag
 

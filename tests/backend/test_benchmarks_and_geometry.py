@@ -5,7 +5,7 @@ import pytest
 from backend.cvi_sim import benchmarks
 from backend.cvi_sim.benchmarks import BenchmarkRunRequest, benzinger_arrangement, run_quantitative_benchmarks
 from backend.cvi_sim.config import Config, generate_arrangement
-from backend.cvi_sim.geometry import SOLID_GRAPHITE, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
+from backend.cvi_sim.geometry import GRATE, SOLID_GRAPHITE, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 
 
 def test_auto_mode_does_not_erase_nonaxisymmetric_support_hardware():
@@ -15,10 +15,11 @@ def test_auto_mode_does_not_erase_nonaxisymmetric_support_hardware():
     assert not is_axisymmetric_case(cfg, arrangement)
 
 
-def test_3d_backend_voxelizes_grate_trays_as_solid_flow_obstacles():
+def test_3d_backend_homogenizes_grate_trays_without_erasing_posts():
     cfg = Config(layout="stack", layers=1, hours=1, macroSteps=2, gridResolution="fast", solverMode="3d")
     grid = build_3d_grid(cfg)
-    assert int((grid.region == SOLID_GRAPHITE).sum()) > 40
+    assert int((grid.region == GRATE).sum()) > 40
+    assert int((grid.region == SOLID_GRAPHITE).sum()) > 0
     assert float(grid.solid_frac.sum()) > 100.0
 
 
