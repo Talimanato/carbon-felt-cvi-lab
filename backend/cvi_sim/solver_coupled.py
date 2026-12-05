@@ -275,11 +275,32 @@ def _compute_streamlines_3d(
 
 
 def _thickness_profile_2d(
+    config: Config,
     grid: CylindricalGrid,
     rho_g_cm3: np.ndarray,
     thiele: np.ndarray,
 ) -> dict[str, Any]:
     """Sample surface-to-core axial & radial profiles on the middle layer for crusting diagnostics."""
+    if config.layout == "tube":
+        # In RZ a vertical shell is already axisymmetric; its densification gradient is radial.
+        iy_mid = int(np.argmin(np.abs(grid.y_centers)))
+        porous_r = np.where(grid.region[iy_mid, :] == POROUS)[0].astype(int).tolist()
+        if not porous_r:
+            return {"positions": [], "densities": [], "thiele": [], "crustingRatio": 1.0}
+        pos_norm = np.linspace(-1.0, 1.0, len(porous_r)).tolist() if len(porous_r) > 1 else [0.0]
+        dens = rho_g_cm3[iy_mid, porous_r].tolist()
+        thi = thiele[iy_mid, porous_r].tolist()
+        all_porous_tube = rho_g_cm3[grid.region == POROUS]
+        core_dens = float(np.percentile(all_porous_tube, 15))
+        surface_dens = float(np.percentile(all_porous_tube, 92))
+        crusting_ratio = surface_dens / max(core_dens, 1.0e-6)
+        return {
+            "positions": [round(v, 3) for v in pos_norm],
+            "densities": [round(float(d), 4) for d in dens],
+            "thiele": [round(float(t), 3) for t in thi],
+            "crustingRatio": round(crusting_ratio, 4),
+        }
+
     mid_layer = len(grid.layer_centers_m) // 2
     y_mid = grid.layer_centers_m[mid_layer]
     half_t = grid.layer_thickness_m * 0.5
@@ -320,6 +341,7 @@ def _thickness_profile_2d(
 
 
 def _thickness_profile_3d(
+    config: Config,
     grid: CartesianGrid3D,
     rho_g_cm3: np.ndarray,
     thiele: np.ndarray,
@@ -327,6 +349,33 @@ def _thickness_profile_3d(
     all_porous = rho_g_cm3[grid.region == POROUS]
     if all_porous.size == 0:
         return {"positions": [], "densities": [], "thiele": [], "crustingRatio": 1.0}
+
+    if config.layout == "tube":
+        # Vertical shells densify through their radial wall, not along the furnace axis.
+        # Sample the right-hand wall at the axial mid-plane in inner-to-outer order.
+        iy_mid = int(np.argmin(np.abs(grid.y_centers)))
+        iz_mid = int(np.argmin(np.abs(grid.z_centers)))
+        x_positive = np.where(grid.x_centers > 0.0)[0]
+        porous_x = [
+            int(ix) for ix in x_positive
+            if grid.region[iz_mid, iy_mid, int(ix)] == POROUS
+        ]
+        if not porous_x:
+            porous_x = np.where(grid.region[iz_mid, iy_mid, :] == POROUS)[0].astype(int).tolist()
+        if not porous_x:
+            return {"positions": [], "densities": [], "thiele": [], "crustingRatio": 1.0}
+        pos_norm = np.linspace(-1.0, 1.0, len(porous_x)).tolist() if len(porous_x) > 1 else [0.0]
+        dens = rho_g_cm3[iz_mid, iy_mid, porous_x].tolist()
+        thi = thiele[iz_mid, iy_mid, porous_x].tolist()
+        core_dens = float(np.percentile(all_porous, 15))
+        surface_dens = float(np.percentile(all_porous, 92))
+        crusting_ratio = surface_dens / max(core_dens, 1.0e-6)
+        return {
+            "positions": [round(v, 3) for v in pos_norm],
+            "densities": [round(float(d), 4) for d in dens],
+            "thiele": [round(float(t), 3) for t in thi],
+            "crustingRatio": round(crusting_ratio, 4),
+        }
 
     mid_layer = len(grid.layer_centers_m) // 2
     y_mid = grid.layer_centers_m[mid_layer]
@@ -637,16 +686,16 @@ def run_simulation(
 
         if use_rz:
             streamlines_stages.append(_compute_streamlines_2d(config, grid, flow_curr.ur, flow_curr.uy))
-            thickness_profiles.append(_thickness_profile_2d(grid, rho_g_curr, spec_curr.thiele))
+            thickness_profiles.append(_thickness_profile_2d(config, grid, rho_g_curr, spec_curr.thiele))
         else:
             streamlines_stages.append(_compute_streamlines_3d(config, grid, flow_curr.ux, flow_curr.uy, flow_curr.uz))
-            thickness_profiles.append(_thickness_profile_3d(grid, rho_g_curr, spec_curr.thiele))
+            thickness_profiles.append(_thickness_profile_3d(config, grid, rho_g_curr, spec_curr.thiele))
 
     # Main coupled loop: solve fields at macro step m, integrate densification over dt_macro_s
     for step_idx in range(n_macro + 1):
         _check_cancel()
         gas_props = mixture_gas_properties(T_k, p_pa, config.gas, config.carrier, config.fraction)
-        micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas)
+        micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
         if step_idx == 0:
             k0_list = micro.kappa[porous_mask]
             kappa0_val = float(np.mean(k0_list)) if k0_list.size else 1.0
@@ -678,7 +727,7 @@ def run_simulation(
             flow_prev = flow_res
             T_k = therm_res.temperature_k
             gas_props = mixture_gas_properties(T_k, p_pa, config.gas, config.carrier, config.fraction)
-            micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas)
+            micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
 
         assert em_res is not None and therm_res is not None
         _check_cancel()
@@ -775,7 +824,7 @@ def run_simulation(
             f_open_sub = np.clip((eps - EPS_CLOSED) / max(eps0 - EPS_CLOSED, 0.05), 0.0, 1.0)
             s_v_sub = np.where(
                 porous_mask,
-                (2.0 * eps / 4.5e-6) * np.sqrt(np.maximum((-np.log(np.clip(eps, EPS_CLOSED, 0.96))) * (-math.log(eps0)), 1e-12)) * (f_open_sub ** 0.35),
+                (2.0 * eps / max(config.fiberRadiusUm * 1.0e-6, 2.0e-6)) * np.sqrt(np.maximum((-np.log(np.clip(eps, EPS_CLOSED, 0.96))) * (-math.log(eps0)), 1e-12)) * (f_open_sub ** 0.35),
                 0.0,
             )
             r_c_sub = r_c_base * (s_v_sub / s_v_base)
@@ -804,7 +853,7 @@ def run_simulation(
             sub_porosities.append(por)
             sub_supplied.append(cumulative_supplied_g)
 
-            micro_sub = felt_microstructure(eps, eps0, T_k, gas_props, config.gas)
+            micro_sub = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
             sub_layer_stats.append(compute_layer_stats(rho_g_sub, temp_c_now, micro_sub.kappa, spec_res.thiele))
             th_p = spec_res.thiele[porous_mask]
             sub_diagnostics.append({
