@@ -13,6 +13,18 @@ test('free arrangement edits are clamped inside the furnace', () => {
   assert.ok(Math.abs(felt.y) <= DEFAULT.height / 2);
   assert.ok(result.issues.length >= 2);
 });
+test('oversized custom pieces are resized instead of being silently clipped by the solver', () => {
+  const objects = generateArrangement(DEFAULT);
+  const felt = objects.find(item => item.role === 'porous')!;
+  const moved = moveArrangementObject(objects, felt.id, { diameter: 1200, x: 500 });
+  const small = { ...DEFAULT, diameter: 300, height: 240 };
+  const result = constrainArrangement(moved, small);
+  const resized = result.objects.find(item => item.id === felt.id)!;
+  assert.ok((resized.diameter ?? 0) <= small.diameter);
+  assert.ok(Math.hypot(resized.x, resized.z) + (resized.diameter ?? 0) / 2 <= small.diameter / 2);
+  assert.ok(result.issues.some(issue => issue.message.includes('缩放')));
+});
+
 
 test('overlapping porous pieces are reported instead of silently accepted', () => {
   const objects = generateArrangement(DEFAULT);
