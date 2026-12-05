@@ -17,6 +17,7 @@ from .geometry import (
     build_axisymmetric_grid,
     is_axisymmetric_case,
 )
+from .calibration import simulation_validation_metadata
 from .materials import EPS_CLOSED, R_GAS, RHO_PYC, felt_microstructure, mixture_gas_properties
 from .runtime import SimulationCancelledError
 from .solver_em import EMResult, solve_em_2d, solve_em_3d
@@ -933,6 +934,7 @@ def run_simulation(
         "streamlinesStages": streamlines_stages,
         "thicknessProfiles": thickness_profiles,
         "sensors": last_sensors,
+        "validation": simulation_validation_metadata(config, final_por),
         "diagnostics": {
             "pressureDropPa": round(flow_prev.pressure_drop_pa, 3),
             "massImbalancePct": round(flow_prev.mass_imbalance * 100.0, 3),

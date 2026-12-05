@@ -101,10 +101,13 @@ def _reaction_rates(
 
     k_g2 = 9.7e5 * np.exp(-175000.0 / rt)
 
-    # Heterogeneous rate velocities [m/s]
-    k_s1 = 4.5e2 * np.exp(-195000.0 / rt)
-    k_s2 = 1.6e2 * np.exp(-152000.0 / rt)
-    k_s3 = 2.8e2 * np.exp(-138000.0 / rt)
+    # Heterogeneous rate velocities [m/s]. kineticScale is a deliberately exposed
+    # single-factor calibration parameter fitted to paper-scale mass gain/density data;
+    # it does not alter gas-phase chemistry or transport properties.
+    kinetic_scale = float(np.clip(config.kineticScale, 0.02, 50.0))
+    k_s1 = kinetic_scale * 4.5e2 * np.exp(-195000.0 / rt)
+    k_s2 = kinetic_scale * 1.6e2 * np.exp(-152000.0 / rt)
+    k_s3 = kinetic_scale * 2.8e2 * np.exp(-138000.0 / rt)
 
     k_h2_ads = 1.6 * np.exp(15000.0 / rt)
     i_h2o = 1.0 / (1.0 + config.humidityPpm / 600.0)

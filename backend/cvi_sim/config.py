@@ -48,6 +48,11 @@ class Config(BaseModel):
     sensorLayout: SensorLayout = "wall"
     sensorAccuracy: float = Field(default=2.0, ge=0.1, le=10.0)
 
+    # Reduced-order kinetic calibration. A value of 1 keeps the literature-informed
+    # nominal surface kinetic constants; paper-specific mass-gain data should fit this
+    # factor instead of silently treating the nominal constants as universal truth.
+    kineticScale: float = Field(default=1.0, ge=0.02, le=50.0)
+
     # New multiphysics backend controls
     solverMode: SolverMode = "auto"
     macroSteps: int = Field(default=8, ge=2, le=16)

@@ -239,6 +239,8 @@ class SimulationRuntime:
                 "two-way-coupling",
                 "rk4-streamlines",
                 "parameter-sweep",
+                "experimental-data-calibration",
+                "literature-envelope-validation",
                 "sse-stream-cancel",
                 "lru-cache",
                 "sweep-stream",

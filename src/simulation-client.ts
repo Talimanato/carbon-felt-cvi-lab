@@ -1,6 +1,8 @@
 import SimulationWorker from '#simulation-worker';
 import type { ArrangementObject } from './arrangement';
 import type {
+  CalibrationMetric,
+  CalibrationResult,
   Config,
   Simulation,
   SimulationProgress,
@@ -159,6 +161,7 @@ function hydrateBackendSimulation(raw: any): Simulation {
     streamlinesStages: raw.streamlinesStages,
     thicknessProfiles: raw.thicknessProfiles,
     sensors: raw.sensors,
+    validation: raw.validation,
     diagnostics: raw.diagnostics,
   };
 }
@@ -349,6 +352,33 @@ export async function calculate(
     }
   }
   return calculateWorker(config, arrangement);
+}
+
+export async function runCalibration(
+  config: Config,
+  metric: CalibrationMetric,
+  rows: Array<{ timeHours: number; value: number; weight?: number }>,
+  arrangement?: ArrangementObject[],
+  signal?: AbortSignal,
+): Promise<CalibrationResult> {
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    throw new Error('离线单文件模式不支持论文数据标定，请启动 Python FVM 后端服务');
+  }
+  const points = rows.map(row => ({
+    timeHours: row.timeHours,
+    weight: row.weight ?? 1,
+    [metric]: row.value,
+  }));
+  const resp = await fetch('/api/calibrate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ config, arrangement, points, useFastSurrogate: true }),
+    signal,
+  });
+  if (!resp.ok) {
+    throw await parseApiError(resp, '论文实验数据标定失败');
+  }
+  return (await resp.json()) as CalibrationResult;
 }
 
 export async function runSweep(

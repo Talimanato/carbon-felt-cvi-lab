@@ -1,4 +1,13 @@
-import { LAYOUT_NAMES, layerCount, type Config, type Frame, type Simulation, type SweepResult } from '../model';
+import {
+  LAYOUT_NAMES,
+  layerCount,
+  type CalibrationMetric,
+  type CalibrationResult,
+  type Config,
+  type Frame,
+  type Simulation,
+  type SweepResult,
+} from '../model';
 import { escapeHtml, icon } from './dom';
 
 export interface SweepFormState {
@@ -290,6 +299,73 @@ export function sweepPanel(sweep: SweepResult | null, state: SweepFormState): st
       </div>
     </div>
     ${bodyHtml}`;
+}
+
+
+export interface CalibrationFormState {
+  metric: CalibrationMetric;
+  rawRows: string;
+  running: boolean;
+  error?: string;
+}
+
+export function calibrationPanel(result: CalibrationResult | null, state: CalibrationFormState): string {
+  const metricOptions: Array<[CalibrationMetric, string, string]> = [
+    ['massGainG', '累计增重', 'g'],
+    ['relativeMassGainPct', '相对初始质量增重', '%'],
+    ['meanDensity', '平均体积密度', 'g/cm³'],
+  ];
+  const options = metricOptions.map(([value, label, unit]) =>
+    `<option value="${value}" ${state.metric === value ? 'selected' : ''}>${label} (${unit})</option>`,
+  ).join('');
+
+  let body = `<p class="field-hint">粘贴论文或实验数据，每行 <code>时间h,数值[,权重]</code>。系统会反演单一沉积动力学系数并给出残差；它不是通用动力学常数。</p>`;
+  if (state.error) {
+    body = `<p class="form-error" role="alert">${escapeHtml(state.error)}</p>`;
+  } else if (state.running) {
+    body = '<p class="field-hint">正在执行多轮快速网格正向求解并反演动力学系数，通常需要几十秒...</p>';
+  } else if (result) {
+    const rows = result.points.map(p => `<tr>
+      <td>${p.timeHours.toFixed(1)}</td>
+      <td>${p.observedMassGainG.toFixed(2)}</td>
+      <td>${p.predictedMassGainG.toFixed(2)}</td>
+      <td class="delta">${p.massGainErrorG >= 0 ? '+' : ''}${p.massGainErrorG.toFixed(2)}</td>
+      <td>${p.relativeErrorPct.toFixed(1)}%</td>
+    </tr>`).join('');
+    const qualityLabel = result.quality === 'narrow-window-calibrated'
+      ? '窄工况窗口已标定'
+      : result.quality === 'approximate-calibrated'
+        ? '近似标定（谨慎定量）'
+        : '拟合不足（不可定量使用）';
+    body = `
+      <div class="comparison-summary"><span>拟合系数 kineticScale = <strong>${result.kineticScale.toFixed(3)}×</strong></span><span>${qualityLabel}</span></div>
+      <div class="diag-strip calibration-metrics">
+        <div><span>RMSE</span><strong>${result.rmseG.toFixed(2)} g</strong></div>
+        <div><span>平均相对误差</span><strong>${result.meanRelativeErrorPct.toFixed(1)}%</strong></div>
+        <div><span>最大相对误差</span><strong>${result.maxRelativeErrorPct.toFixed(1)}%</strong></div>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>t (h)</th><th>实验增重 g</th><th>预测增重 g</th><th>误差</th><th>相对</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+      <details class="validation-details"><summary>标定边界与不可辨识参数</summary>
+        <ul>${result.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('')}</ul>
+        <p>未拟合：${result.modelMeaning.notFitted.map(escapeHtml).join('、')}</p>
+      </details>
+      <div class="compare-actions"><button type="button" id="apply-calibration" class="button primary-action">${icon('check')}<span>应用系数并运行正向验证</span></button></div>`;
+  }
+
+  return `
+    <div class="sweep-controls calibration-controls">
+      <div class="field-grid">
+        <label class="field"><span>论文数据类型</span><select id="calibration-metric">${options}</select></label>
+      </div>
+      <label class="field calibration-data-field"><span>数据点（时间h,数值[,权重]）</span><textarea id="calibration-data" rows="5" spellcheck="false" placeholder="24,12.5\n48,22.0\n72,28.4,0.5">${escapeHtml(state.rawRows)}</textarea></label>
+      <div class="run-actions">
+        <button type="button" id="run-calibration-btn" class="button primary-action" ${state.running ? 'disabled' : ''}>${icon('chart')}<span>${state.running ? '正在标定...' : '反演动力学系数'}</span></button>
+      </div>
+    </div>
+    ${body}`;
 }
 
 export function comparison(result: Simulation, frameIndex: number, baseline: Simulation | null): string {

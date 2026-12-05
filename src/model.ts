@@ -42,6 +42,7 @@ export interface Config {
   electrodeCurrent: number;
   sensorLayout: SensorLayout;
   sensorAccuracy: number;
+  kineticScale: number;
   solverMode: SolverMode;
   macroSteps: number;
   gridResolution: GridResolution;
@@ -208,6 +209,20 @@ export interface SensorReading {
   unit: string;
 }
 
+export interface ValidationMetadata {
+  quantitativeStatus: 'single-factor-calibrated' | 'uncalibrated-nominal-model' | string;
+  kineticScale: number;
+  accuracyStatement: string;
+  literatureChecks?: Array<{
+    benchmarkId: string;
+    status: 'within-envelope' | 'below-envelope' | 'above-envelope' | string;
+    finalPorosityPct: number;
+    expectedRangePct: [number, number];
+    caveat: string;
+  }>;
+  requiredForPaperReproduction: string[];
+}
+
 export interface Simulation {
   engine?: 'python-fvm-coupled' | 'worker-reduced';
   solverModeUsed?: 'axisymmetric' | '3d';
@@ -223,6 +238,7 @@ export interface Simulation {
   streamlinesStages?: number[][][][];
   thicknessProfiles?: ThicknessProfile[];
   sensors?: SensorReading[];
+  validation?: ValidationMetadata;
   diagnostics?: SimulationDiagnostics;
 }
 
@@ -260,6 +276,40 @@ export interface SweepResult {
   points: SweepPoint[];
 }
 
+export type CalibrationMetric = 'massGainG' | 'relativeMassGainPct' | 'meanDensity';
+
+export interface CalibrationPointResult {
+  timeHours: number;
+  metric: CalibrationMetric;
+  observedMassGainG: number;
+  predictedMassGainG: number;
+  massGainErrorG: number;
+  relativeErrorPct: number;
+  observedMeanDensity?: number | null;
+  predictedMeanDensity: number;
+  weight: number;
+}
+
+export interface CalibrationResult {
+  status: string;
+  kineticScale: number;
+  quality: 'narrow-window-calibrated' | 'approximate-calibrated' | 'poor-fit-do-not-use-quantitatively' | string;
+  objective: number;
+  rmseG: number;
+  maeG: number;
+  meanRelativeErrorPct: number;
+  maxRelativeErrorPct: number;
+  evaluations: Array<{ scale: number; cost: number; elapsedMs: number }>;
+  points: CalibrationPointResult[];
+  calibratedConfig: Config;
+  modelMeaning: {
+    fittedParameter: string;
+    notFitted: string[];
+    validity: string;
+  };
+  warnings: string[];
+}
+
 export interface SimulationProgress {
   step: number;
   totalSteps: number;
@@ -279,7 +329,7 @@ export const DEFAULT: Config = {
   temperature: 1050, pressure: 10, hours: 60,
   gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance',
   coilCurrent: 350, coilFrequency: 20, electrodeCurrent: 80,
-  sensorLayout: 'wall', sensorAccuracy: 2,
+  sensorLayout: 'wall', sensorAccuracy: 2, kineticScale: 1,
   solverMode: 'auto', macroSteps: 8, gridResolution: 'standard',
 };
 
@@ -372,7 +422,7 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   fraction: [0, 100], flow: [0.5, 20], temperature: [800, 1300],
   pressure: [1, 100], hours: [0, 200], gravity: [0, 20], humidityPpm: [0, 5000],
   coilCurrent: [0, 1200], coilFrequency: [1, 100], electrodeCurrent: [0, 500], sensorAccuracy: [0.1, 10],
-  macroSteps: [2, 16],
+  kineticScale: [0.02, 50], macroSteps: [2, 16],
 };
 
 export function validateConfig(value: unknown): Config {
@@ -561,7 +611,7 @@ export function simulate(input: Config): Simulation {
         const edgeAccess = cell.shape.kind === 'block' ? 0.82 + 0.18 * Math.hypot(cell.x, cell.z) / radius
           : 0.62 + 0.38 * (cell.ring + 1) / bands;
         const exposure = cell.volume / pathVolumes[pathIndex];
-        const reaction = 0.48 * activation * gasActivity * carrierFactor * residenceFactor
+        const reaction = config.kineticScale * 0.48 * activation * gasActivity * carrierFactor * residenceFactor
           * edgeAccess * access * spacing * relativePores ** 2 * exposure;
         concentrations[index] = inlet > 0 ? Math.min(inletFraction, inletFraction * (available / inlet)) : inletFraction;
         const capacity = Math.max(0, (SOLID_DENSITY - density) * cell.volume);
