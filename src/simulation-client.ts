@@ -116,6 +116,8 @@ function hydrateBackendSimulation(raw: any): Simulation {
   return {
     engine: 'python-fvm-coupled',
     solverModeUsed: raw.solverModeUsed,
+    solverWarnings: Array.isArray(raw.solverWarnings) ? raw.solverWarnings : [],
+    solverReductions: Array.isArray(raw.solverReductions) ? raw.solverReductions : [],
     elapsedMs: raw.elapsedMs,
     config: raw.config,
     cells: raw.cells ?? [],

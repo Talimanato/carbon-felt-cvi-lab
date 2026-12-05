@@ -239,6 +239,8 @@ export interface ValidationMetadata {
 export interface Simulation {
   engine?: 'python-fvm-coupled' | 'worker-reduced';
   solverModeUsed?: 'axisymmetric' | '3d';
+  solverWarnings?: string[];
+  solverReductions?: Array<{ id: string; kind: string; role: string; shape: string }>;
   elapsedMs?: number;
   config: Config;
   cells: Cell[];
