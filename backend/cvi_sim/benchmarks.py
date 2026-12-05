@@ -27,7 +27,20 @@ def benzinger_arrangement() -> list[ArrangementObject]:
             z=0.0,
             diameter=36.0,
             thickness=20.0,
-        )
+        ),
+        ArrangementObject(
+            id="benzinger-radial-seal",
+            kind="baffle",
+            shape="annulus",
+            role="solid",
+            material="graphite",
+            x=0.0,
+            y=0.0,
+            z=0.0,
+            diameter=40.0,
+            innerDiameter=36.0,
+            height=24.0,
+        ),
     ]
 
 
@@ -175,6 +188,8 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float) -> tuple[list
 def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
     kinetic_scale = req.kineticScale
     scale_trials: list[dict[str, float]] = []
+    if req.fitSharedScale and req.caseIds and len(req.caseIds) < 3:
+        raise ValueError("共享跨工况拟合必须同时包含三个 Benzinger 端点；单端点请关闭 fitSharedScale")
     if req.fitSharedScale:
         # Shared-scale cross-validation: one coefficient must simultaneously explain all
         # Benzinger endpoint cases. This deliberately avoids the overfitting caused by

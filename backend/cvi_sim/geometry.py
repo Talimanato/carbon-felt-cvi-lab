@@ -195,6 +195,23 @@ def build_axisymmetric_grid(
         region[mask] = POROUS
         owner_layer[mask] = layer_idx
 
+    # Axisymmetric solid annular shells/sleeves supplied in the arrangement.
+    for item in objects:
+        if item.role != "solid" or item.shape != "annulus" or item.height is None:
+            continue
+        r_out_s = (item.diameter or 0.0) / 2000.0
+        r_in_s = (item.innerDiameter or 0.0) / 2000.0
+        y0s = item.y / 1000.0
+        h_half = item.height / 2000.0
+        shell_mask = (
+            (np.abs(y_centers - y0s) <= h_half)[:, None]
+            & (r_centers >= r_in_s)[None, :]
+            & (r_centers <= r_out_s)[None, :]
+            & (region != POROUS)
+        )
+        region[shell_mask] = SOLID_GRAPHITE
+        solid_frac[shell_mask] = 1.0
+
     # Mode-specific furnace hardware
     load_h_m = loading_height(config) / 1000.0
     if config.heatingMode == "resistance":
@@ -215,8 +232,8 @@ def build_axisymmetric_grid(
         solid_frac[heater_mask] = 1.0
     elif config.heatingMode == "induction":
         # Graphite susceptor sleeve near inner wall, outside the load
-        r_sus_in = max(r_load_m + max(dr, 0.008), r_furnace - max(3.0 * dr, 0.026))
-        r_sus_out = min(r_furnace - dr * 0.4, r_sus_in + max(dr * 1.5, 0.014))
+        r_sus_in = max(r_load_m + max(dr, min(0.008, 0.12 * r_furnace)), r_furnace - max(3.0 * dr, min(0.026, 0.32 * r_furnace)))
+        r_sus_out = min(r_furnace - dr * 0.4, r_sus_in + max(dr * 1.5, min(0.014, 0.20 * r_furnace)))
         sus_r_mask = (r_centers >= r_sus_in) & (r_centers <= r_sus_out)
         if not np.any(sus_r_mask):
             ir_s = max(1, nr - 2)
@@ -336,7 +353,7 @@ def _horizontal_mask_3d(
         inside = radial <= outer + bar
         ring_hit = (np.abs(radial - outer) <= bar) | ((inner > 0.0) & (np.abs(radial - inner) <= bar))
         coverage = np.where(ring_hit & inside, 0.75, 0.0)
-        spokes = item.spokes or 6
+        spokes = int(np.clip(item.spokes or 6, 1, 64))
         for spoke in range(spokes):
             angle = spoke * math.pi * (2.0 if inner > 0.0 else 1.0) / spokes
             along = lx * math.cos(angle) + lz * math.sin(angle)
