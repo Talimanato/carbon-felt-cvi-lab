@@ -134,7 +134,10 @@ export function generateEngineeringReportHtml(
     ? `<section class="card">
         <h2>定量可信度与标定状态</h2>
         <div class="cfg-grid">
-          <div class="cfg-row"><span>定量状态</span><strong>${escapeHtml(result.validation.quantitativeStatus)}</strong></div>
+          <div class="cfg-row"><span>定量状态</span><strong>${escapeHtml(
+            result.validation.quantitativeStatus === 'single-factor-calibrated' ? '单参数实验标定'
+              : result.validation.quantitativeStatus === 'manual-adjusted-unvalidated' ? '手动调参，未验证'
+                : '未标定名义模型')}</strong></div>
           <div class="cfg-row"><span>沉积动力学系数</span><strong>${result.validation.kineticScale.toFixed(3)}×</strong></div>
         </div>
         <p>${escapeHtml(result.validation.accuracyStatement)}</p>

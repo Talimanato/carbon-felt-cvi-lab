@@ -425,11 +425,14 @@ function updateDiagnosticsStrip(): void {
         storedConfig.heatingMode === 'ecvi' && d.emApplicable
           ? ` · U=${d.ecviVoltageV.toFixed(1)}V · R=${d.ecviResistanceOhm.toFixed(3)}Ω`
           : '';
-      const validationTag = result?.validation?.quantitativeStatus === 'single-factor-calibrated'
-        ? ` · 标定系数 ${result.validation.kineticScale.toFixed(2)}×`
-        : result?.validation
-          ? ' · 未标定，定量仅趋势'
-          : '';
+      const qStatus = result?.validation?.quantitativeStatus;
+      const validationTag = qStatus === 'single-factor-calibrated'
+        ? ` · 标定系数 ${result!.validation!.kineticScale.toFixed(2)}×`
+        : qStatus === 'manual-adjusted-unvalidated'
+          ? ' · 手动调参，未验证'
+          : result?.validation
+            ? ' · 未标定，定量仅趋势'
+            : '';
       convEl.textContent = `${base}${ecviSuffix}${validationTag}`;
       if (result?.validation?.accuracyStatement) convEl.title = result.validation.accuracyStatement;
       convEl.classList.toggle('is-ok', d.converged !== false);
@@ -522,10 +525,19 @@ function bindCalibrationEvents(): void {
 
   document.querySelector<HTMLButtonElement>('#apply-calibration')?.addEventListener('click', () => {
     if (!calibrationResult) return;
-    const cfg = validateConfig(calibrationResult.calibratedConfig);
-    applyConfigState(cfg, arrangement.map(o => ({ ...o })));
-    toast(`已应用标定系数 ${calibrationResult.kineticScale.toFixed(3)}×，正在执行正向验证`);
-    startSimulation();
+    try {
+      const current = readConfig();
+      const cfg = validateConfig({
+        ...current,
+        kineticScale: calibrationResult.kineticScale,
+        kineticScaleSource: 'calibrated',
+      });
+      applyConfigState(cfg, arrangement.map(o => ({ ...o })));
+      toast(`已应用标定系数 ${calibrationResult.kineticScale.toFixed(3)}×，正在按当前网格执行正向验证`);
+      startSimulation();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '当前工况无效，无法应用标定系数');
+    }
   });
 
   runBtn?.addEventListener('click', async () => {
@@ -742,6 +754,10 @@ function applyConfigState(
 
 function onFormChanged(ev?: Event): void {
   if (ev?.target instanceof HTMLElement && ev.target.id === 'process-recipe') return;
+  if (ev?.target instanceof HTMLInputElement && ev.target.name === 'kineticScale') {
+    const provenance = element<HTMLFormElement>('#config-form').elements.namedItem('kineticScaleSource') as HTMLInputElement | null;
+    if (provenance) provenance.value = 'manual';
+  }
   formRevision++;
   const recipeSel = document.querySelector<HTMLSelectElement>('#process-recipe');
   if (recipeSel) recipeSel.value = '';

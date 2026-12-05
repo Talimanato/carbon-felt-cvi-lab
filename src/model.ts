@@ -9,6 +9,7 @@ export type HeatingMode = 'resistance' | 'induction' | 'ecvi';
 export type SensorLayout = 'none' | 'wall' | 'load' | 'distributed';
 export type SolverMode = 'auto' | 'axisymmetric' | '3d';
 export type GridResolution = 'fast' | 'standard' | 'fine';
+export type KineticScaleSource = 'nominal' | 'manual' | 'calibrated';
 export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4';
 
 export interface Config {
@@ -43,6 +44,7 @@ export interface Config {
   sensorLayout: SensorLayout;
   sensorAccuracy: number;
   kineticScale: number;
+  kineticScaleSource: KineticScaleSource;
   solverMode: SolverMode;
   macroSteps: number;
   gridResolution: GridResolution;
@@ -210,8 +212,9 @@ export interface SensorReading {
 }
 
 export interface ValidationMetadata {
-  quantitativeStatus: 'single-factor-calibrated' | 'uncalibrated-nominal-model' | string;
+  quantitativeStatus: 'single-factor-calibrated' | 'uncalibrated-nominal-model' | 'manual-adjusted-unvalidated' | string;
   kineticScale: number;
+  kineticScaleSource?: KineticScaleSource;
   accuracyStatement: string;
   literatureChecks?: Array<{
     benchmarkId: string;
@@ -329,7 +332,7 @@ export const DEFAULT: Config = {
   temperature: 1050, pressure: 10, hours: 60,
   gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance',
   coilCurrent: 350, coilFrequency: 20, electrodeCurrent: 80,
-  sensorLayout: 'wall', sensorAccuracy: 2, kineticScale: 1,
+  sensorLayout: 'wall', sensorAccuracy: 2, kineticScale: 1, kineticScaleSource: 'nominal',
   solverMode: 'auto', macroSteps: 8, gridResolution: 'standard',
 };
 
@@ -446,7 +449,8 @@ export function validateConfig(value: unknown): Config {
     || !['resistance', 'induction', 'ecvi'].includes(config.heatingMode)
     || !['none', 'wall', 'load', 'distributed'].includes(config.sensorLayout)
     || !['auto', 'axisymmetric', '3d'].includes(config.solverMode)
-    || !['fast', 'standard', 'fine'].includes(config.gridResolution)) {
+    || !['fast', 'standard', 'fine'].includes(config.gridResolution)
+    || !['nominal', 'manual', 'calibrated'].includes(config.kineticScaleSource)) {
     throw new Error('工况中含有不支持的选项');
   }
   if (loadingHeight(config) * 100 > config.height * 82) {
