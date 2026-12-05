@@ -499,7 +499,12 @@ def solve_species_2d(
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
         effectiveness = terms["eta2"]
 
-        k1_eff = void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"] * i_h2_surface_activation
+        if config.gas == "propane":
+            # The CRECK active-site correction is methane-specific. Propane keeps
+            # the former effective gas-phase reversible-inhibition closure.
+            k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) / (1.0 + 2.2 * c4)
+        else:
+            k1_eff = void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"] * i_h2_surface_activation
         sink_1 = k1_eff + terms["surf1"] * kin["k_s1"]
         c1 = solve_scalar_2d(0, np.zeros((ny, nr)), sink_1, c1_in)
 
@@ -742,7 +747,12 @@ def solve_species_3d(
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
         effectiveness = terms["eta2"]
 
-        k1_eff = void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"] * i_h2_surface_activation
+        if config.gas == "propane":
+            # The CRECK active-site correction is methane-specific. Propane keeps
+            # the former effective gas-phase reversible-inhibition closure.
+            k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) / (1.0 + 2.2 * c4)
+        else:
+            k1_eff = void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"] * i_h2_surface_activation
         sink_1 = k1_eff + terms["surf1"] * kin["k_s1"]
         c1 = solve_scalar_3d(0, np.zeros((nz, ny, nx)), sink_1, c1_in, c1)
 
