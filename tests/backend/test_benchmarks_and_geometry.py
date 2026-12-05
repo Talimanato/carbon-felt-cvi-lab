@@ -6,7 +6,7 @@ import numpy as np
 from backend.cvi_sim import benchmarks
 from backend.cvi_sim.benchmarks import BenchmarkRunRequest, benzinger_arrangement, run_quantitative_benchmarks
 from backend.cvi_sim.config import ArrangementObject, Config, generate_arrangement
-from backend.cvi_sim.geometry import GAS, GRATE, HEATER, SOLID_GRAPHITE, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
+from backend.cvi_sim.geometry import GAS, GRATE, HEATER, SOLID_GRAPHITE, SUSCEPTOR, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 
 
 def test_auto_mode_does_not_erase_nonaxisymmetric_support_hardware():
@@ -71,6 +71,58 @@ def test_annular_heater_wall_preserves_open_bore():
     center_iz = int(np.argmin(np.abs(grid.z_centers)))
     mid_y = grid.region.shape[1] // 2
     assert grid.region[center_iz, mid_y, center_ix] == GAS
+
+
+def test_annular_heater_wall_is_closed_in_horizontal_plane():
+    from collections import deque
+
+    cfg = Config(diameter=80.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="standard", solverMode="3d")
+    wall = ArrangementObject(
+        id="closed-wall", kind="heater-tube", shape="annulus", role="heater", material="graphite",
+        x=0.0, y=0.0, z=0.0, diameter=60.0, innerDiameter=58.0, height=60.0,
+    )
+    grid = build_3d_grid(cfg, [wall])
+    iy = grid.region.shape[1] // 2
+    passable = grid.region[:, iy, :] == GAS
+    nz, nx = passable.shape
+    center = (nz // 2, nx // 2)
+    seen = np.zeros_like(passable)
+    queue = deque([center])
+    seen[center] = True
+    while queue:
+        iz, ix = queue.popleft()
+        for dz, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            jz, jx = iz + dz, ix + dx
+            if 0 <= jz < nz and 0 <= jx < nx and passable[jz, jx] and not seen[jz, jx]:
+                seen[jz, jx] = True
+                queue.append((jz, jx))
+    xs = (np.arange(nx) + 0.5) * cfg.diameter / nx - cfg.diameter / 2.0
+    zs = (np.arange(nz) + 0.5) * cfg.diameter / nz - cfg.diameter / 2.0
+    pz, px = np.meshgrid(zs, xs, indexing="ij")
+    assert not np.any(seen & (np.hypot(px, pz) > 30.0))
+
+
+def test_small_induction_furnace_keeps_susceptor_inside_wall():
+    cfg = Config(
+        diameter=30.0, height=100.0, layout="single", layers=1, thickness=20.0,
+        heatingMode="induction", gridResolution="fast", solverMode="3d", hours=0.0, macroSteps=2,
+    )
+    grid = build_3d_grid(cfg)
+    assert int((grid.region == SUSCEPTOR).sum()) > 0
+
+
+def test_tang_holder_walls_are_not_deleted_by_felt_on_fast_grid():
+    cfg = Config(diameter=50.0, height=100.0, layout="single", layers=1, thickness=20.0, hours=0.0, macroSteps=2, gridResolution="fast", solverMode="3d")
+    from backend.cvi_sim.benchmarks import tang_arrangement
+    grid = build_3d_grid(cfg, tang_arrangement(cfg))
+    assert int((grid.region == SOLID_GRAPHITE).sum()) > 600
+
+
+def test_blocked_inlet_fails_instead_of_reporting_zero_feed_convergence():
+    from backend.cvi_sim.solver_coupled import run_simulation
+    cfg = Config(height=80.0, layout="single", layers=1, thickness=65.0, gridResolution="fast", solverMode="3d", hours=0.01, macroSteps=2)
+    with pytest.raises(ValueError, match="进气口完全"):
+        run_simulation(cfg)
 
 
 def test_vertical_tube_layout_volume_and_solver_mode_are_three_dimensional():
@@ -163,6 +215,24 @@ def test_flow_sensitivity_range_includes_nominal_prediction(monkeypatch):
     assert 1.0 in factors
     nominal = next(row["finalPorosityPct"] for row in case["factorResults"] if row["flowMultiplier"] == 1.0)
     assert min(case["finalPorosityRangePct"]) <= nominal <= max(case["finalPorosityRangePct"])
+
+
+def test_tang_flow_sensitivity_uses_actual_half_flow(monkeypatch):
+    seen_flows = []
+
+    def fake_runner(config, arrangement):
+        seen_flows.append(config.flow)
+        return {
+            "solverModeUsed": "3d",
+            "frames": [{"time": 0.0, "porosity": 93.0, "mean": 0.12, "gain": 0.0}, {"time": 120.0, "porosity": 24.0, "mean": 1.66, "gain": 1.0}],
+        }
+
+    monkeypatch.setattr(benchmarks, "run_simulation", fake_runner)
+    run_quantitative_benchmarks(
+        BenchmarkRunRequest(caseIds=["tang2018-felt-transient"], gridResolution="fast", macroSteps=2, fitSharedScale=False)
+    )
+    assert min(seen_flows) == pytest.approx(0.25)
+    assert max(seen_flows) == pytest.approx(0.75)
 
 
 def test_eccentric_ports_are_three_dimensional_and_custom_sensors_are_used():
