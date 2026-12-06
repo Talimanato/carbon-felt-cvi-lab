@@ -1136,19 +1136,6 @@ export class FurnaceScene {
 
   setCutaway(cutaway: boolean): void {
     this.cutaway = cutaway;
-    if (cutaway && this.sliceAxis === 'none') {
-      this.sliceAxis = 'xy';
-      this.sliceOffset = 0;
-    } else if (!cutaway && this.sliceAxis === 'xy' && Math.abs(this.sliceOffset) < 1e-4) {
-      if (
-        this.lastMode !== 'pressure' &&
-        this.lastMode !== 'temperature' &&
-        this.lastMode !== 'flow' &&
-        this.lastMode !== 'magnetic'
-      ) {
-        this.sliceAxis = 'none';
-      }
-    }
     this.applyCutawayState();
     this.rebuildSlicePlane();
     this.updateSliceTexture();

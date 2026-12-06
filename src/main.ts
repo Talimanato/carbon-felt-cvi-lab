@@ -1520,7 +1520,6 @@ element('#cutaway').addEventListener('click', () => {
   const btn = element('#cutaway');
   btn.classList.toggle('is-active', cutaway);
   btn.setAttribute('aria-pressed', String(cutaway));
-  scene?.setCutaway(cutaway);
   if (cutaway && sliceAxis === 'none') {
     sliceAxis = 'xy';
     sliceOffset = 0;
@@ -1536,6 +1535,8 @@ element('#cutaway').addEventListener('click', () => {
       sliceOffsetSlider.hidden = true;
     }
   }
+  scene?.setCutaway(cutaway);
+  scene?.setSlice(sliceAxis, sliceOffset);
 });
 
 const cameraPresetSelect = element<HTMLSelectElement>('#camera-preset');
