@@ -40,6 +40,7 @@ import {
 import { colormapCssGradient, type ColormapName } from './scene-textures';
 import { generateArrangement, type ArrangementObject } from './arrangement';
 import {
+  arrangementPositionFits,
   constrainArrangement,
   MAX_ARRANGEMENT_VALUE,
   moveArrangementObject,
@@ -1452,23 +1453,23 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-place]'
     flushPendingFormChange();
     const target = button.dataset.place as 'object' | 'sensor' | 'inlet' | 'outlet';
     let surface: PlacementSurface;
-    let apply: (point: SpatialPoint) => void;
+    let apply: (point: SpatialPoint) => void | false;
     let camera: CameraPreset;
     let instruction: string;
     if (target === 'object' || target === 'sensor') {
-      const item = target === 'object'
-        ? arrangement.find(object => object.id === selectedObjectId)
-        : storedConfig.sensorPoints[selectedSensorIndex];
+      const object = target === 'object'
+        ? effectiveArrangementFor(storedConfig).find(item => item.id === selectedObjectId) : undefined;
+      const item = target === 'object' ? object : storedConfig.sensorPoints[selectedSensorIndex];
       if (!item) return;
       const axis = element<HTMLSelectElement>(`#${target}-placement-plane`).value as keyof SpatialPoint;
-      const effective = target === 'object'
-        ? effectiveArrangementFor(storedConfig).find(object => object.id === selectedObjectId) ?? item
-        : item;
-      surface = { axis, mm: effective[axis] };
+      surface = { axis, mm: item[axis] };
       camera = axis === 'y' ? 'top' : axis === 'z' ? 'front' : 'side';
-      instruction = `在炉膛内点选新位置 · 保持 ${axis.toUpperCase()} = ${Number(effective[axis].toFixed(2))} mm`;
-      apply = target === 'object'
-        ? point => applyArrangementEdit(moveArrangementObject(arrangement, selectedObjectId, { ...point, [axis]: item[axis] }))
+      instruction = `在炉膛内点选新位置 · 保持 ${axis.toUpperCase()} = ${Number(item[axis].toFixed(2))} mm`;
+      apply = object
+        ? point => {
+          if (!arrangementPositionFits(object, point, storedConfig)) return false;
+          applyArrangementEdit(moveArrangementObject(arrangement, object.id, point));
+        }
         : editSelectedSensor;
     } else {
       const inlet = target === 'inlet';
@@ -1495,11 +1496,14 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-place]'
         element('#placement-instruction').textContent = `${instruction} · 请选择炉体范围内的位置`;
         return;
       }
-      cancelPlacement();
       const round = (mm: number) => Number(mm.toFixed(2));
       const position = { x: round(point.x), y: round(point.y), z: round(point.z) };
       if ('axis' in surface) position[surface.axis] = surface.mm;
-      apply(position);
+      if (apply(position) === false) {
+        element('#placement-instruction').textContent = `${instruction} · 该位置无法容纳整个构件，请另选一点`;
+        return;
+      }
+      cancelPlacement();
     });
   });
 }
