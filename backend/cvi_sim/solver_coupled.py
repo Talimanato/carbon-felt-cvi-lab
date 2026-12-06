@@ -694,6 +694,7 @@ def run_simulation(
     sub_gains: list[float] = [0.0]
     sub_porosities: list[float] = [100.0 * eps0]
     sub_supplied: list[float] = [0.0]
+    sub_consumed: list[float] = [0.0]
     sub_layer_stats: list[list[dict[str, float]]] = []
     sub_diagnostics: list[dict[str, float]] = []
 
@@ -896,6 +897,7 @@ def run_simulation(
             sub_gains.append(gain)
             sub_porosities.append(porosity)
             sub_supplied.append(cumulative_supplied_g)
+            sub_consumed.append(cumulative_deposited_g)
         active = stage.config
         p_pa = active.pressure * 1000.0
         dt_macro_s = (stage.end - stage.start) * 3600.0
@@ -1118,6 +1120,7 @@ def run_simulation(
             sub_gains.append(gain_g)
             sub_porosities.append(por)
             sub_supplied.append(cumulative_supplied_g)
+            sub_consumed.append(cumulative_deposited_g)
 
             micro_sub = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
             sub_layer_stats.append(compute_layer_stats(rho_g_sub, temp_c_now, micro_sub.kappa, spec_res.thiele))
@@ -1155,12 +1158,14 @@ def run_simulation(
             gain_v = sub_gains[idx_lo] * (1 - alpha) + sub_gains[idx_hi] * alpha
             por_v = sub_porosities[idx_lo] * (1 - alpha) + sub_porosities[idx_hi] * alpha
             sup_v = sub_supplied[idx_lo] * (1 - alpha) + sub_supplied[idx_hi] * alpha
+            consumed_v = sub_consumed[idx_lo] * (1 - alpha) + sub_consumed[idx_hi] * alpha
         else:
             mean_v = sub_means[0]
             unif_v = sub_uniformities[0]
             gain_v = sub_gains[0]
             por_v = sub_porosities[0]
             sup_v = sub_supplied[0]
+            consumed_v = sub_consumed[0]
 
         frames.append({
             "time": round(target_t, 4),
@@ -1171,7 +1176,7 @@ def run_simulation(
             "uniformity": float(unif_v),
             "gain": float(gain_v),
             "porosity": float(por_v),
-            "consumedCarbon": float(gain_v),
+            "consumedCarbon": float(consumed_v),
             "suppliedCarbon": float(sup_v),
             "layerStats": sub_layer_stats[nearest],
             "diagnostics": sub_diagnostics[nearest],
