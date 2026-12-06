@@ -42,6 +42,7 @@ import { generateArrangement, type ArrangementObject } from './arrangement';
 import {
   arrangementPositionFits,
   constrainArrangement,
+  copyArrangementHeight,
   MAX_ARRANGEMENT_VALUE,
   moveArrangementObject,
   sanitizeArrangement,
@@ -1304,12 +1305,17 @@ element('#arrangement-add').addEventListener('click', () => {
 element('#arrangement-copy').addEventListener('click', () => {
   const item = arrangement.find(object => object.id === selectedObjectId);
   if (!item) return;
+  const effective = effectiveArrangementFor(storedConfig).find(object => object.id === item.id);
+  if (!effective) return;
+  const y = copyArrangementHeight(effective, storedConfig);
+  if (y === undefined) {
+    toast('炉膛高度不足，无法在选中构件上方或下方放入副本');
+    return;
+  }
   const id = nextArrangementId(item.kind);
   selectedObjectId = id;
-  const step = Math.max(5, item.thickness ?? item.height ?? 0) + 5;
-  const shift = item.y + step + (item.thickness ?? item.height ?? 0) / 2 > storedConfig.height / 2 ? -step : step;
   const label = `${(item.label || KIND_NAMES[item.kind]).slice(0, 36)} 副本`;
-  applyArrangementEdit([...arrangement, { ...item, id, label, y: item.y + shift }]);
+  applyArrangementEdit([...arrangement, { ...item, id, label, y }]);
 });
 element('#arrangement-remove').addEventListener('click', () => {
   applyArrangementEdit(arrangement.filter(object => object.id !== selectedObjectId));
