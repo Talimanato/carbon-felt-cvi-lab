@@ -762,6 +762,30 @@ def run_simulation(
     cumulative_deposited_g = 0.0
     last_sensors: list[dict[str, Any]] = []
 
+    def record_frame_diagnostics(rho_g, temp_c, kappa, carbon_efficiency, *, replace_last=False):
+        layer_stats = compute_layer_stats(rho_g, temp_c, kappa, spec_res.thiele)
+        th_p = spec_res.thiele[porous_mask]
+        effectiveness = spec_res.effectiveness
+        diagnostics = {
+            "pressureDropPa": flow_prev.pressure_drop_pa,
+            "massImbalance": flow_prev.mass_imbalance,
+            "reynolds": flow_prev.reynolds_number,
+            "carbonEfficiency": carbon_efficiency * 100.0,
+            "meanThiele": float(np.mean(th_p)) if th_p.size else 0.0,
+            "maxThiele": float(np.max(th_p)) if th_p.size else 0.0,
+            "feltMeanTempC": therm_res.felt_mean_c,
+            "feltDeltaTempC": therm_res.felt_delta_c,
+            "thermalPowerKw": therm_res.thermal_power_w / 1000.0,
+            "emPowerKw": em_res.power_w / 1000.0,
+            "meanSubgridEffectiveness": float(np.mean(effectiveness[porous_mask])) if effectiveness is not None and th_p.size else 1.0,
+        }
+        if replace_last:
+            sub_layer_stats[-1] = layer_stats
+            sub_diagnostics[-1] = diagnostics
+        else:
+            sub_layer_stats.append(layer_stats)
+            sub_diagnostics.append(diagnostics)
+
     def project_to_3d(field: np.ndarray, outside_val: float = 0.0) -> np.ndarray:
         if use_rz:
             return _bilinear_rz_to_3d(field, grid, nx_exp, ny_exp, nz_exp, outside_val=outside_val)
@@ -890,6 +914,7 @@ def run_simulation(
             allocation_thiele = None
             stage_operations.append({"timeHours": stage.start, "flipped": stage.flip,
                                      "stripDepthMm": stage.strip_depth_mm, "removedG": removed_g})
+        if stage.discontinuity:
             mean, uniformity, gain, porosity = compute_scalar_summary(rho_felt_kg / 1000)
             sub_times.append(stage.start)
             sub_means.append(mean)
@@ -992,22 +1017,10 @@ def run_simulation(
             "imbalanceG": cumulative_supplied_g - cumulative_outlet_g - cumulative_deposited_g,
         })
 
-        if step_idx == 0 or stage.flip or stage.strip_depth_mm:
-            sub_layer_stats.append(compute_layer_stats(rho_g_now, temp_c_now, micro.kappa, spec_res.thiele))
-            th_p = spec_res.thiele[porous_mask]
-            sub_diagnostics.append({
-                "pressureDropPa": flow_prev.pressure_drop_pa,
-                "massImbalance": flow_prev.mass_imbalance,
-                "reynolds": flow_prev.reynolds_number,
-                "carbonEfficiency": stage_species.carbon_efficiency * 100.0,
-                "meanThiele": float(np.mean(th_p)) if th_p.size else 0.0,
-                "maxThiele": float(np.max(th_p)) if th_p.size else 0.0,
-                "feltMeanTempC": therm_res.felt_mean_c,
-                "feltDeltaTempC": therm_res.felt_delta_c,
-                "thermalPowerKw": therm_res.thermal_power_w / 1000.0,
-                "emPowerKw": em_res.power_w / 1000.0,
-                "meanSubgridEffectiveness": float(np.mean((spec_res.effectiveness if spec_res.effectiveness is not None else np.ones_like(spec_res.thiele))[porous_mask])) if np.any(porous_mask) else 1.0,
-            })
+        record_frame_diagnostics(
+            rho_g_now, temp_c_now, micro.kappa, stage_species.carbon_efficiency,
+            replace_last=step_idx > 0 and not stage.discontinuity,
+        )
 
         record_stage(stage_t, micro, em_res, flow_prev, therm_res, stage_species, rho_felt_kg, eps, allocation_thiele)
         allocation_thiele = (spec_res.thiele_allocation if spec_res.thiele_allocation is not None else spec_res.thiele).copy()
@@ -1057,8 +1070,6 @@ def run_simulation(
             })
 
         if step_idx >= n_macro or config.hours <= 0.0:
-            if two_scale:
-                sub_diagnostics[-1]["carbonEfficiency"] = stage_species.carbon_efficiency * 100.0
             break
         if stage.ramp_endpoint:
             continue
@@ -1129,27 +1140,11 @@ def run_simulation(
             sub_consumed.append(cumulative_deposited_g)
 
             micro_sub = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
-            sub_layer_stats.append(compute_layer_stats(rho_g_sub, temp_c_now, micro_sub.kappa, spec_res.thiele))
-            th_p = spec_res.thiele[porous_mask]
-            sub_diagnostics.append({
-                "pressureDropPa": flow_prev.pressure_drop_pa,
-                "massImbalance": flow_prev.mass_imbalance,
-                "reynolds": flow_prev.reynolds_number,
-                "carbonEfficiency": (
-                    step_mass_g / max(inlet_c_rate_g_s * dt_sub, 1e-20)
-                    if two_scale and dt_sub > 0 else stage_species.carbon_efficiency
-                ) * 100.0,
-                "meanThiele": float(np.mean(th_p)) if th_p.size else 0.0,
-                "maxThiele": float(np.max(th_p)) if th_p.size else 0.0,
-                "feltMeanTempC": therm_res.felt_mean_c,
-                "feltDeltaTempC": therm_res.felt_delta_c,
-                "thermalPowerKw": therm_res.thermal_power_w / 1000.0,
-                "emPowerKw": em_res.power_w / 1000.0,
-                "meanSubgridEffectiveness": float(np.mean((spec_res.effectiveness if spec_res.effectiveness is not None else np.ones_like(spec_res.thiele))[porous_mask])) if np.any(porous_mask) else 1.0,
-            })
+            efficiency = (step_mass_g / max(inlet_c_rate_g_s * dt_sub, 1e-20)
+                          if two_scale else stage_species.carbon_efficiency)
+            record_frame_diagnostics(rho_g_sub, temp_c_now, micro_sub.kappa, efficiency)
 
-        next_stage = stages[step_idx + 1]
-        if next_stage.discontinuity:
+        if stages[step_idx + 1].discontinuity:
             # Bracket a process jump with left and right limits at the same hour.
             # The previous process conditions stay in effect up to the operation.
             record_stage(stage.end, micro_sub, em_res, flow_prev, therm_res, stage_species,

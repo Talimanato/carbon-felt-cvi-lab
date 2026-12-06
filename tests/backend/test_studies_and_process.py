@@ -84,6 +84,19 @@ def test_schedule_rejects_overridden_sweep_parameters():
                  parameter="temperature", minValue=900, maxValue=1000)
 
 
+def test_ramp_endpoint_feeds_frame_diagnostics_on_the_correct_side_of_switch():
+    cfg = Config(layout="single", solverMode="axisymmetric", gridResolution="fast",
+                 temperature=900, macroSteps=2, schedule=[
+        {"hours": 0.98, "temperature": 1200, "pressure": 10, "flow": 1, "ramp": True},
+        {"hours": 1.02, "temperature": 950, "pressure": 20, "flow": 2},
+    ])
+    result = run_simulation(cfg)
+    assert result["voxel"]["stageTimes"] == [0, 0.49, 0.98, 0.98, 2]
+    before, ramp_end, switched = (result["frames"][index] for index in (28, 29, 30))
+    assert ramp_end["layerStats"][0]["tempMean"] > before["layerStats"][0]["tempMean"]
+    assert ramp_end["diagnostics"]["feltMeanTempC"] > switched["diagnostics"]["feltMeanTempC"]
+
+
 def test_stripping_resolves_axial_and_radial_surface_distances():
     distance = _distance_to_cell_surface(np.ones((3, 7), dtype=bool), (6.0, 2.0))
     assert distance[0, 3] == 3.0
