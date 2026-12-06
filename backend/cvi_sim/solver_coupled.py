@@ -1140,9 +1140,7 @@ def run_simulation(
             sub_consumed.append(cumulative_deposited_g)
 
             micro_sub = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
-            efficiency = (step_mass_g / max(inlet_c_rate_g_s * dt_sub, 1e-20)
-                          if two_scale else stage_species.carbon_efficiency)
-            record_frame_diagnostics(rho_g_sub, temp_c_now, micro_sub.kappa, efficiency)
+            record_frame_diagnostics(rho_g_sub, temp_c_now, micro_sub.kappa, stage_species.carbon_efficiency)
 
         if stages[step_idx + 1].discontinuity:
             # Bracket a process jump with left and right limits at the same hour.
@@ -1180,6 +1178,14 @@ def run_simulation(
             sup_v = sub_supplied[0]
             consumed_v = sub_consumed[0]
 
+        frame_diagnostics = sub_diagnostics[nearest]
+        if two_scale and frames and config.hours > 0:
+            previous = frames[-1]
+            supplied = sup_v - previous["suppliedCarbon"]
+            deposited = consumed_v - previous["consumedCarbon"]
+            frame_diagnostics = {
+                **frame_diagnostics, "carbonEfficiency": 100.0 * deposited / supplied if supplied > 0 else 0.0,
+            }
         frames.append({
             "time": target_t,
             "densities": [],
@@ -1192,7 +1198,7 @@ def run_simulation(
             "consumedCarbon": float(consumed_v),
             "suppliedCarbon": float(sup_v),
             "layerStats": sub_layer_stats[nearest],
-            "diagnostics": sub_diagnostics[nearest],
+            "diagnostics": frame_diagnostics,
         })
 
     if not (np.all(np.isfinite(rho_felt_kg)) and np.all(np.isfinite(T_k))):
