@@ -262,6 +262,10 @@ class SweepRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_sweep_bounds(self) -> "SweepRequest":
+        schedule = self.config.schedule
+        if schedule and (self.parameter in {"hours", "pressure", "flow"}
+                         or (self.parameter == "temperature" and not schedule[0].ramp)):
+            raise ValueError("该参数由工艺时间表控制，请调整工艺段或选择其他扫描参数")
         if not math.isfinite(self.minValue) or not math.isfinite(self.maxValue):
             raise ValueError("扫描区间端点必须为有限数值")
         if self.minValue >= self.maxValue:
