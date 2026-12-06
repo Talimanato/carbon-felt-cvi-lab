@@ -678,6 +678,10 @@ dialog::backdrop { background: rgba(0, 7, 14, .68); backdrop-filter: blur(5px); 
   .top-actions { flex-shrink: 0; }
 }
 
+@media (max-width: 350px) {
+  .brand-mark { display: none; }
+}
+
 @media (max-height: 560px) {
   .scene-caption { display: none; }
   .control-dock { padding-block: 6px; }
