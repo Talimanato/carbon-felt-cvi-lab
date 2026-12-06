@@ -1,4 +1,4 @@
-import type { ArrangementObject } from '../arrangement.ts';
+import { generateArrangement, type ArrangementObject } from '../arrangement.ts';
 import type { Config } from '../model.ts';
 
 export interface ArrangementEditIssue { objectId: string; message: string }
@@ -104,6 +104,20 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
 
 export function moveArrangementObject(objects: ArrangementObject[], id: string, patch: Partial<ArrangementObject>): ArrangementObject[] {
   return objects.map(item => item.id === id ? { ...item, ...patch, id: item.id, kind: item.kind, role: item.role, material: item.material } : item);
+}
+
+export function updateArrangementForPreset(
+  objects: ArrangementObject[], previous: Config, next: Config,
+): ArrangementObject[] {
+  const signature = (items: ArrangementObject[]) => JSON.stringify(items.map(({ label, ...geometry }) =>
+    Object.fromEntries(Object.entries(geometry).sort(([a], [b]) => a.localeCompare(b)))));
+  if (signature(objects) !== signature(generateArrangement(previous))) return objects;
+
+  const labels = new Map(objects.map(({ id, label }) => [id, label]));
+  return generateArrangement(next).map(item => {
+    const label = labels.get(item.id);
+    return label ? { ...item, label } : item;
+  });
 }
 
 export function sanitizeArrangement(value: unknown): ArrangementObject[] | null {

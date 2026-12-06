@@ -43,6 +43,7 @@ import {
   constrainArrangement,
   moveArrangementObject,
   sanitizeArrangement,
+  updateArrangementForPreset,
 } from './physics/arrangement-edit';
 import { calculate, calculateBackground, checkBackendHealth, requestStudy, runCalibration, runLiteratureValidation, runSweep } from './simulation-client';
 import { icon, element, escapeHtml } from './ui/dom';
@@ -246,23 +247,6 @@ function arrangementKey(config: Config): string {
     config.columns,
     config.stagger,
   ]);
-}
-
-function canonicalValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalValue);
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    return Object.fromEntries(Object.keys(record).sort().map(key => [key, canonicalValue(record[key])]));
-  }
-  return value;
-}
-
-function arrangementSignature(arr: ArrangementObject[]): string {
-  return JSON.stringify(canonicalValue(arr));
-}
-
-function arrangementFollowsPreset(config: Config): boolean {
-  return arrangementSignature(arrangement) === arrangementSignature(generateArrangement(config));
 }
 
 function effectiveArrangementFor(config: Config): ArrangementObject[] {
@@ -1051,9 +1035,8 @@ function onFormChanged(ev?: Event): void {
   if (recipeSel) recipeSel.value = '';
   try {
     const cfg = readConfig();
-    const followsPreset = arrangementFollowsPreset(storedConfig);
-    if (arrangementKey(cfg) !== arrangementKey(storedConfig) && followsPreset) {
-      arrangement = generateArrangement(cfg);
+    if (arrangementKey(cfg) !== arrangementKey(storedConfig)) {
+      arrangement = updateArrangementForPreset(arrangement, storedConfig, cfg);
     }
     if (JSON.stringify(cfg) !== JSON.stringify(storedConfig)) clearCurrentResultForConfigChange();
     const prevHeating = storedConfig.heatingMode;
