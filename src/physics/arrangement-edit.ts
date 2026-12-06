@@ -36,8 +36,7 @@ export function verticalSizeOf(item: ArrangementObject): number {
   return item.thickness ?? item.height ?? 0;
 }
 
-// Validates and clamps immediate free-placement edits. This is a constraint layer, not a destructive
-// projection: invalid pieces are clamped into the furnace and reported so the UI can explain why.
+// Projects the authored geometry into the current furnace for preview and solving.
 export function constrainArrangement(objects: ArrangementObject[], config: Config): ArrangementEditResult {
   const radius = config.diameter / 2;
   const halfHeight = config.height / 2;
@@ -56,7 +55,7 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
         if (item.depth !== undefined) item.depth *= scale;
       }
       horizontal = objectRadius(item);
-      issues.push({ objectId: item.id, message: '物件水平尺寸已缩放至炉膛内' });
+      issues.push({ objectId: item.id, message: '预览和求解中的构件水平尺寸已缩放至炉膛内' });
     }
     let vertical = verticalSizeOf(item);
     const maxVertical = Math.max(1, config.height);
@@ -65,7 +64,7 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
       if (item.thickness !== undefined) item.thickness *= scale;
       else if (item.height !== undefined) item.height *= scale;
       vertical = verticalSizeOf(item);
-      issues.push({ objectId: item.id, message: '物件高度已缩放至炉膛内' });
+      issues.push({ objectId: item.id, message: '预览和求解中的构件高度已缩放至炉膛内' });
     }
     if (maxRadialExtent(item) > radius + 1e-6) {
       const centreRadius = Math.hypot(item.x, item.z);
@@ -81,12 +80,12 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
         }
         item.x *= low; item.z *= low;
       }
-      issues.push({ objectId: item.id, message: '水平位置已限制在炉膛内' });
+      issues.push({ objectId: item.id, message: '预览和求解中的构件水平位置已限制在炉膛内' });
     }
     const maxY = Math.max(0, halfHeight - vertical / 2);
     if (Math.abs(item.y) > maxY) {
       item.y = Math.sign(item.y) * maxY;
-      issues.push({ objectId: item.id, message: '高度已限制在炉膛内' });
+      issues.push({ objectId: item.id, message: '预览和求解中的构件垂直位置已限制在炉膛内' });
     }
     return item;
   });
