@@ -21,11 +21,11 @@ export interface FlowBoundary {
 }
 
 export function boundaryCoordinates(
-  grid: { nx: number; ny: number; nz: number; solid: Uint8Array },
+  grid: { nx: number; ny: number; nz: number; solid: Uint8Array; solidFraction?: Uint8Array },
   boundary: FlowBoundary,
   inlet: boolean,
 ): [number, number, number][] {
-  const { nx, ny, nz, solid } = grid;
+  const { nx, ny, nz, solid, solidFraction } = grid;
   const { axis, inletAt, rectangular } = boundary;
   const atMin = (inletAt === 'min') === inlet;
   const plane = atMin ? 0 : { x: nx, y: ny, z: nz }[axis] - 1;
@@ -50,9 +50,14 @@ export function boundaryCoordinates(
       const inward = atMin ? 1 : -1;
       while (x >= 0 && x < nx && solid[offset + x]) x += inward;
     }
-    if (x >= 0 && x < nx && !solid[offset + x]) points.push([x, y, z]);
+    // The first chamber cell is the wall face. A fixture can close it, but must not move the port inward.
+    if (x >= 0 && x < nx && !solid[offset + x] && solidFraction?.[offset + x] !== 255) points.push([x, y, z]);
   }
   return points;
+}
+
+export function boundaryPorts(grid: Parameters<typeof boundaryCoordinates>[0], boundary: FlowBoundary) {
+  return { inlet: boundaryCoordinates(grid, boundary, true), outlet: boundaryCoordinates(grid, boundary, false) };
 }
 
 export interface FlowResult {
@@ -78,6 +83,7 @@ export class LatticeBoltzmannFlow {
   readonly nz: number;
   readonly solid: Uint8Array;
   readonly porous: Uint8Array;
+  readonly solidFraction?: Uint8Array;
   private drag: Float32Array;
   private distributions: Float32Array;
   private next: Float32Array;
@@ -85,10 +91,12 @@ export class LatticeBoltzmannFlow {
   readonly density: Float32Array;
   iterations = 0;
 
-  constructor(nx: number, ny: number, nz: number, solid: Uint8Array, porous: Uint8Array, solidFraction?: Uint8Array, drag?: Float32Array) {
+  constructor(nx: number, ny: number, nz: number, solid: Uint8Array, porous: Uint8Array,
+    solidFraction?: Uint8Array, drag?: Float32Array) {
     if (solid.length !== nx * ny * nz || porous.length !== solid.length) throw new Error('流场网格标签尺寸不一致');
     this.nx = nx; this.ny = ny; this.nz = nz;
     this.solid = solid; this.porous = porous;
+    this.solidFraction = solidFraction;
     this.drag = drag ?? new Float32Array(solid.length);
     if (!drag) for (let cell = 0; cell < solid.length; cell++) {
       const obstacle = solidFraction?.[cell] ?? 0;
@@ -110,14 +118,25 @@ export class LatticeBoltzmannFlow {
     for (let q = 0; q < Q; q++) this.distributions[cell * Q + q] = equilibrium(rho, ux, uy, uz, q);
   }
 
-  applyBoundary(boundary: FlowBoundary, points = [true, false].flatMap(inlet => boundaryCoordinates(this, boundary, inlet))): void {
+  applyBoundary(boundary: FlowBoundary, ports = boundaryPorts(this, boundary)): void {
+    const { inlet, outlet } = ports;
     const sign = boundary.inletAt === 'min' ? 1 : -1;
-    // Wind-tunnel boundary: both planes carry the same directed velocity. This simple
-    // continuation boundary avoids reflecting the outlet plane back into a closed cavity.
-    const velocity = sign * boundary.inletVelocity;
-    for (const [x, y, z] of points) {
-      this.equilibriumAt(this.cellIndex(x, y, z), 1, boundary.axis === 'x' ? velocity : 0,
-        boundary.axis === 'y' ? velocity : 0, boundary.axis === 'z' ? velocity : 0);
+    // Faces normal to the same axis have equal area. The smaller opening limits flow
+    // so even a single-cell port stays within the same lattice-speed limit.
+    const flux = sign * boundary.inletVelocity * Math.min(inlet.length, outlet.length);
+    for (const points of [inlet, outlet]) {
+      const speed = flux / Math.max(1, points.length);
+      const ux = boundary.axis === 'x' ? speed : 0;
+      const uy = boundary.axis === 'y' ? speed : 0;
+      const uz = boundary.axis === 'z' ? speed : 0;
+      for (const [x, y, z] of points) {
+        const cell = this.cellIndex(x, y, z);
+        this.equilibriumAt(cell, 1, ux, uy, uz);
+        this.density[cell] = 1;
+        this.velocity[cell * 3] = ux;
+        this.velocity[cell * 3 + 1] = uy;
+        this.velocity[cell * 3 + 2] = uz;
+      }
     }
   }
 
@@ -163,12 +182,14 @@ export class LatticeBoltzmannFlow {
     this.iterations++;
   }
 
-  result(boundary: FlowBoundary): FlowResult {
+  result(boundary: FlowBoundary, ports = boundaryPorts(this, boundary)): FlowResult {
     const component = { x: 0, y: 1, z: 2 }[boundary.axis];
-    const fluxAt = (inlet: boolean) => Math.abs(boundaryCoordinates(this, boundary, inlet).reduce((total, [x, y, z]) =>
-      total + this.velocity[this.cellIndex(x, y, z) * 3 + component], 0));
-    const inlet = fluxAt(true);
-    const outlet = fluxAt(false);
+    const fluxAt = (points: ReturnType<typeof boundaryCoordinates>) => Math.abs(points.reduce((total, [x, y, z]) => {
+      const cell = this.cellIndex(x, y, z);
+      return total + this.density[cell] * this.velocity[cell * 3 + component];
+    }, 0));
+    const inlet = fluxAt(ports.inlet);
+    const outlet = fluxAt(ports.outlet);
     return { nx: this.nx, ny: this.ny, nz: this.nz, velocity: this.velocity, density: this.density,
       solid: this.solid, porous: this.porous, iterations: this.iterations,
       massImbalance: inlet > 1e-12 ? Math.abs(inlet - outlet) / inlet : 0 };

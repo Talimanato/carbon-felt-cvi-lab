@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { boundaryCoordinates, LatticeBoltzmannFlow, type FlowBoundary } from '../src/physics/lbm.ts';
+import { boundaryCoordinates, boundaryPorts, LatticeBoltzmannFlow, type FlowBoundary } from '../src/physics/lbm.ts';
 import { createSensorReadings } from '../src/physics/sensors.ts';
 import { normalizeVelocityForTransport, precursorInletValue, solveSpeciesTransport } from '../src/physics/transport.ts';
 import { boundaryForRoute, voxelizeFurnace } from '../src/physics/voxelize.ts';
@@ -74,6 +74,44 @@ test('side ports use a rectangular projected window at the cylinder wall', () =>
     assert.ok(grid.solid.slice(offset, offset + x).every(Boolean));
     assert.equal(grid.solid[offset + x], 0);
   }
+});
+
+test('unequal offline ports carry the same nonzero mass flux in the flow direction', () => {
+  const config = validateConfig({ ...DEFAULT, route: 'top', inletOpeningMm: 100, outletOpeningMm: 40 });
+  const grid = voxelizeFurnace(config, 24, 36, 24, []);
+  const boundary = boundaryForRoute(config.route, config);
+  const ports = boundaryPorts(grid, boundary);
+  const flow = new LatticeBoltzmannFlow(grid.nx, grid.ny, grid.nz, grid.solid, grid.porous, grid.solidFraction);
+  for (let i = 0; i < 10; i++) {
+    flow.step();
+    flow.applyBoundary(boundary, ports);
+  }
+  const { velocity, density, massImbalance } = flow.result(boundary, ports);
+  const flux = (points: typeof ports.inlet) => points.reduce((sum, [x, y, z]) => {
+    const cell = flow.cellIndex(x, y, z);
+    return sum + velocity[cell * 3 + 1] * density[cell];
+  }, 0);
+  assert.ok(ports.inlet.length > ports.outlet.length && ports.outlet.length > 0);
+  assert.ok(flux(ports.inlet) < 0 && flux(ports.outlet) < 0);
+  assert.ok(massImbalance < 1e-6);
+});
+
+test('fully occupied offline wall cells seal the side inlet for both flow and species', () => {
+  const config = validateConfig({ ...DEFAULT, route: 'side', inletOpeningMm: 60, inletY: 120 });
+  const boundary = boundaryForRoute(config.route, config);
+  const open = voxelizeFurnace(config, 30, 45, 30, []);
+  const grid = voxelizeFurnace(config, 30, 45, 30, [{
+    id: 'side-baffle', kind: 'baffle', shape: 'box', role: 'solid', material: 'graphite',
+    x: -280, y: 120, z: 0, rotationY: 0, width: 42, height: 160, depth: 150,
+  }]);
+  assert.ok(boundaryCoordinates(open, boundary, true).length > 0);
+  assert.deepEqual(boundaryCoordinates(grid, boundary, true), []);
+  assert.deepEqual(boundaryCoordinates(grid, boundary, false), boundaryCoordinates(open, boundary, false));
+  const flow = new LatticeBoltzmannFlow(grid.nx, grid.ny, grid.nz, grid.solid, grid.porous, grid.solidFraction);
+  flow.applyBoundary(boundary);
+  assert.ok(flow.velocity.every(value => value === 0));
+  const species = solveSpeciesTransport({ ...grid, velocity: flow.velocity }, boundary, { steps: 2 });
+  assert.equal(species.mean, 0);
 });
 
 test('named points round-trip and sample their edited voxel offline', () => {
