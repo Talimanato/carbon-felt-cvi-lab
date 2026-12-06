@@ -8,7 +8,7 @@ from dataclasses import replace
 from typing import Any, Callable, Optional
 
 import numpy as np
-from scipy.ndimage import distance_transform_edt
+from scipy.ndimage import distance_transform_edt, maximum_filter
 
 from .config import ArrangementObject, Config, generate_arrangement, layer_count
 from .geometry import (
@@ -548,6 +548,16 @@ def _evaluate_sensors(
     return readings
 
 
+def _distance_to_cell_surface(mask: np.ndarray, spacing: tuple[float, ...]) -> np.ndarray:
+    padded = np.pad(mask, 1)
+    # Mark outside centres and the faces, edges and corners of their voxels.
+    half_grid = np.zeros(tuple(2 * n - 1 for n in padded.shape), dtype=bool)
+    half_grid[(slice(None, None, 2),) * mask.ndim] = ~padded
+    outside = maximum_filter(half_grid, size=3)
+    distances = distance_transform_edt(~outside, sampling=tuple(d / 2 for d in spacing))
+    return distances[(slice(2, -2, 2),) * mask.ndim]
+
+
 def run_simulation(
     config: Config,
     arrangement: Optional[list[ArrangementObject]] = None,
@@ -637,12 +647,10 @@ def run_simulation(
         if use_rz:
             # Mirror the symmetry axis so it is not mistaken for a free surface.
             mirrored = np.concatenate([porous_mask[:, ::-1], porous_mask], axis=1)
-            distance = distance_transform_edt(np.pad(mirrored, 1), sampling=(grid.dy, grid.dr))[1:-1, grid.nr + 1:-1]
-            min_spacing = min(grid.dy, grid.dr)
+            distance = _distance_to_cell_surface(mirrored, (grid.dy, grid.dr))[:, grid.nr:]
         else:
-            distance = distance_transform_edt(np.pad(porous_mask, 1), sampling=(grid.dz, grid.dy, grid.dx))[1:-1, 1:-1, 1:-1]
-            min_spacing = min(grid.dz, grid.dy, grid.dx)
-        strip_depth_mm = np.maximum(0.0, distance - min_spacing / 2) * 1000
+            distance = _distance_to_cell_surface(porous_mask, (grid.dz, grid.dy, grid.dx))
+        strip_depth_mm = distance * 1000
 
     eps = np.where(porous_mask, eps0, 1.0)
     rho_felt_kg = np.where(porous_mask, rho0_kg, 0.0)
