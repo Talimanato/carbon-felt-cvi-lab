@@ -38,7 +38,9 @@ def test_shared_literature_scale_uses_all_endpoint_cases(monkeypatch):
         # coefficient is near 0.5 for all three cases, with different target offsets.
         target_eps = 0.1902 if config.pressure == 30.0 else (0.1453 if config.carrier == "hydrogen" else 0.1987)
         eps = max(0.08, target_eps + (config.kineticScale - 0.5) * 0.2)
-        density = 2.1 * (1.0 - eps)
+        # Same porosity-to-density basis as the benchmark target: only the closed
+        # pore volume is filled with 2.10 g/cm3 pyrocarbon on top of the fiber mass.
+        density = config.initialDensity + benchmarks.RHO_PYC * (0.88 - eps)
         return {
             "solverModeUsed": "axisymmetric",
             "frames": [{"porosity": eps * 100.0, "mean": density, "gain": 100.0 * config.kineticScale}],
