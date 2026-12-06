@@ -1057,6 +1057,8 @@ def run_simulation(
             })
 
         if step_idx >= n_macro or config.hours <= 0.0:
+            if two_scale:
+                sub_diagnostics[-1]["carbonEfficiency"] = stage_species.carbon_efficiency * 100.0
             break
 
         # Sub-step integration of densification over dt_macro_s with adaptive S_v(eps) feedback
@@ -1069,7 +1071,7 @@ def run_simulation(
         for sub in range(n_sub):
             cumulative_supplied_g += inlet_c_rate_g_s * dt_sub
             step_outlet_g = spec_res.outlet_c_flux * rate_factor * dt_sub
-            sub_t = stage_t + ((sub + 1) / n_sub) * (stage.end - stage.start)
+            sub_t = stage.end if sub + 1 == n_sub else stage_t + ((sub + 1) / n_sub) * (stage.end - stage.start)
 
             # Re-evaluate the same literature-derived surface-area curve used by the
             # species solve as porosity drops during the macro step.
@@ -1143,6 +1145,12 @@ def run_simulation(
                 "emPowerKw": em_res.power_w / 1000.0,
                 "meanSubgridEffectiveness": float(np.mean((spec_res.effectiveness if spec_res.effectiveness is not None else np.ones_like(spec_res.thiele))[porous_mask])) if np.any(porous_mask) else 1.0,
             })
+
+        if stages[step_idx + 1].discontinuity:
+            # Bracket a process jump with left and right limits at the same hour.
+            # The previous process conditions stay in effect up to the operation.
+            record_stage(stage.end, micro_sub, em_res, flow_prev, therm_res, stage_species,
+                         rho_felt_kg, eps, allocation_thiele)
 
     # Sample exactly 61 frames along timeline [0..config.hours]
     n_frames = 61
