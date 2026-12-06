@@ -623,7 +623,10 @@ def run_simulation(
         raise ValueError("进气口完全被装填或支撑结构遮挡，当前几何无法送入设定气体")
     if not np.any(grid.outlet_mask):
         raise ValueError("出气口完全被装填或支撑结构遮挡，当前几何无法排出炉内气体")
-    surface_radiation = None if use_rz or config.radiationMode != "surface" else build_surface_radiation(grid)
+    surface_radiation = (
+        build_surface_radiation(grid, route=config.route)
+        if not use_rz and config.radiationMode == "surface" else None
+    )
 
     total_felt_vol_m3 = float(np.sum(felt_vol))
     initial_mass_g = total_felt_vol_m3 * 1e6 * config.initialDensity
