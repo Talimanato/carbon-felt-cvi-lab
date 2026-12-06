@@ -415,9 +415,9 @@ def _effectiveness_factor(k_app: np.ndarray, d_eff: np.ndarray, half_thick: floa
     return phi, np.clip(eta, 0.0, 1.0)
 
 
-def _mechanism_iteration(mechanism, solve, T, pressure, void, porous_fraction, terms, kin, fields, feed):
+def _mechanism_iteration(mechanism, solve, T, pressure, reference_total, void, porous_fraction, terms, kin, fields, feed):
     c1, c2, c3, c4, c5 = fields
-    production, sink = mechanism.linearize(T, pressure, fields, void)
+    production, sink = mechanism.linearize(T, pressure, reference_total, fields, void)
     activation = porous_fraction * kin["k_g1_surface"] * _creck_methane_activation_h2_inhibition(T, c4, c1)
     surface1 = terms["surf1"] * kin["k_s1"]
     surface2 = terms["surf2"] * kin["k_s2"]
@@ -602,7 +602,7 @@ def solve_species_2d(
         effectiveness = terms["eta2"]
         if mechanism is not None:
             c1, c2, c3, c4, c5 = _mechanism_iteration(
-                mechanism, solve_with_mechanism, T_K, p_pa, void, grid.porous_frac,
+                mechanism, solve_with_mechanism, T_K, p_pa, c_tot_in, void, grid.porous_frac,
                 terms, kin, (c1, c2, c3, c4, c5), (c1_in, c4_in),
             )
             continue
@@ -862,7 +862,7 @@ def solve_species_3d(
         effectiveness = terms["eta2"]
         if mechanism is not None:
             c1, c2, c3, c4, c5 = _mechanism_iteration(
-                mechanism, solve_scalar_3d, T_K, p_pa, void, grid.porous_frac,
+                mechanism, solve_scalar_3d, T_K, p_pa, c_tot_in, void, grid.porous_frac,
                 terms, kin, (c1, c2, c3, c4, c5), (c1_in, c4_in),
             )
             continue
