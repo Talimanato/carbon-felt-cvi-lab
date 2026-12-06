@@ -236,11 +236,6 @@ export function renderApp(config: Config): void {
             <small id="scene-loading"></small>
           </div>
           <div id="probe-hud" class="probe-hud glass" hidden></div>
-          <div class="legend" id="legend">
-            <span id="legend-title">体积密度 / g·cm⁻³</span>
-            <div class="color-scale" id="legend-scale"></div>
-            <div class="legend-ticks"><span id="legend-min">0.20</span><span id="legend-mid">1.05</span><span id="legend-max">1.90</span></div>
-          </div>
           <span id="flow-route" class="flow-route"></span>
         </div>
 
@@ -313,6 +308,11 @@ export function renderApp(config: Config): void {
         </details>
 
         <div class="bottom-dock">
+          <div class="legend" id="legend">
+            <span id="legend-title">体积密度 / g·cm⁻³</span>
+            <div class="color-scale" id="legend-scale"></div>
+            <div class="legend-ticks"><span id="legend-min">0.20</span><span id="legend-mid">1.05</span><span id="legend-max">1.90</span></div>
+          </div>
           <div class="scene-caption">
             <span class="live-dot"></span>
             <span id="scene-title"></span>

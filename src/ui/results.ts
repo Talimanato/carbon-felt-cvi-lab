@@ -191,7 +191,7 @@ export function sensorTable(result: Simulation): string {
     speed: '表观流速',
     pressure: '表压',
   };
-  return `<div class="table-wrap"><table>
+  return `<div class="table-wrap"><table class="sensor-table">
     <thead><tr><th>探针</th><th>物理量</th><th>真值</th><th>测量值</th><th>±不确定度</th></tr></thead>
     <tbody>${sensors
       .map(
