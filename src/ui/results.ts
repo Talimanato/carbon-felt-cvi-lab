@@ -87,13 +87,15 @@ export function chart(result: Simulation, frameIndex: number, baseline: Simulati
 export function layerTable(result: Simulation, frameIndex: number): string {
   const frame = frameAt(result, frameIndex);
   const isRackLayout = result.config.layout === 'rack' || result.config.layout === 'staggered';
-  const count = Math.max(layerCount(result.config), frame.layerStats?.length ?? 0);
+  const imported = result.config.feltMesh.length > 0;
+  const count = imported ? (frame.layerStats?.length ?? 0)
+    : Math.max(layerCount(result.config), frame.layerStats?.length ?? 0);
 
   const rows = Array.from({ length: count }, (_, idx) => {
     const stat = frame.layerStats?.[idx];
     if (stat) {
       return `<tr>
-        <td>${isRackLayout ? '工装层' : '碳毡'}${idx + 1}</td>
+        <td>${imported ? '导入预制体' : `${isRackLayout ? '工装层' : '碳毡'}${idx + 1}`}</td>
         <td>${stat.mean.toFixed(3)}</td>
         <td>${stat.min.toFixed(2)}–${stat.max.toFixed(2)}</td>
         <td>${stat.kappaRetention != null ? `${stat.kappaRetention.toFixed(0)}%` : '—'}</td>
@@ -439,7 +441,7 @@ export function comparison(result: Simulation, frameIndex: number, baseline: Sim
   ];
   const sameConfig = JSON.stringify(result.config) === JSON.stringify(baseline.config);
   const summary = (cfg: Config) =>
-    `${cfg.temperature}°C · ${cfg.pressure} kPa · ${cfg.fraction}% ${cfg.gas} · ${LAYOUT_NAMES[cfg.layout]}${layerCount(cfg)}组`;
+    `${cfg.temperature}°C · ${cfg.pressure} kPa · ${cfg.fraction}% ${cfg.gas} · ${cfg.feltMesh.length ? '导入预制体' : `${LAYOUT_NAMES[cfg.layout]}${layerCount(cfg)}组`}`;
   return `
     <div class="comparison-summary"><span>对照: ${escapeHtml(summary(baseline.config))}</span><span>当前: ${escapeHtml(summary(result.config))}</span></div>
     <div class="table-wrap"><table>

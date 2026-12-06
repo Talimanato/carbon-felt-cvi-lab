@@ -79,12 +79,13 @@ export function generateEngineeringReportHtml(
       ? `<div class="kpi"><span>E-CVI 端电压 / 等效内阻</span><strong>${diag.ecviVoltageV.toFixed(2)} V · ${diag.ecviResistanceOhm.toFixed(4)} Ω</strong></div>`
       : '';
 
-  const layers = Math.max(layerCount(cfg), frame?.layerStats?.length ?? 0);
+  const layers = cfg.feltMesh.length ? (frame?.layerStats?.length ?? 0)
+    : Math.max(layerCount(cfg), frame?.layerStats?.length ?? 0);
   const layerRows = Array.from({ length: layers }, (_, layerIdx) => {
     const st = frame?.layerStats?.[layerIdx];
     if (st) {
       return `<tr>
-        <td>层 ${layerIdx + 1}</td>
+        <td>${cfg.feltMesh.length ? '导入预制体' : `层 ${layerIdx + 1}`}</td>
         <td>${st.mean.toFixed(4)}</td>
         <td>${st.min.toFixed(3)} – ${st.max.toFixed(3)}</td>
         <td>${st.kappaRetention != null ? `${st.kappaRetention.toFixed(1)}%` : '—'}</td>

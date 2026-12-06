@@ -165,7 +165,7 @@ def build_axisymmetric_grid(
 
     porous_items = [item for item in objects if item.role == "porous"]
     layer_ys = sorted({round(item.y, 3) for item in porous_items})
-    if not layer_ys:
+    if not layer_ys or config.feltMesh:
         layer_ys = [0.0]
 
     r_load_m = config.diameter * config.loadingDiameter / 200000.0
@@ -515,6 +515,8 @@ def build_3d_grid(
     # straddles their interface. Rasterize porous items first so this precedence
     # does not depend on user/import ordering.
     for item in sorted(objects, key=lambda obj: 0 if obj.role == "porous" else 1):
+        if config.feltMesh and item.role == "porous":
+            continue
         v_size = item.thickness if item.thickness is not None else (item.height or 0.0)
         if v_size <= 0.0:
             continue
