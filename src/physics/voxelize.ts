@@ -57,11 +57,11 @@ function horizontalCoverage(item: ArrangementObject, px: number, pz: number, con
     if (ringHit) return 0.75;
     const spokes = item.spokes ?? 6;
     for (let spoke = 0; spoke < spokes; spoke++) {
-      const angle = spoke * Math.PI * (inner > 0 ? 2 : 1) / spokes;
+      const angle = spoke * 2 * Math.PI / spokes;
       const along = localX * Math.cos(angle) + localZ * Math.sin(angle);
       const across = Math.abs(-localX * Math.sin(angle) + localZ * Math.cos(angle));
-      const start = inner > 0 ? inner - padX : -outer;
-      if (across < bar + padX && along > start && radial < outer + padX) return inner > 0 ? 0.65 : 0.45;
+      const start = Math.max(0, inner - padX);
+      if (across < bar + padX && along >= start && radial < outer + padX) return inner > 0 ? 0.65 : 0.45;
     }
     return 0;
   }

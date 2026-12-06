@@ -24,6 +24,18 @@ def test_3d_backend_homogenizes_grate_trays_without_erasing_posts():
     assert float(grid.solid_frac.sum()) > 100.0
 
 
+def test_three_spoke_tray_without_a_bore_has_no_extra_diametral_spoke():
+    from backend.cvi_sim.geometry import _horizontal_mask_3d
+
+    tray = ArrangementObject(
+        id="three-spokes", kind="tray", shape="grate-disc", role="solid", material="graphite",
+        x=0, y=0, z=0, diameter=100, thickness=5, spokes=3, barWidth=9,
+    )
+    coverage = _horizontal_mask_3d(tray, np.array([[25.0, -25.0]]), np.zeros((1, 2)), Config(), 5)
+    assert coverage[0, 0] > 0
+    assert coverage[0, 1] == 0
+
+
 def test_benzinger_specimen_geometry_is_explicitly_small_scale():
     arrangement = benzinger_arrangement()
     assert arrangement[0].diameter == pytest.approx(36.0)
