@@ -1396,6 +1396,23 @@ function syncSubbars(): void {
     emView = 'b';
     scene?.setEmView(emView);
   }
+  const speciesAvailable: Record<SpeciesView, boolean> = {
+    c1: true,
+    c2: Boolean(voxel?.c2Stages?.length),
+    c3: Boolean(voxel?.c3Stages?.length),
+    c4: Boolean(voxel?.c4Stages?.length),
+    c5: Boolean(voxel?.c5Stages?.length),
+    thiele: Boolean(voxel?.thieleStages?.length),
+  };
+  if (!speciesAvailable[speciesView]) {
+    speciesView = 'c1';
+    scene?.setSpeciesView(speciesView);
+  }
+  document.querySelectorAll<HTMLButtonElement>('[data-species]').forEach(b => {
+    b.disabled = !speciesAvailable[b.dataset.species as SpeciesView];
+    b.title = b.disabled ? '此组分或诊断需要 Python FVM 仿真结果' : '';
+    b.classList.toggle('active', b.dataset.species === speciesView);
+  });
   document.querySelectorAll<HTMLButtonElement>('[data-em]').forEach(b => {
     b.disabled = !available[b.dataset.em as EmView];
     b.title = b.disabled ? '此电磁量需要 Python FVM 仿真结果' : '';
@@ -1463,7 +1480,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(btn => {
 document.querySelectorAll<HTMLButtonElement>('[data-species]').forEach(btn => {
   btn.addEventListener('click', () => {
     speciesView = btn.dataset.species as SpeciesView;
-    document.querySelectorAll('[data-species]').forEach(b => b.classList.toggle('active', b === btn));
+    syncSubbars();
     scene?.setSpeciesView(speciesView);
     updateLegend();
   });

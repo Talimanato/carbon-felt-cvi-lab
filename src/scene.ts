@@ -1942,7 +1942,7 @@ export class FurnaceScene {
       if (stages?.length) {
         return interpolateStageValue(stages, frameIdx, trilinear, 0);
       }
-      return trilinear(voxel.concentration) * (this.speciesView === 'c1' ? cfg.fraction : 1);
+      return this.speciesView === 'c1' ? trilinear(voxel.concentration) * cfg.fraction : Number.NaN;
     }
     if (mode === 'magnetic') {
       if (cfg.heatingMode === 'resistance') return 0;
