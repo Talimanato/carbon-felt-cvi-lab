@@ -1,9 +1,11 @@
 import json
 import threading
+import time
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from backend import app as app_module
 from backend.app import app, get_runtime
 from backend.cvi_sim.config import ArrangementObject, Config, SweepRequest
 from backend.cvi_sim.runtime import SimulationCancelledError
@@ -42,7 +44,7 @@ def test_health_metrics_and_security_headers():
 
     payload = h.json()
     assert payload["status"] == "ok"
-    assert payload["version"] == "2.0.0"
+    assert payload["version"] == "2.1.0"
     assert "sse-stream-cancel" in payload["capabilities"]
     assert "lru-cache" in payload["capabilities"]
     assert "sweep-stream" in payload["capabilities"]
@@ -53,6 +55,48 @@ def test_health_metrics_and_security_headers():
     assert "totalSimulations" in m_data
     assert "cache" in m_data
     assert "avgSimulationMs" in m_data
+
+
+def _wait_for_job(job_id: str, *states: str) -> dict:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/jobs/{job_id}")
+        assert response.status_code == 200
+        payload = response.json()
+        assert "result" not in payload
+        if payload["state"] in states:
+            return payload
+        time.sleep(0.01)
+    pytest.fail(f"Job {job_id} did not reach {states}")
+
+
+def test_background_simulation_result_after_reconnect():
+    response = client.post("/api/jobs", json={
+        "config": {"gridResolution": "fast", "hours": 0, "layout": "single"},
+        "arrangement": [],
+    })
+    assert response.status_code == 202
+    job_id = response.json()["id"]
+    assert _wait_for_job(job_id, "complete", "failed")["state"] == "complete"
+    result = TestClient(app).get(f"/api/jobs/{job_id}", params={"result": "true"}).json()
+    assert result["arrangement"] == []
+    assert result["result"]["config"]["hours"] == 0
+    assert len(result["result"]["provenance"]["parameterHash"]) == 64
+    assert client.delete(f"/api/jobs/{job_id}").json()["state"] == "complete"
+
+
+def test_background_study_can_be_cancelled(monkeypatch):
+    def cancellable_study(_request, _runtime, cancel):
+        assert cancel.wait(timeout=10)
+        raise SimulationCancelledError("study cancelled")
+
+    monkeypatch.setattr(app_module, "run_mesh_study", cancellable_study)
+    response = client.post("/api/jobs/mesh-study", json={"config": {}})
+    assert response.status_code == 202
+    job_id = response.json()["id"]
+    _wait_for_job(job_id, "running")
+    assert client.delete(f"/api/jobs/{job_id}").status_code == 202
+    _wait_for_job(job_id, "cancelled")
 
 
 def test_lru_cache_and_selective_gzip_middleware():

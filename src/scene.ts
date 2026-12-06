@@ -20,7 +20,9 @@ import {
   type VoxelFields,
 } from './model';
 import type { ArrangementObject } from './arrangement';
-import { createFeltPieces, type FieldPiece } from './scene-objects';
+import { stagePosition } from './stage-time';
+import { closedPoreSurface, meshSection, velocityArrows } from './scene-diagnostics';
+import { createFeltPieces, createImportedFelt, type FieldPiece } from './scene-objects';
 import {
   createProceduralPbrTextures,
   sampleColormapColor,
@@ -30,7 +32,8 @@ import {
   type MaterialTextureSet,
 } from './scene-textures';
 
-export type ViewMode = 'density' | 'porosity' | 'temperature' | 'pressure' | 'species' | 'magnetic' | 'flow';
+export type ViewMode = 'density' | 'porosity' | 'temperature' | 'pressure' | 'species' | 'magnetic' | 'flow' | 'deposition';
+export type DiagnosticOverlay = 'none' | 'mesh' | 'pore' | 'vectors';
 export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'thiele';
 export type EmView = 'b' | 'j' | 'q';
 export type RenderStyle = 'scientific' | 'realistic';
@@ -141,6 +144,10 @@ export function fieldBounds(
 ): FieldRange {
   const cfg = simulation?.config ?? DEFAULT;
   const voxel = simulation?.voxel;
+  if (voxel?.stageTimes?.length && cfg.schedule?.length) {
+    const hour = Math.min(60, Math.max(0, frameIndex)) * cfg.hours / 60;
+    frameIndex = 60 * stagePosition(voxel.stageTimes, hour) / Math.max(1, voxel.stageTimes.length - 1);
+  }
 
   if (mode === 'density') {
     const arr = pickStageArray(voxel?.densityFrames, frameIndex);
@@ -254,6 +261,12 @@ export function fieldBounds(
     return { min: 0, max: maxB, unit: 'mT', label: '磁感应强度 |B| (mT)' };
   }
 
+  if (mode === 'deposition') {
+    const values = pickStageArray(voxel?.depositionStages, frameIndex);
+    const max = (values && sampleQuantiles(values, [0.98], v => v > 0)?.[0]) || 1;
+    return { min: 0, max, unit: 'kg/m³/h', label: '单位毡体积沉积质量速率 (kg/m³/h)' };
+  }
+
   // flow
   const spdArr = pickStageArray(voxel?.speedStages, frameIndex);
   let maxSpd = 0.15;
@@ -296,7 +309,7 @@ function interpolateStageValue(
   return vLo * (1 - alpha) + vHi * alpha;
 }
 
-function sampleVoxelTrilinear(
+export function sampleVoxelTrilinear(
   arr: Float32Array,
   nx: number,
   ny: number,
@@ -312,9 +325,9 @@ function sampleVoxelTrilinear(
   const dy = heightMm / ny;
   const dz = widthMm / nz;
 
-  const fx = Math.max(0, Math.min(nx - 1.0001, (xMm + widthMm * 0.5) / dx - 0.5));
-  const fy = Math.max(0, Math.min(ny - 1.0001, (yMm + heightMm * 0.5) / dy - 0.5));
-  const fz = Math.max(0, Math.min(nz - 1.0001, (zMm + widthMm * 0.5) / dz - 0.5));
+  const fx = Math.max(0, Math.min(nx - 1, (xMm + widthMm * 0.5) / dx - 0.5));
+  const fy = Math.max(0, Math.min(ny - 1, (yMm + heightMm * 0.5) / dy - 0.5));
+  const fz = Math.max(0, Math.min(nz - 1, (zMm + widthMm * 0.5) / dz - 0.5));
 
   const ix0 = Math.floor(fx);
   const iy0 = Math.floor(fy);
@@ -431,6 +444,9 @@ export class FurnaceScene {
   private readonly flowGroup = new THREE.Group();
   private readonly emFieldGroup = new THREE.Group();
   private readonly sensorGroup = new THREE.Group();
+  private readonly diagnosticGroup = new THREE.Group();
+  private diagnosticOverlay: DiagnosticOverlay = 'none';
+  private diagnosticKey: string | number | Float32Array | undefined;
 
   private readonly clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
   private readonly clipMaterials: THREE.Material[] = [];
@@ -464,6 +480,12 @@ export class FurnaceScene {
   private lastFrame: Frame | null = null;
   private lastMode: ViewMode = 'density';
   private lastFrameIndex = 60;
+  private get stageFrameIndex(): number {
+    const times = this.simulation?.voxel?.stageTimes;
+    return times?.length && this.simulation?.config.schedule?.length && this.lastFrame
+      ? 60 * stagePosition(times, this.lastFrame.time) / Math.max(1, times.length - 1)
+      : this.lastFrameIndex;
+  }
 
   // Dynamic slice plane
   private sliceMesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
@@ -717,6 +739,7 @@ export class FurnaceScene {
       this.flowGroup,
       this.emFieldGroup,
       this.sensorGroup,
+      this.diagnosticGroup,
     );
     this.scene.add(this.furnaceGroup);
 
@@ -872,7 +895,7 @@ export class FurnaceScene {
     const c1 = voxel.c1Stages?.length
       ? interpolateStageValue(
           voxel.c1Stages,
-          this.lastFrameIndex,
+          this.stageFrameIndex,
           a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm),
           0,
         )
@@ -880,7 +903,7 @@ export class FurnaceScene {
     const thiele = voxel.thieleStages?.length
       ? interpolateStageValue(
           voxel.thieleStages,
-          this.lastFrameIndex,
+          this.stageFrameIndex,
           a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm),
           0,
         )
@@ -891,13 +914,13 @@ export class FurnaceScene {
     let emPower: number | undefined;
     if (cfg.heatingMode !== 'resistance') {
       bMag = voxel.bMagStages?.length
-        ? interpolateStageValue(voxel.bMagStages, this.lastFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
+        ? interpolateStageValue(voxel.bMagStages, this.stageFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
         : undefined;
       jMag = voxel.jMagStages?.length
-        ? interpolateStageValue(voxel.jMagStages, this.lastFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
+        ? interpolateStageValue(voxel.jMagStages, this.stageFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
         : undefined;
       emPower = voxel.emPowerStages?.length
-        ? interpolateStageValue(voxel.emPowerStages, this.lastFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
+        ? interpolateStageValue(voxel.emPowerStages, this.stageFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
         : undefined;
     }
 
@@ -935,6 +958,9 @@ export class FurnaceScene {
         activeLabel = '磁感应强度 |B|';
         activeValue = `${activeNum.toFixed(3)} mT`;
       }
+    } else if (this.lastMode === 'deposition') {
+      activeLabel = '沉积质量速率';
+      activeValue = `${activeNum.toPrecision(4)} kg/m³/h`;
     } else if (this.lastMode === 'flow') {
       activeLabel = '表观流速 |u|';
       activeValue = `${activeNum.toFixed(4)} m/s`;
@@ -994,6 +1020,8 @@ export class FurnaceScene {
     this.buildSensorProbes(this.sensorList);
     this.buildEmFieldOverlay();
     this.setFlow(sim.flow, sim.voxel, sim.config);
+    this.diagnosticKey = undefined;
+    this.rebuildDiagnosticOverlay();
     this.requestRender();
   }
 
@@ -1005,6 +1033,7 @@ export class FurnaceScene {
     this.refreshAppearance();
     this.updateSliceTexture();
     this.rebuildStreamlines();
+    this.rebuildDiagnosticOverlay();
     this.emFieldGroup.visible = this.lastMode === 'magnetic';
     if (modeChanged && this.flowGroup.visible && this.tracerMesh) {
       this.stepTracers(0.016);
@@ -1059,6 +1088,37 @@ export class FurnaceScene {
     this.flowGroup.visible = visible;
     if (visible && this.tracerMesh) this.stepTracers(0.016);
     this.requestRender();
+  }
+
+  setDiagnosticOverlay(mode: DiagnosticOverlay): void {
+    this.diagnosticOverlay = mode;
+    this.diagnosticKey = undefined;
+    this.rebuildDiagnosticOverlay();
+    this.requestRender();
+  }
+
+  private rebuildDiagnosticOverlay(): void {
+    const sim = this.simulation;
+    const grid = sim?.voxel;
+    const stats = sim?.diagnostics?.meshStats;
+    const mode = this.diagnosticOverlay;
+    const mask = mode === 'pore' ? pickStageArray(grid?.poreClosedStages, this.stageFrameIndex) : undefined;
+    const velocity = mode === 'vectors' ? pickStageArray(grid?.velocityStages, this.stageFrameIndex) : undefined;
+    const key = mask ?? velocity ?? (mode === 'mesh' && stats ? stats.cells : 'none');
+    if (this.diagnosticKey === key) return;
+    this.diagnosticKey = key;
+    this.clearGroup(this.diagnosticGroup);
+    if (!sim) return;
+    const object = mode === 'mesh' && stats
+      ? meshSection(stats, sim.config.diameter, sim.config.height)
+      : grid && mask ? closedPoreSurface(grid, mask)
+      : grid && velocity ? velocityArrows(grid, velocity, fieldBounds(sim, 'flow', 'c1', this.lastFrameIndex).max)
+      : null;
+    if (object) {
+      object.scale.setScalar(SCALE);
+      object.renderOrder = 12;
+      this.diagnosticGroup.add(object);
+    }
   }
 
   setSensors(sensors?: SensorReading[], visible = true): void {
@@ -1499,7 +1559,11 @@ export class FurnaceScene {
   }
 
   private buildArrangement(objects: ArrangementObject[]): void {
-    this.pieces = createFeltPieces(objects, this.feltBaseMat);
+    const imported = this.config.feltMesh.length > 0;
+    if (imported) objects = objects.filter(item => item.role !== 'porous' && item.kind !== 'tray' && item.kind !== 'post');
+    this.pieces = imported
+      ? [createImportedFelt(this.config.feltMesh, this.feltBaseMat)]
+      : createFeltPieces(objects, this.feltBaseMat);
     for (const piece of this.pieces) {
       this.porousGroup.add(piece.mesh);
     }
@@ -1833,7 +1897,7 @@ export class FurnaceScene {
     const sim = this.simulation;
     const voxel = sim?.voxel;
     const cfg = sim?.config ?? this.config;
-    const frameIdx = this.lastFrameIndex;
+    const frameIdx = this.stageFrameIndex;
     const widthMm = cfg.diameter;
     const heightMm = cfg.height;
 
@@ -1911,6 +1975,7 @@ export class FurnaceScene {
       return 0;
     }
     // flow
+    if (mode === 'deposition') return interpolateStageValue(voxel.depositionStages, frameIdx, trilinear, 0);
     if (voxel.speedStages?.length) {
       return interpolateStageValue(voxel.speedStages, frameIdx, trilinear, 0);
     }
@@ -1981,7 +2046,7 @@ export class FurnaceScene {
           const dens = this.simulation?.voxel
             ? interpolateStageValue(
                 this.simulation.voxel.densityFrames,
-                this.lastFrameIndex,
+                this.stageFrameIndex,
                 a =>
                   sampleVoxelTrilinear(
                     a,
@@ -2004,7 +2069,7 @@ export class FurnaceScene {
           const vTemp = this.simulation?.voxel?.temperatureStages?.length
             ? interpolateStageValue(
                 this.simulation.voxel.temperatureStages,
-                this.lastFrameIndex,
+                this.stageFrameIndex,
                 a =>
                   sampleVoxelTrilinear(
                     a,
@@ -2156,6 +2221,7 @@ export class FurnaceScene {
     const sim = this.simulation;
     const range = fieldBounds(sim, this.lastMode, this.speciesView, this.lastFrameIndex, this.emView);
     const useNativeSlice2d =
+      this.lastMode !== 'deposition' &&
       this.sliceAxis === 'xy' &&
       Math.abs(this.sliceOffset) < 0.08 &&
       Boolean(sim?.slice2d?.stages?.length);
@@ -2172,6 +2238,7 @@ export class FurnaceScene {
       if (this.lastMode === 'porosity') return voxel.porosityStages;
       if (this.lastMode === 'temperature') return voxel.temperatureStages;
       if (this.lastMode === 'pressure') return voxel.pressureStages;
+      if (this.lastMode === 'deposition') return voxel.depositionStages;
       if (this.lastMode === 'species') {
         if (this.speciesView === 'c1') return voxel.c1Stages;
         if (this.speciesView === 'c2') return voxel.c2Stages;
@@ -2191,7 +2258,7 @@ export class FurnaceScene {
 
     const s2d = sim?.slice2d;
     const s2dStagePos = s2d?.stages?.length
-      ? (Math.min(60, Math.max(0, this.lastFrameIndex)) / 60) * (s2d.stages.length - 1)
+      ? (Math.min(60, Math.max(0, this.stageFrameIndex)) / 60) * (s2d.stages.length - 1)
       : 0;
     const s2dLo = Math.floor(s2dStagePos);
     const s2dHi = s2d?.stages?.length ? Math.min(s2d.stages.length - 1, s2dLo + 1) : 0;
@@ -2233,7 +2300,7 @@ export class FurnaceScene {
           if (vStages?.length) {
             val = interpolateStageValue(
               vStages,
-              this.lastFrameIndex,
+              this.stageFrameIndex,
               a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, widthMm, heightMm, xMm, yMm, zMm),
               range.min,
             );
@@ -2270,7 +2337,7 @@ export class FurnaceScene {
         this.sliceBytes[idx + 1] = g;
         this.sliceBytes[idx + 2] = b;
 
-        const isFeltOnlyField = this.lastMode === 'density' || this.lastMode === 'porosity';
+        const isFeltOnlyField = this.lastMode === 'density' || this.lastMode === 'porosity' || this.lastMode === 'deposition';
         const alpha = isFeltOnlyField && val < 0.02 ? 42 : 228;
         this.sliceBytes[idx + 3] = alpha;
       }
@@ -2290,7 +2357,7 @@ export class FurnaceScene {
   private getCurrentStreamlines(): number[][][] | undefined {
     const stages = this.simulation?.streamlinesStages;
     if (!stages || stages.length === 0) return undefined;
-    const idx = Math.min(stages.length - 1, Math.max(0, Math.round((this.lastFrameIndex / 60) * (stages.length - 1))));
+    const idx = Math.min(stages.length - 1, Math.max(0, Math.round((this.stageFrameIndex / 60) * (stages.length - 1))));
     return stages[idx];
   }
 
@@ -2416,7 +2483,7 @@ export class FurnaceScene {
 
     // 3) Main chamber physical velocity field from FVM solver
     const velArr = this.simulation?.voxel?.velocityStages
-      ? pickStageArray(this.simulation.voxel.velocityStages, this.lastFrameIndex)
+      ? pickStageArray(this.simulation.voxel.velocityStages, this.stageFrameIndex)
       : this.flowField?.velocity;
     const voxel = this.simulation?.voxel;
     const nx = voxel?.nx ?? this.flowField?.nx ?? 24;
@@ -2705,6 +2772,7 @@ export class FurnaceScene {
     this.clearGroup(this.porousGroup);
     this.clearGroup(this.sliceGroup);
     this.clearGroup(this.flowGroup);
+    this.clearGroup(this.diagnosticGroup);
     this.clearGroup(this.emFieldGroup);
     this.clearGroup(this.sensorGroup);
     this.sliceDataTex?.dispose();

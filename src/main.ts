@@ -23,6 +23,7 @@ import {
   FurnaceScene,
   fieldBounds,
   type CameraPreset,
+  type DiagnosticOverlay,
   type EmView,
   type ProbeReadout,
   type RenderStyle,
@@ -37,10 +38,16 @@ import {
   moveArrangementObject,
   sanitizeArrangement,
 } from './physics/arrangement-edit';
-import { calculate, checkBackendHealth, runCalibration, runLiteratureValidation, runSweep } from './simulation-client';
+import { calculate, calculateBackground, checkBackendHealth, requestStudy, runCalibration, runLiteratureValidation, runSweep } from './simulation-client';
 import { icon, element, escapeHtml } from './ui/dom';
 import { renderApp } from './workbench';
 import { generateEngineeringReportHtml } from './ui/report';
+import { StudiesPanel } from './ui/studies';
+import { FieldProbe } from './ui/field-probe';
+import { createVtu } from './field-data';
+import { recordRun } from './ui/run-history';
+import { readSchedule, renderSchedule } from './ui/process-editor';
+import { compareFields, updateComparisonFields } from './ui/compare-fields';
 import {
   SWEEP_PARAMS,
   chart,
@@ -109,7 +116,9 @@ let cutaway = false;
 
 let playing = false;
 let playTimer: number | undefined;
-let view: 'trend' | 'layers' | 'profile' | 'sensors' | 'sweep' | 'calibration' | 'compare' = 'trend';
+let view: 'trend' | 'layers' | 'profile' | 'sensors' | 'sweep' | 'calibration' | 'compare' | 'studies' = 'trend';
+const studies = new StudiesPanel();
+const fieldProbe = new FieldProbe();
 let dirty = false;
 let currentGeometry = '';
 let formRevision = 0;
@@ -120,6 +129,7 @@ let arrangementBasis = arrangementKey(storedConfig);
 let selectedObjectId = arrangement.find(item => item.role === 'porous')?.id ?? arrangement[0]?.id ?? '';
 
 renderApp(storedConfig);
+renderSchedule(element('#process-segments'), storedConfig);
 
 const panelMedia = matchMedia('(max-width: 1200px)');
 type Panel = 'settings' | 'results';
@@ -246,13 +256,23 @@ function effectiveArrangementFor(config: Config): ArrangementObject[] {
 }
 
 function geometryKey(config: Config, arr: ArrangementObject[]): string {
-  return JSON.stringify([config.diameter, config.height, config.route, config.heatingMode, config.layout, config.inletX, config.inletY, config.inletZ, config.outletX, config.outletY, config.outletZ, arr]);
+  return JSON.stringify([config.diameter, config.height, config.route, config.heatingMode, config.layout, config.inletX, config.inletY, config.inletZ, config.outletX, config.outletY, config.outletZ, config.feltMesh, arr]);
 }
 
-function readConfig(): Config {
+const gasUnitFactors: Record<string, number> = { kPa: 1, Pa: 1000, Torr: 760 / 101.325, SLM: 1, sccm: 1000 };
+
+function gasUnitFactor(key: string): number {
+  const select = document.querySelector<HTMLSelectElement>('#' + key + '-unit');
+  return gasUnitFactors[select?.value ?? ''] ?? 1;
+}
+
+function readConfig(mechanismYaml = storedConfig.mechanismYaml): Config {
   const form = element<HTMLFormElement>('#config-form');
   const data = new FormData(form);
   const config = Object.fromEntries(data) as unknown as Config;
+  config.schedule = readSchedule(element('#process-segments'));
+  config.feltMesh = storedConfig.feltMesh;
+  config.mechanismYaml = mechanismYaml;
   for (const key of Object.keys(DEFAULT) as (keyof Config)[]) {
     if (typeof DEFAULT[key] === 'number') {
       const input = form.elements.namedItem(key) as HTMLInputElement | null;
@@ -266,7 +286,7 @@ function readConfig(): Config {
       ) {
         continue;
       }
-      (config as unknown as Record<string, unknown>)[key] = value;
+      (config as unknown as Record<string, unknown>)[key] = Number((value / gasUnitFactor(key)).toPrecision(13));
     }
   }
   return validateConfig(config);
@@ -283,11 +303,12 @@ function setForm(config: Config): void {
   const form = element<HTMLFormElement>('#config-form');
   for (const [key, value] of Object.entries(config)) {
     const input = form.elements.namedItem(key) as HTMLInputElement | HTMLSelectElement | null;
-    if (input) input.value = String(value);
+    if (input) input.value = typeof value === 'number' ? String(Number((value * gasUnitFactor(key)).toPrecision(13))) : String(value);
   }
   document.querySelectorAll<HTMLButtonElement>('[data-layout]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.layout === config.layout);
   });
+  renderSchedule(element('#process-segments'), config);
   updatePresetButtons(config);
 }
 
@@ -378,6 +399,10 @@ function syncArrangementEditor(config: Config): void {
 }
 
 function updateLabels(config: Config): void {
+  element('#stl-status').textContent = config.feltMesh.length ? `已载入 ${config.feltMesh.length / 9} 个三角面` : '当前使用预设排布';
+  element('#remove-stl').hidden = !config.feltMesh.length;
+  element('#mechanism-status').textContent = config.mechanismYaml ? '正在使用导入的 Cantera 气相机理' : '当前使用内置气相机理';
+  element('#remove-mechanism').hidden = !config.mechanismYaml;
   const layers = layerCount(config);
   const loadH = loadingHeight(config);
   const heatTag =
@@ -397,8 +422,22 @@ function updateLabels(config: Config): void {
   };
   element('#flow-route').textContent = `${routeNames[config.route]} · ${config.gas}/${config.carrier}`;
   element('#timeline-end').textContent = `${config.hours} h`;
-  element('#scene-title').textContent = `${config.temperature}°C · ${config.pressure} kPa · ${config.fraction}% ${config.gas} · ${config.flow} SLM`;
+  const pressure = config.pressure * gasUnitFactor('pressure');
+  const flow = config.flow * gasUnitFactor('flow');
+  element('#scene-title').textContent = `${config.temperature}°C · ${+pressure.toPrecision(6)} ${element<HTMLSelectElement>('#pressure-unit').value} · ${config.fraction}% ${config.gas} · ${+flow.toPrecision(6)} ${element<HTMLSelectElement>('#flow-unit').value}`;
+  const porosity = 100 * (1 - config.initialDensity / config.fiberDensity);
+  const customPhysics = config.feltMesh.length || config.mechanismYaml || config.radiationMode === 'surface'
+    || config.couplingMode === 'two-scale'
+    || [config.diffusivityAxial, config.diffusivityRadial, config.permeabilityRadial, config.permeabilityAxial].some(factor => factor !== 1);
+  const inWindow = config.schedule.length === 0 && !customPhysics && config.gas === 'methane' && config.heatingMode === 'resistance'
+    && config.temperature >= 1070 && config.temperature <= 1100 && config.pressure >= 20 && config.pressure <= 30
+    && porosity >= 88 && porosity <= 93 && config.hours <= 144;
+  element('#literature-window').textContent = inWindow ? '温度、总压、初始孔隙率及历时位于内置案例包络内。'
+    : customPhysics ? '当前几何或模型选项需独立实验验证，结果仅供趋势分析。'
+    : '超出文献案例包络。文献覆盖电阻加热甲烷、1070–1100 °C、20–30 kPa、初始孔隙率 88–93%、最长 144 h。结果仅供趋势分析。';
   updatePresetButtons(config);
+  element<HTMLInputElement>('input[name="hours"]').disabled = config.schedule.length > 0;
+  element<HTMLButtonElement>('#add-process-segment').disabled = config.schedule.length >= 8;
 }
 
 function updateLegend(): void {
@@ -451,14 +490,16 @@ function updateDiagnosticsStrip(): void {
   const convEl = document.querySelector<HTMLElement>('#diag-convergence');
   if (convEl) {
     if (d) {
-      const statusTag = d.converged === false ? '未完全收敛' : '稳态收敛';
+      const statusTag = d.converged === false ? '流量平衡未达标' : '流量平衡达标';
       const base = `${statusTag} · 质量残差 ${d.massImbalancePct.toFixed(2)}% · Re ${d.reynolds.toFixed(1)}`;
       const ecviSuffix =
         storedConfig.heatingMode === 'ecvi' && d.emApplicable
           ? ` · U=${d.ecviVoltageV.toFixed(1)}V · R=${d.ecviResistanceOhm.toFixed(3)}Ω`
           : '';
       const qStatus = result?.validation?.quantitativeStatus;
-      const validationTag = qStatus === 'single-factor-calibrated'
+      const validationTag = result?.validation?.literatureConfidence === 'trend-only'
+        ? ' · 超出文献窗口，定量仅趋势'
+        : qStatus === 'single-factor-calibrated'
         ? ` · 标定系数 ${result!.validation!.kineticScale.toFixed(2)}×`
         : qStatus === 'manual-adjusted-unvalidated'
           ? ' · 手动调参，未验证'
@@ -480,6 +521,10 @@ function updateDiagnosticsStrip(): void {
 
 function renderResults(): void {
   const host = element('#results-content');
+  if (view === 'studies') {
+    studies.render(host, result, resultArrangement);
+    return;
+  }
   if (view === 'sweep') {
     host.innerHTML = sweepPanel(sweepResult, sweepState);
     bindSweepEvents();
@@ -502,8 +547,29 @@ function renderResults(): void {
   if (view === 'trend') host.innerHTML = chart(result, frameIndex, baseline);
   else if (view === 'layers') host.innerHTML = layerTable(result, frameIndex);
   else if (view === 'profile') host.innerHTML = profileChart(result, frameIndex);
-  else if (view === 'sensors') host.innerHTML = sensorTable(result);
-  else host.innerHTML = comparison(result, frameIndex, baseline);
+  else if (view === 'sensors') {
+    host.innerHTML = sensorTable(result) + (result.voxel ? '<div id="coordinate-probe"></div>' : '');
+    const probeHost = host.querySelector<HTMLElement>('#coordinate-probe');
+    if (probeHost) fieldProbe.render(probeHost, result, result.frames[frameIndex]?.time ?? 0);
+  }
+  else {
+    // Keep the field and plane selectors mounted while the time slider is in motion.
+    const previous = host.querySelector<HTMLDetailsElement>('.compare-fields');
+    host.innerHTML = comparison(result, frameIndex, baseline);
+    if (result.voxel && baseline?.voxel) {
+      if (previous) host.append(previous);
+      else host.insertAdjacentHTML('beforeend', compareFields);
+      const panel = host.querySelector<HTMLDetailsElement>('.compare-fields')!;
+      const update = () => {
+        if (panel.open && result && baseline) updateComparisonFields(panel, baseline, result, result.frames[frameIndex]?.time ?? 0);
+      };
+      if (!previous) {
+        panel.addEventListener('toggle', update);
+        panel.addEventListener('change', update);
+      }
+      update();
+    }
+  }
 
   if (view === 'compare') {
     element('#pin-baseline')?.addEventListener('click', () => {
@@ -811,13 +877,13 @@ function updateFrame(): void {
   updateDiagnosticsStrip();
   updateLegend();
   scene?.setFrame(frame, mode, frameIndex);
-  if (view !== 'sweep') {
+  if (view === 'sensors' && document.querySelector('#coordinate-probe')) fieldProbe.update(frame.time);
+  else if (view !== 'sweep' && view !== 'studies') {
     renderResults();
   }
 }
 
-function syncPreviewGeometry(config: Config): void {
-  const effectiveArrangement = effectiveArrangementFor(config);
+function syncPreviewGeometry(config: Config, effectiveArrangement = effectiveArrangementFor(config)): void {
   const nextGeom = geometryKey(config, effectiveArrangement);
   if (nextGeom === currentGeometry) return;
   currentGeometry = nextGeom;
@@ -925,7 +991,9 @@ function flushPendingFormChange(): void {
   onFormChanged();
 }
 
-async function startSimulation(): Promise<void> {
+const backgroundJobKey = 'cvi-background-job';
+
+async function startSimulation(savedJob?: string): Promise<void> {
   flushPendingFormChange();
   let cfg: Config;
   try {
@@ -941,16 +1009,28 @@ async function startSimulation(): Promise<void> {
   activeSimAbort = controller;
 
   const effectiveArrangement = effectiveArrangementFor(cfg);
+  const background = Boolean(savedJob) || element<HTMLSelectElement>('#run-location').value === 'background';
   storedConfig = cfg;
   dirty = false;
   const runId = ++simRunCounter;
   const revAtStart = formRevision;
+  let activeJobId = savedJob;
+  const rememberJob = (id: string | null) => {
+    try {
+      if (id && runId === simRunCounter && !controller.signal.aborted) {
+        localStorage.setItem(backgroundJobKey, id);
+        activeJobId = id;
+      } else if (!id && activeJobId && localStorage.getItem(backgroundJobKey) === activeJobId) {
+        localStorage.removeItem(backgroundJobKey);
+      }
+    } catch { /* Polling also works without local storage. */ }
+  };
 
   element('#form-error').hidden = true;
   element('#progress-wrap').hidden = false;
   element('#progress-fill').style.width = '5%';
   const statusEl = element('#calculation-status');
-  statusEl.textContent = '正在启动多物理场双向耦合求解...';
+  statusEl.textContent = savedJob ? '正在续接后台作业…' : background ? '正在提交后台作业…' : '正在启动多物理场双向耦合求解...';
   statusEl.classList.add('pending');
   const runBtn = element<HTMLButtonElement>('#run-simulation');
   const cancelBtn = element<HTMLButtonElement>('#cancel-simulation');
@@ -960,23 +1040,28 @@ async function startSimulation(): Promise<void> {
   syncPreviewGeometry(cfg);
 
   try {
-    const sim = await calculate(
-      cfg,
-      effectiveArrangement,
-      prog => {
-        if (runId !== simRunCounter) return;
-        const pct = Math.max(5, Math.min(100, Math.round((prog.step / Math.max(prog.totalSteps, 1)) * 100)));
-        element('#progress-fill').style.width = `${pct}%`;
-        statusEl.textContent = prog.phase
-          ? `${prog.phase} · ${prog.step}% · ${prog.timeHours.toFixed(1)} h · ρ=${prog.meanDensity.toFixed(3)}`
-          : `耦合步 ${prog.step}/${prog.totalSteps} · ${prog.timeHours.toFixed(1)} h · ρ=${prog.meanDensity.toFixed(3)}`;
-      },
-      controller.signal,
-    );
+    if (background) persist();
+    const onProgress: Parameters<typeof calculate>[2] = prog => {
+      if (runId !== simRunCounter) return;
+      const pct = Math.max(5, Math.min(100, Math.round((prog.step / Math.max(prog.totalSteps, 1)) * 100)));
+      element('#progress-fill').style.width = `${pct}%`;
+      statusEl.textContent = prog.phase
+        ? `${prog.phase} · ${prog.step}% · ${prog.timeHours.toFixed(1)} h · ρ=${prog.meanDensity.toFixed(3)}`
+        : `耦合步 ${prog.step}/${prog.totalSteps} · ${prog.timeHours.toFixed(1)} h · ρ=${prog.meanDensity.toFixed(3)}`;
+    };
+    const job = background
+      ? await calculateBackground(cfg, effectiveArrangement, controller.signal, onProgress, rememberJob, savedJob)
+      : null;
+    const sim = job?.simulation ?? await calculate(cfg, effectiveArrangement, onProgress, controller.signal);
     if (runId !== simRunCounter) return;
 
     result = sim;
-    resultArrangement = effectiveArrangement.map(o => ({ ...o }));
+    resultArrangement = job ? (job.arrangement ?? generateArrangement(sim.config)) : effectiveArrangement.map(o => ({ ...o }));
+    syncPreviewGeometry(sim.config, resultArrangement);
+    if (savedJob && (Object.keys(DEFAULT) as (keyof Config)[]).some(key => JSON.stringify(sim.config[key]) !== JSON.stringify(cfg[key]))) {
+      dirty = true;
+    }
+    void recordRun(sim, resultArrangement).catch(error => console.warn('无法记录运行摘要', error));
     if (!panelMedia.matches) togglePanel('results', true);
     updateEngineBadge(sim.engine === 'python-fvm-coupled', sim.engine);
     const engineTag =
@@ -1001,15 +1086,17 @@ async function startSimulation(): Promise<void> {
 
     frameIndex = 60;
     updateFrame();
+    if (view === 'studies') renderResults();
 
     element('#progress-fill').style.width = '100%';
     statusEl.textContent =
-      formRevision === revAtStart
+      formRevision === revAtStart && !dirty
         ? isHit
           ? '耦合求解完成 (缓存命中)'
           : `耦合求解完成 (${elapsedLabel})`
         : '求解完成（表单有未运行改动）';
-    statusEl.classList.toggle('pending', formRevision !== revAtStart);
+    statusEl.classList.toggle('pending', formRevision !== revAtStart || dirty);
+    if (background) toast('后台仿真已完成，可以查看结果。');
     persist();
   } catch (err) {
     if (runId !== simRunCounter) return;
@@ -1106,6 +1193,128 @@ element('#config-form').addEventListener('input', ev => {
   formInputTimer = window.setTimeout(() => onFormChanged(), 240);
 });
 element('#config-form').addEventListener('change', onFormChanged);
+element('#run-location').addEventListener('change', event => event.stopPropagation());
+element('#import-mechanism').addEventListener('click', () => element<HTMLInputElement>('#mechanism-file').click());
+element<HTMLInputElement>('#mechanism-file').addEventListener('change', async event => {
+  event.stopPropagation();
+  const input = event.currentTarget as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const button = element<HTMLButtonElement>('#import-mechanism');
+  button.disabled = true;
+  const status = element('#mechanism-status');
+  const previous = status.textContent;
+  status.textContent = '正在验证 Cantera 气相机理…';
+  try {
+    if (file.size > 65536) throw new Error('Cantera YAML 文件最大为 64 KB。');
+    const yaml = await file.text();
+    const { gas, carrier } = readConfig();
+    const solved = await requestStudy<{ reactionCount: number }>('/api/mechanism/check', { gas, carrier, yaml });
+    const config = readConfig();
+    if (config.gas !== gas || config.carrier !== carrier) throw new Error('进料或载气已变更，请重新导入以验证兼容性。');
+    applyConfigState(validateConfig({ ...config, mechanismYaml: yaml }), arrangement);
+    status.textContent = `已载入 ${solved.reactionCount} 条气相反应`;
+  } catch (error) {
+    status.textContent = previous;
+    toast((error as Error).message || '无法验证气相机理。');
+  } finally {
+    button.disabled = false;
+  }
+});
+element('#remove-mechanism').addEventListener('click', () => {
+  try {
+    applyConfigState(readConfig(''), arrangement);
+  } catch (error) {
+    toast((error as Error).message);
+  }
+});
+element('#import-stl').addEventListener('click', () => element<HTMLInputElement>('#stl-file').click());
+element<HTMLInputElement>('#stl-file').addEventListener('change', async event => {
+  event.stopPropagation();
+  const input = event.currentTarget as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const importButton = element<HTMLButtonElement>('#import-stl');
+  importButton.disabled = true;
+  const previousStatus = element('#stl-status').textContent;
+  element('#stl-status').textContent = '正在读取预制体…';
+  try {
+    const up = element<HTMLSelectElement>('#stl-up').value;
+    const step = /\.(step|stp)$/i.test(file.name);
+    let feltMesh: number[];
+    if (import.meta.env.MODE !== 'offline' && step) {
+      const { readCenteredStep } = await import('./ui/step-import');
+      feltMesh = await readCenteredStep(file, up);
+    } else {
+      if (step) throw new Error('请在在线工作台导入 STEP。');
+      const { readCenteredStl } = await import('./ui/stl-import');
+      feltMesh = await readCenteredStl(file, Number(element<HTMLSelectElement>('#stl-unit').value), up);
+    }
+    const cfg = readConfig();
+    applyConfigState(validateConfig({ ...cfg, feltMesh, solverMode: '3d' }), arrangement);
+  } catch (error) {
+    element('#stl-status').textContent = previousStatus;
+    toast((error as Error).message || '无法读取预制体几何。');
+  } finally {
+    importButton.disabled = false;
+  }
+});
+element('#remove-stl').addEventListener('click', () => {
+  try {
+    applyConfigState(validateConfig({ ...readConfig(), feltMesh: [] }), arrangement);
+  } catch (error) {
+    toast((error as Error).message);
+  }
+});
+element('#add-process-segment').addEventListener('click', () => {
+  try {
+    const config = readConfig();
+    const previous = config.schedule.at(-1);
+    const hours = config.schedule.length ? Math.min(10, 500 - config.hours) : config.hours || 10;
+    if (hours < 0.01) return toast('工艺时间表总时长已达到 500 h。');
+    const { pressure, flow, temperature } = previous ?? config;
+    config.schedule.push({ hours, pressure, flow, temperature, ramp: false, flip: false, stripDepthMm: 0 });
+    window.clearTimeout(formInputTimer);
+    applyConfigState(validateConfig(config), arrangement);
+    element('#process-segments').querySelector<HTMLInputElement>('fieldset:last-child input')?.focus();
+  } catch (err) {
+    toast((err as Error).message);
+  }
+});
+element('#process-segments').addEventListener('click', event => {
+  const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-remove-segment]');
+  if (!target) return;
+  target.closest('fieldset')?.remove();
+  window.clearTimeout(formInputTimer);
+  const host = element('#process-segments');
+  const schedule = readSchedule(host);
+  if (schedule.length) {
+    schedule[0].flip = false;
+    schedule[0].stripDepthMm = 0;
+  }
+  renderSchedule(host, { ...storedConfig, schedule });
+  onFormChanged();
+});
+for (const [key, low, high] of [['flow', 0.1, 20], ['pressure', 1, 100]] as const) {
+  const select = element<HTMLSelectElement>('#' + key + '-unit');
+  let previousFactor = gasUnitFactor(key);
+  select.addEventListener('change', event => {
+    event.stopPropagation();
+    const input = element<HTMLInputElement>(`input[name="${key}"]`);
+    const canonical = input.valueAsNumber / previousFactor;
+    const factor = gasUnitFactor(key);
+    previousFactor = factor;
+    const convert = (n: number) => String(Number((n * factor).toPrecision(13)));
+    input.min = convert(low);
+    input.max = convert(high);
+    input.value = Number.isFinite(canonical) ? convert(canonical) : '';
+    const unit = input.closest('label')?.querySelector('small');
+    if (unit) unit.textContent = select.value;
+    updateLabels(storedConfig);
+  });
+}
 element('#run-simulation').addEventListener('click', () => startSimulation());
 element('#cancel-simulation').addEventListener('click', () => {
   activeSimAbort?.abort();
@@ -1203,6 +1412,9 @@ function applyAutoSliceAndColormap(): void {
 // View Tabs, Species/EM Bars & Scene Controls
 document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(btn => {
   btn.addEventListener('click', () => {
+    if (btn.dataset.view === 'deposition' && !result?.voxel?.depositionStages?.length) {
+      return toast('沉积速率云图需要先完成 Python FVM 仿真。');
+    }
     mode = btn.dataset.view as ViewMode;
     document.querySelectorAll('[data-view]').forEach(b => {
       const act = b === btn;
@@ -1275,6 +1487,18 @@ sliceOffsetSlider.addEventListener('input', () => {
   scene?.setSlice(sliceAxis, sliceOffset);
 });
 
+element<HTMLSelectElement>('#diagnostic-overlay').addEventListener('change', event => {
+  const select = event.currentTarget as HTMLSelectElement;
+  const overlay = select.value as DiagnosticOverlay;
+  if ((overlay === 'mesh' && !result?.diagnostics?.meshStats)
+    || (overlay === 'pore' && !result?.voxel?.poreClosedStages?.length)
+    || (overlay === 'vectors' && !result?.voxel?.velocityStages?.length)) {
+    select.value = 'none';
+    scene?.setDiagnosticOverlay('none');
+    return toast('此叠加层需要先完成带场数据的耦合仿真。');
+  }
+  scene?.setDiagnosticOverlay(overlay);
+});
 element('#toggle-streamlines').addEventListener('click', () => {
   streamlinesVisible = !streamlinesVisible;
   const btn = element('#toggle-streamlines');
@@ -1376,12 +1600,23 @@ element('#export-csv').addEventListener('click', () => {
   URL.revokeObjectURL(a.href);
 });
 
+element('#export-vtu').addEventListener('click', () => {
+  const hour = result?.frames[frameIndex]?.time;
+  const blob = result && hour != null ? createVtu(result, hour) : undefined;
+  if (!blob) return toast('完成带三维场数据的仿真后可导出 VTU。');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `cvi-field-${hour}h.vtu`;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
 element('#export-report').addEventListener('click', () => {
   if (!result) {
     toast('请先完成仿真求解再导出工程报告');
     return;
   }
-  const html = generateEngineeringReportHtml(result, frameIndex, scene?.capture());
+  const html = generateEngineeringReportHtml(result, frameIndex, scene?.capture(), studies.meshFor(result));
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1389,6 +1624,35 @@ element('#export-report').addEventListener('click', () => {
   a.click();
   URL.revokeObjectURL(a.href);
   toast('已导出独立工程仿真报告 (HTML)');
+});
+
+element('#word-report').addEventListener('click', async () => {
+  if (!result) return toast('请先完成仿真求解。');
+  const html = generateEngineeringReportHtml(result, frameIndex, undefined, studies.meshFor(result));
+  try {
+    const { generateWordReport } = await import('./ui/report-word');
+    const url = URL.createObjectURL(generateWordReport(html));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'cvi-engineering-report.docx';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    toast('无法生成 Word 工程报告。');
+  }
+});
+
+element('#print-report').addEventListener('click', () => {
+  if (!result) return toast('请先完成仿真求解。');
+  const report = window.open('', '_blank');
+  if (!report) return toast('请允许弹出窗口后重试 PDF 导出。');
+  report.opener = null;
+  report.document.open();
+  report.document.write(generateEngineeringReportHtml(result, frameIndex, scene?.capture(), studies.meshFor(result)));
+  report.document.close();
+  const print = () => { report.focus(); report.print(); };
+  if (report.document.readyState === 'complete') print();
+  else report.addEventListener('load', print, { once: true });
 });
 
 // Playback & Timeline
@@ -1475,6 +1739,11 @@ updateLegend();
 
 (async () => {
   const health = await checkBackendHealth();
+  const backgroundOption = document.querySelector<HTMLOptionElement>('#run-location option[value="background"]');
+  if (backgroundOption) backgroundOption.disabled = !health.online;
+  const importMechanism = element<HTMLButtonElement>('#import-mechanism');
+  importMechanism.disabled = !health.online;
+  if (!health.online) importMechanism.title = '导入机理需要连接 Python FVM 后端';
   updateEngineBadge(health.online, health.engine);
   if (baselineConfig) {
     baselineGeneration++;
@@ -1491,4 +1760,10 @@ updateLegend();
   }
   element('#calculation-status').textContent = '待运行 · 参数可调整，点击「运行耦合仿真」开始计算';
   updateFrame();
+  let savedJob: string | null = null;
+  try { savedJob = localStorage.getItem(backgroundJobKey); } catch { /* Storage is optional. */ }
+  if (health.online && savedJob && !activeSimAbort) {
+    element<HTMLSelectElement>('#run-location').value = 'background';
+    void startSimulation(savedJob);
+  }
 })();

@@ -524,6 +524,28 @@ td small, .layer-index { font-size: 8px; color: var(--muted); margin-left: 3px; 
 .sensor-table th:first-child, .sensor-table td:first-child { padding-left: 0; }
 .sensor-table td:first-child { white-space: normal; overflow-wrap: anywhere; }
 .sensor-table td small { display: block; margin: 2px 0 0; }
+.study-stack { display: grid; gap: 14px; font-size: 11px; }
+.study-stack h3 { margin: 0 0 6px; font-size: 13px; }
+.study-stack summary { cursor: pointer; padding-block: 6px; }
+.study-stack .table-wrap { margin-top: 8px; }
+.study-stack th:first-child { white-space: normal; }
+.study-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.study-interval { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 4px 0 8px; border: 1px solid var(--line); }
+.study-interval input { display: block; min-width: 0; width: 100%; }
+.study-figure { margin: 10px 0; color: var(--accent); }
+.field-probe { margin-top: 12px; font-size: 11px; }
+.field-probe summary { cursor: pointer; padding-block: 8px; }
+.probe-coordinates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 6px 0; border: 1px solid var(--line); }
+.probe-coordinates[hidden] { display: none; }
+.probe-coordinates input { min-width: 0; width: 100%; }
+.process-row { border: 1px solid var(--line); margin: 8px 0; padding: 8px; }
+.process-row .study-actions { justify-content: space-between; }
+.compare-fields { padding: 8px 0; }
+.compare-fields > summary { cursor: pointer; margin-bottom: 6px; }
+.compare-field-panels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.compare-field-panels figure { margin: 0; }
+.compare-field-panels canvas { display: block; width: 100%; image-rendering: pixelated; background: #111a26; }
+.compare-field-panels canvas[hidden] { display: none; }
 .delta { color: var(--accent); }
 .comparison-summary { margin-bottom: 7px; }
 .compare-empty { display: grid; gap: 8px; }

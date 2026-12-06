@@ -1,0 +1,49 @@
+from dataclasses import dataclass
+
+import numpy as np
+
+from .config import Config
+
+
+@dataclass(frozen=True)
+class ProcessStep:
+    start: float
+    end: float
+    config: Config
+    flip: bool = False
+    strip_depth_mm: float = 0
+
+
+def process_steps(config: Config) -> list[ProcessStep]:
+    if not config.schedule:
+        n = config.macroSteps if config.hours > 0 else 1
+        times = [i / n * config.hours for i in range(n + 1)]
+        return [ProcessStep(start, end, config) for start, end in zip(times, times[1:])] + [
+            ProcessStep(config.hours, config.hours, config)
+        ]
+
+    steps = []
+    start = 0.0
+    previous_temperature = config.temperature
+    for segment in config.schedule:
+        # Allocate the requested time resolution proportionally, with an exact solve at
+        # each boundary and at least two subintervals per ramp.
+        n = max(2 if segment.ramp else 1, round(config.macroSteps * segment.hours / config.hours))
+        times = np.linspace(start, start + segment.hours, n + 1).tolist()
+        conditions = {"pressure": segment.pressure, "flow": segment.flow}
+        for i, (a, b) in enumerate(zip(times, times[1:])):
+            temperature = previous_temperature + (segment.temperature - previous_temperature) * i / n if segment.ramp else segment.temperature
+            steps.append(ProcessStep(a, b, config.model_copy(update={**conditions, "temperature": temperature}),
+                                     i == 0 and segment.flip, segment.stripDepthMm if i == 0 else 0))
+        start = times[-1]
+        previous_temperature = segment.temperature
+
+    last = config.schedule[-1]
+    terminal = config.model_copy(update={"temperature": last.temperature, "pressure": last.pressure, "flow": last.flow})
+    steps.append(ProcessStep(config.hours, config.hours, terminal))
+    return steps
+
+
+def flip_loading_state(field: np.ndarray) -> np.ndarray:
+    # Axial reversal in RZ. In 3D, rotate 180° about the furnace's X axis.
+    return field[::-1, :] if field.ndim == 2 else field[::-1, ::-1, :]

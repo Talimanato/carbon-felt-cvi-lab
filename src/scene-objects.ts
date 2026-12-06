@@ -242,3 +242,21 @@ export function createFeltPieces(objects: ArrangementObject[], material: THREE.M
   }
   return pieces;
 }
+
+export function createImportedFelt(vertices: number[], material: THREE.MeshStandardMaterial): FieldPiece {
+  const vertexCoordsMm = new Float32Array(vertices);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(vertexCoordsMm.map(coordinate => coordinate * SCALE), 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(vertices.length).fill(1), 3));
+  geometry.computeVertexNormals();
+  const surface = material.clone();
+  surface.side = THREE.DoubleSide;
+  surface.vertexColors = true;
+  surface.normalMap = null;
+  surface.roughnessMap = null;
+  surface.map = null;
+  const mesh = new THREE.Mesh(geometry, surface);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return { mesh, sample: [0, 0, 0], vertexCoordsMm, objectId: 'imported-felt' };
+}

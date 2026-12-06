@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 import numpy as np
 import scipy.sparse as sp
@@ -22,6 +22,7 @@ from .geometry import (
     CylindricalGrid,
 )
 from .materials import R_GAS, GasMixtureFields
+from .diagnostics import relative_residual
 
 
 @dataclass
@@ -36,6 +37,7 @@ class FlowResult2D:
     mass_imbalance: float
     reynolds_number: float
     iterations: int
+    residuals: list[dict[str, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -52,6 +54,7 @@ class FlowResult3D:
     mass_imbalance: float
     reynolds_number: float
     iterations: int
+    residuals: list[dict[str, float]] = field(default_factory=list)
 
 
 def _opaque_mask(region: np.ndarray) -> np.ndarray:
@@ -92,7 +95,8 @@ def solve_flow_2d(
     rho = gas.rho
     mu = gas.mu
     opaque = _opaque_mask(grid.region)
-    drag = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt)
+    drag_horizontal = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityRadial)
+    drag_axial = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityAxial)
 
     q_std = config.flow / 60000.0
     rho_std = 101325.0 * gas.molar_mass / (R_GAS * 273.15)
@@ -124,8 +128,8 @@ def solve_flow_2d(
     mu_r = 2.0 * mu[:, :-1] * mu[:, 1:] / np.maximum(mu[:, :-1] + mu[:, 1:], 1.0e-18)
     mu_y = 2.0 * mu[:-1, :] * mu[1:, :] / np.maximum(mu[:-1, :] + mu[1:, :], 1.0e-18)
 
-    drag_r = 0.5 * (drag[:, :-1] + drag[:, 1:])
-    drag_y = 0.5 * (drag[:-1, :] + drag[1:, :])
+    drag_r = 0.5 * (drag_horizontal[:, :-1] + drag_horizontal[:, 1:])
+    drag_y = 0.5 * (drag_axial[:-1, :] + drag_axial[1:, :])
 
     vol_r = 0.5 * (grid.vol[:, :-1] + grid.vol[:, 1:])
     vol_y = 0.5 * (grid.vol[:-1, :] + grid.vol[1:, :])
@@ -228,6 +232,7 @@ def solve_flow_2d(
     p = np.zeros((ny, nr), dtype=np.float64)
     iters_done = 0
 
+    residuals = []
     for it in range(max_iters):
         iters_done = it + 1
 
@@ -363,6 +368,9 @@ def solve_flow_2d(
             shape=(n_tot, n_tot),
         ).tocsc()
         sol = spla.spsolve(mat, rhs_iter)
+        lhs = mat @ sol
+        axes = {"momentumR": slice(0, n_ur), "momentumY": slice(n_ur, n_ur + n_uy), "continuity": slice(n_ur + n_uy, None)}
+        residuals.append({key: relative_residual(lhs[rows], rhs_iter[rows]) for key, rows in axes.items()})
 
         ur_new = sol[:n_ur].reshape(ny, nr - 1)
         uy_new = sol[n_ur : n_ur + n_uy].reshape(ny - 1, nr)
@@ -437,6 +445,7 @@ def solve_flow_2d(
         mass_imbalance=min(mass_imbalance, 1.0),
         reynolds_number=reynolds,
         iterations=iters_done,
+        residuals=residuals,
     )
 
 
@@ -455,7 +464,8 @@ def solve_flow_3d(
     rho = gas.rho
     mu = gas.mu
     opaque = _opaque_mask(grid.region)
-    drag = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt)
+    drag_horizontal = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityRadial)
+    drag_axial = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityAxial)
 
     q_std = config.flow / 60000.0
     rho_std = 101325.0 * gas.molar_mass / (R_GAS * 273.15)
@@ -483,9 +493,9 @@ def solve_flow_3d(
     mu_y = 2.0 * mu[:, :-1, :] * mu[:, 1:, :] / np.maximum(mu[:, :-1, :] + mu[:, 1:, :], 1.0e-18)
     mu_z = 2.0 * mu[:-1, :, :] * mu[1:, :, :] / np.maximum(mu[:-1, :, :] + mu[1:, :, :], 1.0e-18)
 
-    drag_x = 0.5 * (drag[:, :, :-1] + drag[:, :, 1:])
-    drag_y = 0.5 * (drag[:, :-1, :] + drag[:, 1:, :])
-    drag_z = 0.5 * (drag[:-1, :, :] + drag[1:, :, :])
+    drag_x = 0.5 * (drag_horizontal[:, :, :-1] + drag_horizontal[:, :, 1:])
+    drag_y = 0.5 * (drag_axial[:, :-1, :] + drag_axial[:, 1:, :])
+    drag_z = 0.5 * (drag_horizontal[:-1, :, :] + drag_horizontal[1:, :, :])
 
     t_ref = float(np.mean(T_K[~opaque])) if np.any(~opaque) else 1000.0
     rho_ref = float(np.mean(rho[~opaque])) if np.any(~opaque) else 0.03
@@ -544,7 +554,9 @@ def solve_flow_3d(
     ny_f, ry_i, cy_i = make_3d_indices((nz, ny - 1, nx))
     nz_f, rz_i, cz_i = make_3d_indices((nz - 1, ny, nx))
 
-    def solve_sparse_jacobi(n_s, r_i, c_i, ap, ae, aw, an, as_, af, ab, rhs, x0, symmetric=False) -> np.ndarray:
+    residuals: list[dict[str, float]] = []
+
+    def solve_sparse_jacobi(n_s, r_i, c_i, ap, ae, aw, an, as_, af, ab, rhs, x0, equation, symmetric=False) -> np.ndarray:
         vals = np.concatenate([ap.ravel(), -ae.ravel(), -aw.ravel(), -an.ravel(), -as_.ravel(), -af.ravel(), -ab.ravel()])
         mat = sp.coo_matrix((vals, (r_i, c_i)), shape=(n_s, n_s)).tocsr()
         inv_d = 1.0 / np.maximum(ap.ravel(), 1.0e-18)
@@ -553,6 +565,7 @@ def solve_flow_3d(
             sol, _ = spla.cg(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=1e-4, maxiter=250)
         else:
             sol, _ = spla.bicgstab(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=1e-4, maxiter=140)
+        residuals[-1][equation] = relative_residual(mat @ sol, rhs.ravel())
         return sol.reshape(ap.shape)
 
     alpha_u = 0.60
@@ -576,6 +589,7 @@ def solve_flow_3d(
     iters_done = 0
     for it in range(max_iters):
         iters_done = it + 1
+        residuals.append({})
 
         # ---- 1) ux_f momentum (nz, ny, nx - 1) ----
         ux_c = np.zeros((nz, ny, nx), dtype=np.float64)
@@ -623,7 +637,7 @@ def solve_flow_3d(
         ap_xm = np.where(face_op_x, 1.0, ap_x_rel)
         rhs_x = np.where(face_op_x, 0.0, rhs_x)
 
-        ux_f = solve_sparse_jacobi(nx_f, rx_i, cx_i, ap_xm, ae_xm, aw_xm, an_xm, as_xm, af_xm, ab_xm, rhs_x, ux_f)
+        ux_f = solve_sparse_jacobi(nx_f, rx_i, cx_i, ap_xm, ae_xm, aw_xm, an_xm, as_xm, af_xm, ab_xm, rhs_x, ux_f, "momentumX")
 
         # ---- 2) uy_f momentum (nz, ny - 1, nx) ----
         uy_c = np.zeros((nz, ny, nx), dtype=np.float64)
@@ -674,7 +688,7 @@ def solve_flow_3d(
         ap_ym = np.where(face_op_y, 1.0, ap_y_rel)
         rhs_y = np.where(face_op_y, 0.0, rhs_y)
 
-        uy_f = solve_sparse_jacobi(ny_f, ry_i, cy_i, ap_ym, ae_ym, aw_ym, an_ym, as_ym, af_ym, ab_ym, rhs_y, uy_f)
+        uy_f = solve_sparse_jacobi(ny_f, ry_i, cy_i, ap_ym, ae_ym, aw_ym, an_ym, as_ym, af_ym, ab_ym, rhs_y, uy_f, "momentumY")
 
         # ---- 3) uz_f momentum (nz - 1, ny, nx) ----
         uz_c = np.zeros((nz, ny, nx), dtype=np.float64)
@@ -714,7 +728,7 @@ def solve_flow_3d(
         ap_zm = np.where(face_op_z, 1.0, ap_z_rel)
         rhs_z = np.where(face_op_z, 0.0, rhs_z)
 
-        uz_f = solve_sparse_jacobi(nz_f, rz_i, cz_i, ap_zm, ae_zm, aw_zm, an_zm, as_zm, af_zm, ab_zm, rhs_z, uz_f)
+        uz_f = solve_sparse_jacobi(nz_f, rz_i, cz_i, ap_zm, ae_zm, aw_zm, an_zm, as_zm, af_zm, ab_zm, rhs_z, uz_f, "momentumZ")
 
         # ---- 4) Pressure Correction Poisson on staggered face fluxes ----
         dx_f = np.where(face_op_x, 0.0, ax / ap_x_rel)
@@ -753,7 +767,7 @@ def solve_flow_3d(
         rhs_p = np.where(p_fix_it, 0.0, -mass_res)
 
         p_prime = solve_sparse_jacobi(
-            n_p, row_p, col_p, ap_p_sym, px_sym, px_sym, py_sym, py_sym, pz_sym, pz_sym, rhs_p, p_prime_guess, symmetric=True
+            n_p, row_p, col_p, ap_p_sym, px_sym, px_sym, py_sym, py_sym, pz_sym, pz_sym, rhs_p, p_prime_guess, "pressureCorrection", symmetric=True
         )
         p_prime[p_fix_it] = 0.0
         p_prime_guess = p_prime
@@ -829,4 +843,5 @@ def solve_flow_3d(
         mass_imbalance=min(mass_imbalance, 1.0),
         reynolds_number=reynolds,
         iterations=iters_done,
+        residuals=residuals,
     )

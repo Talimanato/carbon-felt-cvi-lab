@@ -396,6 +396,31 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
         accuracy_statement = "当前结果使用名义动力学系数；可用于趋势、均匀性和敏感性分析，不应直接作为实验绝对增重/密度真值。"
     literature_checks: list[dict[str, Any]] = []
     initial_porosity_pct = 100.0 * (1.0 - config.initialDensity / config.fiberDensity)
+    window_issues = []
+    if config.schedule:
+        window_issues.append("内置文献验证采用恒定工况，分段时间表需独立验证。")
+    if config.feltMesh:
+        window_issues.append("导入几何需独立进行网格和实验验证。")
+    if config.radiationMode == "surface":
+        window_issues.append("面对面辐射采用透明气体和等温炉壁，需要独立热场验证。")
+    if config.couplingMode == "two-scale":
+        window_issues.append("两尺度模型固定反应器气场，需验证增密反馈及平板厚度方向剖面。")
+    if config.mechanismYaml:
+        window_issues.append("导入机理改变了均相反应，现有文献标定窗口需要重新验证。")
+    if any(factor != 1.0 for factor in (config.permeabilityRadial, config.permeabilityAxial, config.diffusivityRadial, config.diffusivityAxial)):
+        window_issues.append("定向渗透率和扩散倍率需要独立材料试验校验。")
+    if config.gas != "methane" or config.heatingMode != "resistance":
+        window_issues.append("定量案例覆盖电阻加热下的甲烷 CVI。")
+    if not 1070 <= config.temperature <= 1100:
+        window_issues.append("炉温超出文献案例 1070–1100 °C。")
+    if not 20 <= config.pressure <= 30:
+        window_issues.append("总压超出文献案例 20–30 kPa。")
+    if not 88 <= initial_porosity_pct <= 93:
+        window_issues.append("初始孔隙率超出文献案例 88–93%。")
+    if config.hours > 144:
+        window_issues.append("运行时长超出文献案例最长 144 h。")
+    if window_issues:
+        accuracy_statement += " 工况超出内置文献案例覆盖范围，文献外推仅供趋势分析。"
     benzinger_applicable = (
         config.gas == "methane"
         and config.heatingMode == "resistance"
@@ -420,6 +445,8 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
         "kineticScale": config.kineticScale,
         "kineticScaleSource": source,
         "accuracyStatement": accuracy_statement,
+        "windowIssues": window_issues,
+        "literatureConfidence": "trend-only" if window_issues else "within-case-envelope",
         "literatureChecks": literature_checks,
         "requiredForPaperReproduction": [
             "炉膛与装填几何、碳毡尺寸和初始密度",

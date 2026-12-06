@@ -70,7 +70,7 @@ test('generateEngineeringReportHtml emits escaped metrics, layer summary, and sn
   const html = generateEngineeringReportHtml(base, 60, 'data:image/png;base64,iVBORw0KGgo=');
   assert.ok(html.includes('<!doctype html>'));
   assert.ok(html.includes('Python 2D-RZ 轴对称 FVM'));
-  assert.ok(html.includes('收敛'));
+  assert.ok(html.includes('全局流量平衡'));
   assert.ok(html.includes('data:image/png;base64,iVBORw0KGgo='));
   assert.ok(html.includes('11.20 V'));
   assert.equal(html.includes('<script>alert(1)</script>'), false);

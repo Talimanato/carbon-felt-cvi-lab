@@ -74,10 +74,28 @@ npm run build:offline
 
 ## 后端 API 端点
 
+FastAPI 在 `/docs` 提供交互文档，在 `/openapi.json` 提供接口定义。Python 客户端与 Jupyter 算例位于 `examples/`。
+
 - `GET /api/health`：返回服务版本、运行时长、活跃任务数、LRU 缓存统计及引擎能力声明。
 - `GET /api/metrics`：返回累计仿真/扫描次数、取消/失败计数、平均求解耗时及缓存命中指标。
 - `POST /api/simulate` & `POST /api/simulate/stream`：同步 JSON（带 `X-Cache: HIT|MISS`）或 SSE 流式耦合求解（支持断连协同中止）。
 - `POST /api/sweep` & `POST /api/sweep/stream`：同步或 SSE 逐点流式参数扫描与 Pareto 评分推荐。
+- `POST /api/mesh-study`：固定工况运行三档求解网格，返回终态指标与可估计时的 GCI。
+- `POST /api/uncertainty`：按输入范围执行 LHS，返回平均密度分位带及终态 Spearman 秩相关。
+- `GET /api/validation/benchmarks`、`POST /api/validation/run`：文献案例目录与回归输出。
+- `POST /api/mechanism/check`：以 `{yaml, gas, carrier}` 验证自定义 Cantera 机理。运行时把源文本写入 `config.mechanismYaml`。
+- `POST /api/jobs`、`/api/jobs/mesh-study`、`/api/jobs/uncertainty`：提交后台仿真或研究。`GET /api/jobs/{id}?result=true` 读取结果，`DELETE /api/jobs/{id}` 请求中止。队列属于单个后端进程，保留最近四次结束的作业，最长 30 分钟。工作台刷新后会续接后台仿真，服务重启会清空队列。
+
+### 扩展工况和场数据
+
+- 工艺段采用分段准稳态边界，渐变温度在耦合步取样。段前翻转支持对称装填，去积碳按网格表层深度还原初始毡密度，保留骨架和几何。
+- 渗透率和扩散率采用沿炉轴和横向的对角倍率。STL 和在线工作台的 STEP 导入采用居中的封闭三角面，在三维网格进行分数体素化。STEP 单位从文件读取，浏览器通过 [occt-import-js](https://github.com/kovacsv/occt-import-js/tree/0.0.23)（LGPL-2.1）转换成毫米。
+- VTU 导出使用重采样后的笛卡尔可视化网格，坐标单位为米。网格研究使用原始求解网格。运行记录包含参数哈希、求解器版本、网格档位及标定来源。
+- HTML 工程报告保留视口截图，PDF 使用浏览器打印，Word 导出提供可编辑的正文与数据表。
+- 在线工作台可在「气氛 → 气相反应机理」导入 Cantera YAML，示例见 [甲烷机理演示](examples/methane_mechanism_demo.yaml)。文件须为单个内联理想气体相，匹配当前前驱体、输运组分及载气。表面沉积沿用内置模型，使用自定义机理的工况需要重新验证。
+- 可选三维面对面辐射以体素边界为漫射灰体面，用 48 条余弦加权射线求视角系数，校正互易性和行和后迭代求解辐射度。气腔为透明介质，炉壁按工艺设定温度、进出口按 300 K 处理。多孔毡内部保留原有辐射导热近似。
+- 两尺度模式适用于恒定工况下的平板单层或堆叠。反应器只计算初始稳态气场，每块平板以 48 个厚度控制体更新反应、扩散和孔隙率，随后按体积守恒投影到炉体网格。局部模型采用两侧等浓度边界和等效碳源，增密对反应器气场的反馈由双向耦合模式计算。
+- 两尺度模式的出口碳通量由初始反应器出口和预制体摄碳的变化估计。输出保留初始反应器碳平衡差额，内置缩减机理未追踪部分气相产物，差额也包含这些产物的碳。
 
 ---
 
