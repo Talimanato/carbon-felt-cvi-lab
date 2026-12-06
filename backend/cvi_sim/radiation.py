@@ -76,7 +76,9 @@ def _face_intersections(cells, side, gas, face_ids, spacing, ray_count):
     return hits
 
 
-def build_surface_radiation(grid: CartesianGrid3D, ray_count: int = 48) -> SurfaceRadiation:
+def build_surface_radiation(
+    grid: CartesianGrid3D, ray_count: int = 48, *, route: str = "bottom",
+) -> SurfaceRadiation:
     gas = grid.region == GAS
     spacing = np.array([grid.dz, grid.dy, grid.dx])
     shape = gas.shape
@@ -84,6 +86,7 @@ def build_surface_radiation(grid: CartesianGrid3D, ray_count: int = 48) -> Surfa
     coords = np.argwhere(gas)
     face_ids = np.full((*shape, 6), -1, dtype=int)
     cells_by_side, areas, solids, ports = [], [], [], []
+    inlet_side, outlet_side = {"bottom": (2, 3), "top": (3, 2), "side": (4, 5)}[route]
     offset = 0
     for side in range(6):
         axis, sign = side // 2, 2 * (side % 2) - 1
@@ -100,7 +103,10 @@ def build_surface_radiation(grid: CartesianGrid3D, ray_count: int = 48) -> Surfa
         cells_by_side.append(cells)
         areas.extend([float(np.prod(spacing) / spacing[axis])] * count)
         solids.extend(np.where(boundary, -1, index))
-        ports.extend(boundary & (grid.inlet_mask[tuple(cells.T)] | grid.outlet_mask[tuple(cells.T)]))
+        ports.extend(boundary & (
+            ((side == inlet_side) & grid.inlet_mask[tuple(cells.T)])
+            | ((side == outlet_side) & grid.outlet_mask[tuple(cells.T)])
+        ))
         face_ids[(*cells.T, side)] = np.arange(offset, offset + count)
         offset += count
 
