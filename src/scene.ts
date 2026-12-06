@@ -10,6 +10,8 @@ import {
   layerCenter,
   layerCount,
   loadingHeight,
+  portGeometry,
+  sensorPositions,
   type Cell,
   type Config,
   type FlowField,
@@ -20,7 +22,9 @@ import {
   type VoxelFields,
 } from './model';
 import type { ArrangementObject } from './arrangement';
-import { createFeltPieces, type FieldPiece } from './scene-objects';
+import { stagePosition } from './stage-time';
+import { closedPoreSurface, meshSection, velocityArrows } from './scene-diagnostics';
+import { createFeltPieces, createImportedFelt, type FieldPiece } from './scene-objects';
 import {
   createProceduralPbrTextures,
   sampleColormapColor,
@@ -30,12 +34,16 @@ import {
   type MaterialTextureSet,
 } from './scene-textures';
 
-export type ViewMode = 'density' | 'porosity' | 'temperature' | 'pressure' | 'species' | 'magnetic' | 'flow';
+export type ViewMode = 'density' | 'porosity' | 'temperature' | 'pressure' | 'species' | 'magnetic' | 'flow' | 'deposition';
+export type DiagnosticOverlay = 'none' | 'mesh' | 'pore' | 'vectors';
 export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'thiele';
 export type EmView = 'b' | 'j' | 'q';
 export type RenderStyle = 'scientific' | 'realistic';
 export type SliceAxis = 'none' | 'xy' | 'zy' | 'xz';
 export type CameraPreset = 'iso' | 'front' | 'top' | 'side';
+export type SpatialPoint = { x: number; y: number; z: number };
+export type PlacementSurface = { axis: keyof SpatialPoint; mm: number } | { wall: -1 | 1 };
+type SpatialSelection = { target: 'object' | 'sensor' | 'inlet' | 'outlet'; id: string };
 
 export interface ProbeReadout {
   clientX: number;
@@ -141,6 +149,10 @@ export function fieldBounds(
 ): FieldRange {
   const cfg = simulation?.config ?? DEFAULT;
   const voxel = simulation?.voxel;
+  if (voxel?.stageTimes?.length && cfg.schedule?.length) {
+    const hour = Math.min(60, Math.max(0, frameIndex)) * cfg.hours / 60;
+    frameIndex = 60 * stagePosition(voxel.stageTimes, hour) / Math.max(1, voxel.stageTimes.length - 1);
+  }
 
   if (mode === 'density') {
     const arr = pickStageArray(voxel?.densityFrames, frameIndex);
@@ -254,6 +266,12 @@ export function fieldBounds(
     return { min: 0, max: maxB, unit: 'mT', label: '磁感应强度 |B| (mT)' };
   }
 
+  if (mode === 'deposition') {
+    const values = pickStageArray(voxel?.depositionStages, frameIndex);
+    const max = (values && sampleQuantiles(values, [0.98], v => v > 0)?.[0]) || 1;
+    return { min: 0, max, unit: 'kg/m³/h', label: '单位毡体积沉积质量速率 (kg/m³/h)' };
+  }
+
   // flow
   const spdArr = pickStageArray(voxel?.speedStages, frameIndex);
   let maxSpd = 0.15;
@@ -296,7 +314,7 @@ function interpolateStageValue(
   return vLo * (1 - alpha) + vHi * alpha;
 }
 
-function sampleVoxelTrilinear(
+export function sampleVoxelTrilinear(
   arr: Float32Array,
   nx: number,
   ny: number,
@@ -312,9 +330,9 @@ function sampleVoxelTrilinear(
   const dy = heightMm / ny;
   const dz = widthMm / nz;
 
-  const fx = Math.max(0, Math.min(nx - 1.0001, (xMm + widthMm * 0.5) / dx - 0.5));
-  const fy = Math.max(0, Math.min(ny - 1.0001, (yMm + heightMm * 0.5) / dy - 0.5));
-  const fz = Math.max(0, Math.min(nz - 1.0001, (zMm + widthMm * 0.5) / dz - 0.5));
+  const fx = Math.max(0, Math.min(nx - 1, (xMm + widthMm * 0.5) / dx - 0.5));
+  const fy = Math.max(0, Math.min(ny - 1, (yMm + heightMm * 0.5) / dy - 0.5));
+  const fz = Math.max(0, Math.min(nz - 1, (zMm + widthMm * 0.5) / dz - 0.5));
 
   const ix0 = Math.floor(fx);
   const iy0 = Math.floor(fy);
@@ -431,6 +449,9 @@ export class FurnaceScene {
   private readonly flowGroup = new THREE.Group();
   private readonly emFieldGroup = new THREE.Group();
   private readonly sensorGroup = new THREE.Group();
+  private readonly diagnosticGroup = new THREE.Group();
+  private diagnosticOverlay: DiagnosticOverlay = 'none';
+  private diagnosticKey: string | number | Float32Array | undefined;
 
   private readonly clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
   private readonly clipMaterials: THREE.Material[] = [];
@@ -464,6 +485,12 @@ export class FurnaceScene {
   private lastFrame: Frame | null = null;
   private lastMode: ViewMode = 'density';
   private lastFrameIndex = 60;
+  private get stageFrameIndex(): number {
+    const times = this.simulation?.voxel?.stageTimes;
+    return times?.length && this.simulation?.config.schedule?.length && this.lastFrame
+      ? 60 * stagePosition(times, this.lastFrame.time) / Math.max(1, times.length - 1)
+      : this.lastFrameIndex;
+  }
 
   // Dynamic slice plane
   private sliceMesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
@@ -487,18 +514,40 @@ export class FurnaceScene {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
   private probeHandler: ((r: ProbeReadout | null) => void) | null = null;
+  private placement: { surface: PlacementSurface; apply: (point: SpatialPoint | null) => void } | null = null;
+  private spatialSelectionHandler?: (selection: SpatialSelection) => void;
+  private pointerStart: { x: number; y: number } | null = null;
   private pointerDown = false;
   private lastProbeTime = 0;
   private contextLostHandler?: () => void;
   private contextRestoredHandler?: () => void;
-  private readonly onPointerDownDom = () => {
+  private readonly onPointerDownDom = (event: PointerEvent) => {
     this.pointerDown = true;
+    this.pointerStart = event.isPrimary && event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
   };
-  private readonly onPointerUpDom = () => {
+  private readonly onPointerUpDom = (event: PointerEvent) => {
     this.pointerDown = false;
+    const start = this.pointerStart;
+    this.pointerStart = null;
+    if (!start || Math.hypot(start.x - event.clientX, start.y - event.clientY) > 6
+      || !this.setPointerRay(event.clientX, event.clientY)) return;
+    if (this.placement) {
+      this.placement.apply(this.placementPoint(this.placement.surface));
+      return;
+    }
+    if (!this.spatialSelectionHandler) return;
+    const targets = [this.porousGroup, this.hardwareGroup, this.sensorGroup, this.shellGroup].filter(group => group.visible)
+      .flatMap(group => group.children.filter(item => item.visible && item.userData.spatialSelection));
+    const hits = this.raycaster.intersectObjects(targets, false);
+    // Sensor labels render over geometry, so the visible label takes priority over mesh hits.
+    const hit = hits.find(({ object }) => object instanceof THREE.Sprite)
+      ?? hits.find(({ object, point }) => !this.cutaway || object.parent === this.shellGroup
+        || this.clipPlane.distanceToPoint(point) >= 0);
+    if (hit) this.spatialSelectionHandler(hit.object.userData.spatialSelection as SpatialSelection);
   };
   private readonly onPointerLeaveDom = () => {
     this.pointerDown = false;
+    this.pointerStart = null;
     this.probeHandler?.(null);
   };
   private readonly onPointerMoveDom = (ev: PointerEvent) => {
@@ -717,6 +766,7 @@ export class FurnaceScene {
       this.flowGroup,
       this.emFieldGroup,
       this.sensorGroup,
+      this.diagnosticGroup,
     );
     this.scene.add(this.furnaceGroup);
 
@@ -795,7 +845,7 @@ export class FurnaceScene {
     this.setCameraPreset('iso');
   }
 
-  setCameraPreset(preset: CameraPreset): void {
+  setCameraPreset(preset: CameraPreset, side: -1 | 1 = 1): void {
     const r = (this.config.diameter / 2) * SCALE;
     const h = this.config.height * SCALE;
     const span = Math.max(r * 2.4, h * 1.45, 1.4);
@@ -804,7 +854,7 @@ export class FurnaceScene {
     } else if (preset === 'top') {
       this.camera.position.set(0.001, span * 2.05, span * 0.22);
     } else if (preset === 'side') {
-      this.camera.position.set(span * 1.85, span * 0.08, 0);
+      this.camera.position.set(side * span * 1.85, span * 0.08, 0);
     } else {
       this.camera.position.set(span * 1.15, span * 0.58, span * 1.42);
     }
@@ -818,22 +868,66 @@ export class FurnaceScene {
     if (!cb) return;
   }
 
+  setSpatialSelectionHandler(handler: (selection: SpatialSelection) => void): void {
+    this.spatialSelectionHandler = handler;
+  }
+
+  setPlacement(surface: PlacementSurface | null, apply: (point: SpatialPoint | null) => void): void {
+    this.placement = surface ? { surface, apply } : null;
+    this.renderer.domElement.classList.toggle('placing', Boolean(surface));
+    this.probeHandler?.(null);
+  }
+
+  private placementPoint(surface: PlacementSurface): SpatialPoint | null {
+    const ray = this.raycaster.ray;
+    const point = new THREE.Vector3();
+    const radius = this.config.diameter / 2 * SCALE;
+    const halfHeight = this.config.height / 2 * SCALE;
+    if ('axis' in surface) {
+      const normal = new THREE.Vector3();
+      normal[surface.axis] = 1;
+      if (!ray.intersectPlane(new THREE.Plane(normal, -surface.mm * SCALE), point)) return null;
+    } else {
+      const { origin, direction } = ray;
+      const a = direction.x ** 2 + direction.z ** 2;
+      const b = origin.x * direction.x + origin.z * direction.z;
+      const c = origin.x ** 2 + origin.z ** 2 - radius ** 2;
+      const discriminant = b ** 2 - a * c;
+      if (a < 1e-12 || discriminant < 0) return null;
+      const root = Math.sqrt(discriminant);
+      for (const distance of [(-b - root) / a, (-b + root) / a]) {
+        ray.at(distance, point);
+        if (distance >= 0 && point.x * surface.wall > 0 && Math.abs(point.y) <= halfHeight) {
+          return { x: point.x / SCALE, y: point.y / SCALE, z: point.z / SCALE };
+        }
+      }
+      return null;
+    }
+    if (Math.hypot(point.x, point.z) > radius + 1e-8 || Math.abs(point.y) > halfHeight + 1e-8) return null;
+    return { x: point.x / SCALE, y: point.y / SCALE, z: point.z / SCALE };
+  }
+
+  private setPointerRay(x: number, y: number): boolean {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    this.pointerNdc.x = ((x - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((y - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    return true;
+  }
+
   setContextHandlers(onLost?: () => void, onRestored?: () => void): void {
     this.contextLostHandler = onLost;
     this.contextRestoredHandler = onRestored;
   }
 
   private handlePointerMove(ev: PointerEvent): void {
-    if (this.disposed || this.pointerDown || !this.probeHandler || !this.simulation?.voxel) return;
+    if (this.disposed || this.pointerDown || this.placement || !this.probeHandler || !this.simulation?.voxel) return;
     const now = performance.now();
     if (now - this.lastProbeTime < 60) return;
     this.lastProbeTime = now;
 
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    this.pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-    this.pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
-    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    if (!this.setPointerRay(ev.clientX, ev.clientY)) return;
 
     const targets: THREE.Object3D[] = [];
     if (this.sliceMesh && this.sliceMesh.visible) targets.push(this.sliceMesh);
@@ -860,19 +954,20 @@ export class FurnaceScene {
     const range = fieldBounds(sim, this.lastMode, this.speciesView, this.lastFrameIndex, this.emView);
     const dummyPiece = this.pieces[0];
     const activeNum = dummyPiece
-      ? this.sampleFieldAtPoint(this.lastMode, xMm, yMm, zMm, dummyPiece, range)
+      ? this.sampleFieldAtPoint(this.lastMode, xMm, yMm, zMm, range)
       : range.min;
 
-    const density = dummyPiece ? this.sampleFieldAtPoint('density', xMm, yMm, zMm, dummyPiece, range) : undefined;
-    const porosity = dummyPiece ? this.sampleFieldAtPoint('porosity', xMm, yMm, zMm, dummyPiece, range) : undefined;
-    const temperature = dummyPiece ? this.sampleFieldAtPoint('temperature', xMm, yMm, zMm, dummyPiece, range) : undefined;
-    const pressure = dummyPiece ? this.sampleFieldAtPoint('pressure', xMm, yMm, zMm, dummyPiece, range) : undefined;
-    const speed = dummyPiece ? this.sampleFieldAtPoint('flow', xMm, yMm, zMm, dummyPiece, range) : undefined;
+    const density = dummyPiece ? this.sampleFieldAtPoint('density', xMm, yMm, zMm, range) : undefined;
+    const porosity = dummyPiece ? this.sampleFieldAtPoint('porosity', xMm, yMm, zMm, range) : undefined;
+    const temperature = dummyPiece ? this.sampleFieldAtPoint('temperature', xMm, yMm, zMm, range) : undefined;
+    const pressure = dummyPiece && voxel?.pressureStages?.length
+      ? this.sampleFieldAtPoint('pressure', xMm, yMm, zMm, range) : undefined;
+    const speed = dummyPiece ? this.sampleFieldAtPoint('flow', xMm, yMm, zMm, range) : undefined;
     const cfg = sim.config ?? this.config;
     const c1 = voxel.c1Stages?.length
       ? interpolateStageValue(
           voxel.c1Stages,
-          this.lastFrameIndex,
+          this.stageFrameIndex,
           a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm),
           0,
         )
@@ -880,7 +975,7 @@ export class FurnaceScene {
     const thiele = voxel.thieleStages?.length
       ? interpolateStageValue(
           voxel.thieleStages,
-          this.lastFrameIndex,
+          this.stageFrameIndex,
           a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm),
           0,
         )
@@ -891,13 +986,13 @@ export class FurnaceScene {
     let emPower: number | undefined;
     if (cfg.heatingMode !== 'resistance') {
       bMag = voxel.bMagStages?.length
-        ? interpolateStageValue(voxel.bMagStages, this.lastFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
+        ? interpolateStageValue(voxel.bMagStages, this.stageFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
         : undefined;
       jMag = voxel.jMagStages?.length
-        ? interpolateStageValue(voxel.jMagStages, this.lastFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
+        ? interpolateStageValue(voxel.jMagStages, this.stageFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
         : undefined;
       emPower = voxel.emPowerStages?.length
-        ? interpolateStageValue(voxel.emPowerStages, this.lastFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
+        ? interpolateStageValue(voxel.emPowerStages, this.stageFrameIndex, a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, cfg.diameter, cfg.height, xMm, yMm, zMm), 0)
         : undefined;
     }
 
@@ -935,6 +1030,9 @@ export class FurnaceScene {
         activeLabel = '磁感应强度 |B|';
         activeValue = `${activeNum.toFixed(3)} mT`;
       }
+    } else if (this.lastMode === 'deposition') {
+      activeLabel = '沉积质量速率';
+      activeValue = `${activeNum.toPrecision(4)} kg/m³/h`;
     } else if (this.lastMode === 'flow') {
       activeLabel = '表观流速 |u|';
       activeValue = `${activeNum.toFixed(4)} m/s`;
@@ -963,7 +1061,6 @@ export class FurnaceScene {
 
   setLoading(config: Config, _cells: Cell[], arrangement: ArrangementObject[] = []): void {
     this.config = { ...config };
-    this.emView = config.heatingMode === 'ecvi' ? 'j' : 'b';
     this.clearGroup(this.shellGroup);
     this.clearGroup(this.hardwareGroup);
     this.clearGroup(this.porousGroup);
@@ -977,7 +1074,7 @@ export class FurnaceScene {
     this.sliceBorder = null;
 
     this.buildFurnaceShell();
-    this.buildHeatingHardware();
+    this.buildHeatingHardware(arrangement);
     this.buildArrangement(arrangement);
     this.buildEmFieldOverlay();
     this.buildSensorProbes(this.sensorList);
@@ -988,12 +1085,19 @@ export class FurnaceScene {
     this.requestRender();
   }
 
-  setSimulation(sim: Simulation): void {
+  setSimulation(sim: Simulation | null): void {
     this.simulation = sim;
-    this.sensorList = sim.sensors ?? [];
+    if (!sim) {
+      this.lastFrame = null;
+      this.lastFrameIndex = 0;
+    }
+    this.sensorList = sim?.sensors ?? [];
     this.buildSensorProbes(this.sensorList);
     this.buildEmFieldOverlay();
-    this.setFlow(sim.flow, sim.voxel, sim.config);
+    this.setFlow(sim?.flow, sim?.voxel, sim?.config);
+    this.diagnosticKey = undefined;
+    this.rebuildDiagnosticOverlay();
+    this.updateSliceTexture();
     this.requestRender();
   }
 
@@ -1005,6 +1109,7 @@ export class FurnaceScene {
     this.refreshAppearance();
     this.updateSliceTexture();
     this.rebuildStreamlines();
+    this.rebuildDiagnosticOverlay();
     this.emFieldGroup.visible = this.lastMode === 'magnetic';
     if (modeChanged && this.flowGroup.visible && this.tracerMesh) {
       this.stepTracers(0.016);
@@ -1061,6 +1166,37 @@ export class FurnaceScene {
     this.requestRender();
   }
 
+  setDiagnosticOverlay(mode: DiagnosticOverlay): void {
+    this.diagnosticOverlay = mode;
+    this.diagnosticKey = undefined;
+    this.rebuildDiagnosticOverlay();
+    this.requestRender();
+  }
+
+  private rebuildDiagnosticOverlay(): void {
+    const sim = this.simulation;
+    const grid = sim?.voxel;
+    const stats = sim?.diagnostics?.meshStats;
+    const mode = this.diagnosticOverlay;
+    const mask = mode === 'pore' ? pickStageArray(grid?.poreClosedStages, this.stageFrameIndex) : undefined;
+    const velocity = mode === 'vectors' ? pickStageArray(grid?.velocityStages, this.stageFrameIndex) : undefined;
+    const key = mask ?? velocity ?? (mode === 'mesh' && stats ? stats.cells : 'none');
+    if (this.diagnosticKey === key) return;
+    this.diagnosticKey = key;
+    this.clearGroup(this.diagnosticGroup);
+    if (!sim) return;
+    const object = mode === 'mesh' && stats
+      ? meshSection(stats, sim.config.diameter, sim.config.height)
+      : grid && mask ? closedPoreSurface(grid, mask)
+      : grid && velocity ? velocityArrows(grid, velocity, fieldBounds(sim, 'flow', 'c1', this.lastFrameIndex).max)
+      : null;
+    if (object) {
+      object.scale.setScalar(SCALE);
+      object.renderOrder = 12;
+      this.diagnosticGroup.add(object);
+    }
+  }
+
   setSensors(sensors?: SensorReading[], visible = true): void {
     this.sensorList = sensors ?? [];
     this.sensorsVisible = visible;
@@ -1077,19 +1213,6 @@ export class FurnaceScene {
 
   setCutaway(cutaway: boolean): void {
     this.cutaway = cutaway;
-    if (cutaway && this.sliceAxis === 'none') {
-      this.sliceAxis = 'xy';
-      this.sliceOffset = 0;
-    } else if (!cutaway && this.sliceAxis === 'xy' && Math.abs(this.sliceOffset) < 1e-4) {
-      if (
-        this.lastMode !== 'pressure' &&
-        this.lastMode !== 'temperature' &&
-        this.lastMode !== 'flow' &&
-        this.lastMode !== 'magnetic'
-      ) {
-        this.sliceAxis = 'none';
-      }
-    }
     this.applyCutawayState();
     this.rebuildSlicePlane();
     this.updateSliceTexture();
@@ -1141,6 +1264,33 @@ export class FurnaceScene {
         m.clippingPlanes = activeClip;
         m.needsUpdate = true;
       }
+    }
+  }
+
+  private drawPortOutlines(shellRadius: number, lidOffset: number): void {
+    for (const port of ['inlet', 'outlet'] as const) {
+      const { x, y, z, sign, halfY, halfZ, ring } = portGeometry(this.config, port);
+      const points: THREE.Vector3[] = [];
+      if (this.config.route === 'side') {
+        for (const edge of [-1, 1]) {
+          for (let i = 0; i <= 24; i++) {
+            const pz = (z + edge * (1 - 2 * i / 24) * halfZ) * SCALE;
+            const px = sign * Math.sqrt(Math.max(0, shellRadius ** 2 - pz ** 2));
+            points.push(new THREE.Vector3(px, (y + edge * halfY) * SCALE, pz));
+          }
+        }
+      } else {
+        const radius = ring || halfZ;
+        for (let i = 0; i < 64; i++) {
+          const angle = i / 64 * Math.PI * 2;
+          points.push(new THREE.Vector3((x + radius * Math.cos(angle)) * SCALE,
+            y * SCALE + sign * lidOffset, (z + radius * Math.sin(angle)) * SCALE));
+        }
+      }
+      const material = new THREE.LineBasicMaterial({
+        color: port === 'inlet' ? '#67e8f9' : '#fbbf24', transparent: true, opacity: 0.9, depthTest: false,
+      });
+      this.shellGroup.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(points), material));
     }
   }
 
@@ -1278,41 +1428,49 @@ export class FurnaceScene {
     });
 
     const route = this.config.route;
-    const clampPortRadial = (value: number): number => Math.max(-r * 0.76, Math.min(r * 0.76, value * SCALE));
-    const clampPortY = (value: number): number => Math.max(-h * 0.20, Math.min(h * 0.20, value * SCALE));
+    const inlet = portGeometry(this.config, 'inlet');
+    const outlet = portGeometry(this.config, 'outlet');
+    const markPort = (target: 'inlet' | 'outlet', ...objects: THREE.Object3D[]) => {
+      for (const item of objects) item.userData.spatialSelection = { target, id: target };
+    };
+    const shellX = (port: ReturnType<typeof portGeometry>, offset: number) =>
+      port.sign * Math.sqrt(Math.max(0, (outerR + offset) ** 2 - (port.z * SCALE) ** 2));
+    this.drawPortOutlines(outerR + 0.01, flangeH + 0.006);
     if (route === 'side') {
       const sidePipeGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.20, 20);
       sidePipeGeo.rotateZ(Math.PI / 2);
 
       const inletStub = new THREE.Mesh(sidePipeGeo, this.steelMat);
-      inletStub.position.set(-(outerR + 0.09), clampPortY(this.config.inletY), clampPortRadial(this.config.inletZ));
+      inletStub.position.set(shellX(inlet, 0.09), inlet.y * SCALE, inlet.z * SCALE);
       const inCollar = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.008, 10, 24), inletCollarMat);
       inCollar.rotation.y = Math.PI / 2;
-      inCollar.position.set(-(outerR + 0.02), clampPortY(this.config.inletY), clampPortRadial(this.config.inletZ));
+      inCollar.position.set(shellX(inlet, 0.02), inlet.y * SCALE, inlet.z * SCALE);
       const inCone = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.22, 24, 1, true), jetPlumeMat);
       inCone.rotation.z = Math.PI / 2;
-      inCone.position.set(-r + 0.11, clampPortY(this.config.inletY), clampPortRadial(this.config.inletZ));
+      inCone.position.set(inlet.x * SCALE + 0.11, inlet.y * SCALE, inlet.z * SCALE);
 
       const outletStub = new THREE.Mesh(sidePipeGeo, this.steelMat);
-      outletStub.position.set(outerR + 0.09, clampPortY(this.config.outletY), clampPortRadial(this.config.outletZ));
+      outletStub.position.set(shellX(outlet, 0.09), outlet.y * SCALE, outlet.z * SCALE);
       const outCollar = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.008, 10, 24), outletCollarMat);
       outCollar.rotation.y = Math.PI / 2;
-      outCollar.position.set(outerR + 0.02, clampPortY(this.config.outletY), clampPortRadial(this.config.outletZ));
+      outCollar.position.set(shellX(outlet, 0.02), outlet.y * SCALE, outlet.z * SCALE);
       const outCone = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.20, 24, 1, true), exhaustPlumeMat);
       outCone.rotation.z = -Math.PI / 2;
-      outCone.position.set(r - 0.10, clampPortY(this.config.outletY), clampPortRadial(this.config.outletZ));
+      outCone.position.set(outlet.x * SCALE - 0.10, outlet.y * SCALE, outlet.z * SCALE);
 
       const inTag = makeLabelSprite('进气口', '#bbf7d0');
-      inTag.position.set(-(outerR + 0.13), clampPortY(this.config.inletY) + 0.045, clampPortRadial(this.config.inletZ));
+      inTag.position.set(shellX(inlet, 0.13), inlet.y * SCALE + 0.045, inlet.z * SCALE);
       const outTag = makeLabelSprite('出气口', '#fecaca');
-      outTag.position.set(outerR + 0.13, clampPortY(this.config.outletY) + 0.045, clampPortRadial(this.config.outletZ));
+      outTag.position.set(shellX(outlet, 0.13), outlet.y * SCALE + 0.045, outlet.z * SCALE);
+      markPort('inlet', inletStub, inCollar, inTag);
+      markPort('outlet', outletStub, outCollar, outTag);
       this.shellGroup.add(inletStub, inCollar, inCone, outletStub, outCollar, outCone, inTag, outTag);
     } else {
       const topStub = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.16, 20), this.steelMat);
       const bottomIsInlet = route === 'bottom';
-      topStub.position.set(clampPortRadial(bottomIsInlet ? this.config.outletX : this.config.inletX), h * 0.5 + flangeH + 0.08, clampPortRadial(bottomIsInlet ? this.config.outletZ : this.config.inletZ));
+      topStub.position.set((bottomIsInlet ? outlet.x : inlet.x) * SCALE, h * 0.5 + flangeH + 0.08, (bottomIsInlet ? outlet.z : inlet.z) * SCALE);
       const botStub = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.15, 20), this.steelMat);
-      botStub.position.set(clampPortRadial(bottomIsInlet ? this.config.inletX : this.config.outletX), -(h * 0.5 + flangeH + 0.075), clampPortRadial(bottomIsInlet ? this.config.inletZ : this.config.outletZ));
+      botStub.position.set((bottomIsInlet ? inlet.x : outlet.x) * SCALE, -(h * 0.5 + flangeH + 0.075), (bottomIsInlet ? inlet.z : outlet.z) * SCALE);
       this.shellGroup.add(topStub, botStub);
 
       const isBottomIn = route === 'bottom';
@@ -1321,26 +1479,28 @@ export class FurnaceScene {
 
       const inCollar = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.008, 10, 28), inletCollarMat);
       inCollar.rotation.x = Math.PI / 2;
-      inCollar.position.set(clampPortRadial(this.config.inletX), inY, clampPortRadial(this.config.inletZ));
+      inCollar.position.set(inlet.x * SCALE, inY, inlet.z * SCALE);
 
       const outCollar = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.008, 10, 28), outletCollarMat);
       outCollar.rotation.x = Math.PI / 2;
-      outCollar.position.set(clampPortRadial(this.config.outletX), outY, clampPortRadial(this.config.outletZ));
+      outCollar.position.set(outlet.x * SCALE, outY, outlet.z * SCALE);
 
       // Flared blowing inlet jet cone inside inlet plenum + exhaust collector cone
       const jetLen = Math.min(0.24, h * 0.14);
       const inCone = new THREE.Mesh(new THREE.ConeGeometry(r * 0.34, jetLen, 28, 1, true), jetPlumeMat);
-      inCone.position.set(clampPortRadial(this.config.inletX), isBottomIn ? -h * 0.5 + jetLen * 0.5 : h * 0.5 - jetLen * 0.5, clampPortRadial(this.config.inletZ));
+      inCone.position.set(inlet.x * SCALE, isBottomIn ? -h * 0.5 + jetLen * 0.5 : h * 0.5 - jetLen * 0.5, inlet.z * SCALE);
       if (isBottomIn) inCone.rotation.x = Math.PI; // Apex points into inlet throat, base flares upward into plenum
 
       const outCone = new THREE.Mesh(new THREE.ConeGeometry(r * 0.28, jetLen * 0.85, 28, 1, true), exhaustPlumeMat);
-      outCone.position.set(clampPortRadial(this.config.outletX), isBottomIn ? h * 0.5 - jetLen * 0.42 : -h * 0.5 + jetLen * 0.42, clampPortRadial(this.config.outletZ));
+      outCone.position.set(outlet.x * SCALE, isBottomIn ? h * 0.5 - jetLen * 0.42 : -h * 0.5 + jetLen * 0.42, outlet.z * SCALE);
       if (!isBottomIn) outCone.rotation.x = Math.PI;
 
       const inTag = makeLabelSprite('进气口', '#bbf7d0');
-      inTag.position.set(clampPortRadial(this.config.inletX) + 0.055, inY, clampPortRadial(this.config.inletZ));
+      inTag.position.set(inlet.x * SCALE + 0.055, inY, inlet.z * SCALE);
       const outTag = makeLabelSprite('出气口', '#fecaca');
-      outTag.position.set(clampPortRadial(this.config.outletX) + 0.055, outY, clampPortRadial(this.config.outletZ));
+      outTag.position.set(outlet.x * SCALE + 0.055, outY, outlet.z * SCALE);
+      markPort('inlet', bottomIsInlet ? botStub : topStub, inCollar, inTag);
+      markPort('outlet', bottomIsInlet ? topStub : botStub, outCollar, outTag);
       this.shellGroup.add(inCollar, outCollar, inCone, outCone, inTag, outTag);
 
       // Perforated gas distributor baffle plate inside inlet plenum (mounted on 3 short standoffs to floor/lid)
@@ -1372,19 +1532,19 @@ export class FurnaceScene {
     this.shellGroup.add(sightBoss);
   }
 
-  private buildHeatingHardware(): void {
+  private buildHeatingHardware(arrangement: ArrangementObject[]): void {
     const r = (this.config.diameter / 2) * SCALE;
     const h = this.config.height * SCALE;
     const hType = this.config.heatingMode;
 
     if (hType === 'resistance') {
-      const nRods = 8;
       const rodR = r * 0.83;
-      const rodGeo = new THREE.CylinderGeometry(0.014, 0.014, h * 0.84, 16);
-      for (let i = 0; i < nRods; i++) {
-        const ang = (i / nRods) * Math.PI * 2 + Math.PI / 8;
-        const rod = new THREE.Mesh(rodGeo, this.heaterMat);
-        rod.position.set(Math.cos(ang) * rodR, 0, Math.sin(ang) * rodR);
+      for (const item of arrangement.filter(item => item.kind === 'heater-tube')) {
+        const radius = (item.diameter ?? 12) / 2 * SCALE;
+        const length = (item.height ?? item.thickness ?? this.config.height * 0.84) * SCALE;
+        const rod = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 16), this.heaterMat);
+        rod.position.set(item.x * SCALE, item.y * SCALE, item.z * SCALE);
+        rod.userData.spatialSelection = { target: 'object', id: item.id };
         rod.castShadow = true;
         this.heaterMeshes.push(rod);
         this.hardwareGroup.add(rod);
@@ -1499,8 +1659,13 @@ export class FurnaceScene {
   }
 
   private buildArrangement(objects: ArrangementObject[]): void {
-    this.pieces = createFeltPieces(objects, this.feltBaseMat);
+    const imported = this.config.feltMesh.length > 0;
+    if (imported) objects = objects.filter(item => item.role !== 'porous' && item.kind !== 'tray' && item.kind !== 'post');
+    this.pieces = imported
+      ? [createImportedFelt(this.config.feltMesh, this.feltBaseMat)]
+      : createFeltPieces(objects, this.feltBaseMat);
     for (const piece of this.pieces) {
+      piece.mesh.userData.spatialSelection = { target: 'object', id: piece.objectId };
       this.porousGroup.add(piece.mesh);
     }
 
@@ -1535,28 +1700,31 @@ export class FurnaceScene {
     for (const obj of objects) {
       // Porous felt rendered by createFeltPieces; heaters rendered mode-specifically by buildHeatingHardware
       if (obj.role === 'porous' || obj.kind === 'heater-tube') continue;
+      const add = (mesh: THREE.Mesh) => {
+        mesh.userData.spatialSelection = { target: 'object', id: obj.id };
+        this.solidMeshes.push(mesh);
+        this.hardwareGroup.add(mesh);
+      };
 
       if (obj.kind === 'post') {
-        const rad = Math.max(0.012, ((obj.diameter ?? 12) * 0.5) * SCALE);
-        const yTop = (obj.y + (obj.height ?? 0) * 0.5) * SCALE + 0.004;
-        const fullH = Math.max(0.03, yTop - chamberBotY);
+        const rad = ((obj.diameter ?? 12) * 0.5) * SCALE;
+        const fullH = (obj.height ?? obj.thickness ?? 12) * SCALE;
         const postGeo = new THREE.CylinderGeometry(rad, rad, fullH, 16);
         const postMesh = new THREE.Mesh(postGeo, this.fixtureMat);
-        postMesh.position.set(obj.x * SCALE, chamberBotY + fullH * 0.5, obj.z * SCALE);
+        postMesh.position.set(obj.x * SCALE, obj.y * SCALE, obj.z * SCALE);
         postMesh.castShadow = true;
         postMesh.receiveShadow = true;
-        this.solidMeshes.push(postMesh);
-        this.hardwareGroup.add(postMesh);
+        add(postMesh);
 
         // Machined wider graphite pedestal foot resting directly on bottom flange/base ring
+        if (Math.abs(obj.y * SCALE - fullH / 2 - chamberBotY) > 0.015) continue;
         const foot = new THREE.Mesh(
           new THREE.CylinderGeometry(rad * 1.9, rad * 2.1, 0.024, 18),
           this.fixtureMat,
         );
         foot.position.set(obj.x * SCALE, chamberBotY + 0.012, obj.z * SCALE);
         foot.castShadow = true;
-        this.solidMeshes.push(foot);
-        this.hardwareGroup.add(foot);
+        add(foot);
         continue;
       }
 
@@ -1583,8 +1751,7 @@ export class FurnaceScene {
         rimMesh.position.set(obj.x * SCALE, obj.y * SCALE + thick * 0.5, obj.z * SCALE);
         rimMesh.castShadow = true;
         rimMesh.receiveShadow = true;
-        this.solidMeshes.push(rimMesh);
-        this.hardwareGroup.add(rimMesh);
+        add(rimMesh);
 
         // Inner hub or bore collar ring
         const hubOut = innerR > 1e-4 ? innerR + barW : Math.min(outerR * 0.22, 0.045);
@@ -1604,8 +1771,7 @@ export class FurnaceScene {
           hubGeo.rotateX(Math.PI / 2);
           const hubMesh = new THREE.Mesh(hubGeo, this.fixtureMat);
           hubMesh.position.set(obj.x * SCALE, obj.y * SCALE + thick * 0.5, obj.z * SCALE);
-          this.solidMeshes.push(hubMesh);
-          this.hardwareGroup.add(hubMesh);
+          add(hubMesh);
         }
 
         // Radial graphite support spokes bridging hub to outer rim
@@ -1614,7 +1780,7 @@ export class FurnaceScene {
         const spokeLen = Math.max(0.01, rimInner - spokeStart + 0.006);
         const spokeGeo = new THREE.BoxGeometry(spokeLen, thick, barW);
         for (let k = 0; k < nSpokes; k++) {
-          const ang = (k / nSpokes) * Math.PI * 2;
+          const ang = (k / nSpokes) * Math.PI * 2 + obj.rotationY * Math.PI / 180;
           const mid = spokeStart + spokeLen * 0.5;
           const spoke = new THREE.Mesh(spokeGeo, this.fixtureMat);
           spoke.position.set(
@@ -1625,8 +1791,7 @@ export class FurnaceScene {
           spoke.rotation.y = -ang;
           spoke.castShadow = true;
           spoke.receiveShadow = true;
-          this.solidMeshes.push(spoke);
-          this.hardwareGroup.add(spoke);
+          add(spoke);
         }
 
         // Post locking sleeves gripping each vertical support column
@@ -1636,8 +1801,7 @@ export class FurnaceScene {
             this.fixtureMat,
           );
           collar.position.set(px, obj.y * SCALE, pz);
-          this.solidMeshes.push(collar);
-          this.hardwareGroup.add(collar);
+          add(collar);
         }
         continue;
       }
@@ -1653,21 +1817,18 @@ export class FurnaceScene {
         for (const sz of [-1, 1] as const) {
           const rail = new THREE.Mesh(railXGeo, this.fixtureMat);
           rail.position.set(obj.x * SCALE, obj.y * SCALE, obj.z * SCALE + sz * (d * 0.5 - barW * 0.5));
-          this.solidMeshes.push(rail);
-          this.hardwareGroup.add(rail);
+          add(rail);
         }
         for (const sx of [-1, 1] as const) {
           const rail = new THREE.Mesh(railZGeo, this.fixtureMat);
           rail.position.set(obj.x * SCALE + sx * (w * 0.5 - barW * 0.5), obj.y * SCALE, obj.z * SCALE);
-          this.solidMeshes.push(rail);
-          this.hardwareGroup.add(rail);
+          add(rail);
         }
         // Cross slats under blocks + corner arms to support posts
         for (const frac of [-0.25, 0, 0.25]) {
           const slat = new THREE.Mesh(railXGeo, this.fixtureMat);
           slat.position.set(obj.x * SCALE, obj.y * SCALE, obj.z * SCALE + frac * d);
-          this.solidMeshes.push(slat);
-          this.hardwareGroup.add(slat);
+          add(slat);
         }
         for (const [px, pz] of postPositions) {
           const cornerVec = new THREE.Vector3(px - obj.x * SCALE, 0, pz - obj.z * SCALE);
@@ -1676,8 +1837,7 @@ export class FurnaceScene {
             const arm = new THREE.Mesh(new THREE.BoxGeometry(armLen, thick, barW * 0.9), this.fixtureMat);
             arm.position.set(obj.x * SCALE + cornerVec.x * 0.5, obj.y * SCALE, obj.z * SCALE + cornerVec.z * 0.5);
             arm.rotation.y = -Math.atan2(cornerVec.z, cornerVec.x);
-            this.solidMeshes.push(arm);
-            this.hardwareGroup.add(arm);
+            add(arm);
           }
         }
         continue;
@@ -1712,8 +1872,7 @@ export class FurnaceScene {
       mesh.rotation.y = (-obj.rotationY * Math.PI) / 180;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      this.solidMeshes.push(mesh);
-      this.hardwareGroup.add(mesh);
+      add(mesh);
     }
   }
 
@@ -1827,13 +1986,12 @@ export class FurnaceScene {
     xMm: number,
     yMm: number,
     zMm: number,
-    piece: FieldPiece,
     range: FieldRange,
   ): number {
     const sim = this.simulation;
     const voxel = sim?.voxel;
     const cfg = sim?.config ?? this.config;
-    const frameIdx = this.lastFrameIndex;
+    const frameIdx = this.stageFrameIndex;
     const widthMm = cfg.diameter;
     const heightMm = cfg.height;
 
@@ -1892,15 +2050,15 @@ export class FurnaceScene {
       if (stages?.length) {
         return interpolateStageValue(stages, frameIdx, trilinear, 0);
       }
-      return trilinear(voxel.concentration) * (this.speciesView === 'c1' ? cfg.fraction : 1);
+      return this.speciesView === 'c1' ? trilinear(voxel.concentration) * cfg.fraction : Number.NaN;
     }
     if (mode === 'magnetic') {
       if (cfg.heatingMode === 'resistance') return 0;
-      if (this.emView === 'j' && voxel.jMagStages?.length) {
-        return interpolateStageValue(voxel.jMagStages, frameIdx, trilinear, 0);
+      if (this.emView === 'j') {
+        return interpolateStageValue(voxel.jMagStages, frameIdx, trilinear, Number.NaN);
       }
-      if (this.emView === 'q' && voxel.emPowerStages?.length) {
-        return interpolateStageValue(voxel.emPowerStages, frameIdx, trilinear, 0);
+      if (this.emView === 'q') {
+        return interpolateStageValue(voxel.emPowerStages, frameIdx, trilinear, Number.NaN);
       }
       if (voxel.bMagStages?.length) {
         return interpolateStageValue(voxel.bMagStages, frameIdx, trilinear, 0);
@@ -1911,6 +2069,7 @@ export class FurnaceScene {
       return 0;
     }
     // flow
+    if (mode === 'deposition') return interpolateStageValue(voxel.depositionStages, frameIdx, trilinear, 0);
     if (voxel.speedStages?.length) {
       return interpolateStageValue(voxel.speedStages, frameIdx, trilinear, 0);
     }
@@ -1925,7 +2084,6 @@ export class FurnaceScene {
       const base = ((iz * f.ny + iy) * f.nx + ix) * 3;
       return Math.hypot(f.velocity[base] ?? 0, f.velocity[base + 1] ?? 0, f.velocity[base + 2] ?? 0);
     }
-    void piece;
     return 0;
   }
 
@@ -1981,7 +2139,7 @@ export class FurnaceScene {
           const dens = this.simulation?.voxel
             ? interpolateStageValue(
                 this.simulation.voxel.densityFrames,
-                this.lastFrameIndex,
+                this.stageFrameIndex,
                 a =>
                   sampleVoxelTrilinear(
                     a,
@@ -2004,7 +2162,7 @@ export class FurnaceScene {
           const vTemp = this.simulation?.voxel?.temperatureStages?.length
             ? interpolateStageValue(
                 this.simulation.voxel.temperatureStages,
-                this.lastFrameIndex,
+                this.stageFrameIndex,
                 a =>
                   sampleVoxelTrilinear(
                     a,
@@ -2028,7 +2186,7 @@ export class FurnaceScene {
         } else if (mode === 'magnetic' && this.config.heatingMode === 'resistance') {
           tmpColor.copy(neutralSlate);
         } else {
-          const val = this.sampleFieldAtPoint(mode, vx, vy, vz, piece, range);
+          const val = this.sampleFieldAtPoint(mode, vx, vy, vz, range);
           const norm = this.normalizePerceptual(val, range, mode);
           sampleColormapColor(norm, this.colormap, tmpColor);
         }
@@ -2154,8 +2312,11 @@ export class FurnaceScene {
   private updateSliceTexture(): void {
     if (!this.sliceMesh || !this.sliceDataTex || this.sliceAxis === 'none') return;
     const sim = this.simulation;
+    this.sliceMesh.visible = Boolean(sim?.voxel);
+    if (!sim?.voxel) return;
     const range = fieldBounds(sim, this.lastMode, this.speciesView, this.lastFrameIndex, this.emView);
     const useNativeSlice2d =
+      this.lastMode !== 'deposition' &&
       this.sliceAxis === 'xy' &&
       Math.abs(this.sliceOffset) < 0.08 &&
       Boolean(sim?.slice2d?.stages?.length);
@@ -2172,6 +2333,7 @@ export class FurnaceScene {
       if (this.lastMode === 'porosity') return voxel.porosityStages;
       if (this.lastMode === 'temperature') return voxel.temperatureStages;
       if (this.lastMode === 'pressure') return voxel.pressureStages;
+      if (this.lastMode === 'deposition') return voxel.depositionStages;
       if (this.lastMode === 'species') {
         if (this.speciesView === 'c1') return voxel.c1Stages;
         if (this.speciesView === 'c2') return voxel.c2Stages;
@@ -2191,7 +2353,7 @@ export class FurnaceScene {
 
     const s2d = sim?.slice2d;
     const s2dStagePos = s2d?.stages?.length
-      ? (Math.min(60, Math.max(0, this.lastFrameIndex)) / 60) * (s2d.stages.length - 1)
+      ? (Math.min(60, Math.max(0, this.stageFrameIndex)) / 60) * (s2d.stages.length - 1)
       : 0;
     const s2dLo = Math.floor(s2dStagePos);
     const s2dHi = s2d?.stages?.length ? Math.min(s2d.stages.length - 1, s2dLo + 1) : 0;
@@ -2233,10 +2395,12 @@ export class FurnaceScene {
           if (vStages?.length) {
             val = interpolateStageValue(
               vStages,
-              this.lastFrameIndex,
+              this.stageFrameIndex,
               a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, widthMm, heightMm, xMm, yMm, zMm),
               range.min,
             );
+          } else {
+            val = this.sampleFieldAtPoint(this.lastMode, xMm, yMm, zMm, range);
           }
         }
 
@@ -2270,7 +2434,7 @@ export class FurnaceScene {
         this.sliceBytes[idx + 1] = g;
         this.sliceBytes[idx + 2] = b;
 
-        const isFeltOnlyField = this.lastMode === 'density' || this.lastMode === 'porosity';
+        const isFeltOnlyField = this.lastMode === 'density' || this.lastMode === 'porosity' || this.lastMode === 'deposition';
         const alpha = isFeltOnlyField && val < 0.02 ? 42 : 228;
         this.sliceBytes[idx + 3] = alpha;
       }
@@ -2290,7 +2454,7 @@ export class FurnaceScene {
   private getCurrentStreamlines(): number[][][] | undefined {
     const stages = this.simulation?.streamlinesStages;
     if (!stages || stages.length === 0) return undefined;
-    const idx = Math.min(stages.length - 1, Math.max(0, Math.round((this.lastFrameIndex / 60) * (stages.length - 1))));
+    const idx = Math.min(stages.length - 1, Math.max(0, Math.round((this.stageFrameIndex / 60) * (stages.length - 1))));
     return stages[idx];
   }
 
@@ -2416,7 +2580,7 @@ export class FurnaceScene {
 
     // 3) Main chamber physical velocity field from FVM solver
     const velArr = this.simulation?.voxel?.velocityStages
-      ? pickStageArray(this.simulation.voxel.velocityStages, this.lastFrameIndex)
+      ? pickStageArray(this.simulation.voxel.velocityStages, this.stageFrameIndex)
       : this.flowField?.velocity;
     const voxel = this.simulation?.voxel;
     const nx = voxel?.nx ?? this.flowField?.nx ?? 24;
@@ -2604,9 +2768,12 @@ export class FurnaceScene {
 
   private buildSensorProbes(sensors: SensorReading[]): void {
     this.clearGroup(this.sensorGroup);
-    if (!sensors.length || !this.sensorsVisible) return;
+    if (!this.sensorsVisible) return;
 
     const seen = new Map<string, { x: number; y: number; z: number; temp?: number }>();
+    if (!sensors.length) {
+      for (const { label, x, y, z } of sensorPositions(this.config)) seen.set(label, { x, y, z });
+    }
     for (const s of sensors) {
       if (!seen.has(s.label)) {
         seen.set(s.label, { x: s.x, y: s.y, z: s.z });
@@ -2628,6 +2795,7 @@ export class FurnaceScene {
         new THREE.SphereGeometry(0.013, 12, 12),
         new THREE.MeshBasicMaterial({ color: beadColor }),
       );
+      tip.userData.spatialSelection = { target: 'sensor', id: label };
       tip.position.set(px, py, pz);
 
       const stemStart = new THREE.Vector3(px, py, pz);
@@ -2643,6 +2811,7 @@ export class FurnaceScene {
         this.sensorGroup.add(stem);
       }
       const tag = makeLabelSprite(label, '#bae6fd');
+      tag.userData.spatialSelection = tip.userData.spatialSelection;
       tag.position.copy(stemEnd).add(new THREE.Vector3(0, 0.025 + (sensorTagIndex % 3) * 0.024, (sensorTagIndex % 2 ? -1 : 1) * 0.018));
       sensorTagIndex++;
       this.sensorGroup.add(tip, tag);
@@ -2705,6 +2874,7 @@ export class FurnaceScene {
     this.clearGroup(this.porousGroup);
     this.clearGroup(this.sliceGroup);
     this.clearGroup(this.flowGroup);
+    this.clearGroup(this.diagnosticGroup);
     this.clearGroup(this.emFieldGroup);
     this.clearGroup(this.sensorGroup);
     this.sliceDataTex?.dispose();

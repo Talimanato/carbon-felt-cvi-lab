@@ -210,6 +210,15 @@ class SimulationRuntime:
             progress_cb=progress_cb,
             cancel_event=cancel_event,
         )
+        result["provenance"] = {
+            "parameterHash": key,
+            "hashFormat": "sha256/server-canonical-json",
+            "solverVersion": "2.1.0",
+            "gitCommit": os.getenv("CVI_GIT_COMMIT") or os.getenv("VERCEL_GIT_COMMIT_SHA") or None,
+            "gridResolution": config.gridResolution,
+            "kineticScaleSource": config.kineticScaleSource,
+            "kineticScaleModelVersion": config.kineticScaleModelVersion,
+        }
         self.cache.put(key, result)
         elapsed_ms = float(result.get("elapsedMs") or 0.0)
         with self._stats_lock:
@@ -224,7 +233,7 @@ class SimulationRuntime:
             active = self.active_jobs
         return {
             "status": "ok",
-            "version": "2.0.0",
+            "version": "2.1.0",
             "engine": "python-fvm-coupled",
             "uptimeSec": round(time.monotonic() - self.started_at, 2),
             "activeJobs": active,

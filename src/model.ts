@@ -8,11 +8,29 @@ export type Layout = keyof typeof LAYOUT_NAMES;
 export type Route = 'bottom' | 'top' | 'side';
 export type Gas = 'methane' | 'propane' | 'argon';
 export type HeatingMode = 'resistance' | 'induction' | 'ecvi';
-export type SensorLayout = 'none' | 'wall' | 'load' | 'distributed' | 'custom';
+export type SensorLayout = 'none' | 'wall' | 'load' | 'distributed' | 'custom' | 'points';
+export const MAX_SENSOR_POINTS = 24;
+
+export interface SensorPoint {
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+}
 export type SolverMode = 'auto' | 'axisymmetric' | '3d';
 export type GridResolution = 'fast' | 'standard' | 'fine';
 export type KineticScaleSource = 'nominal' | 'manual' | 'calibrated';
 export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'c5';
+
+export interface ProcessSegment {
+  hours: number;
+  temperature: number;
+  pressure: number;
+  flow: number;
+  ramp: boolean;
+  flip: boolean;
+  stripDepthMm: number;
+}
 
 export interface Config {
   diameter: number;
@@ -35,25 +53,39 @@ export interface Config {
   fiberRadiusUm: number;
   route: Route;
   gas: Gas;
+  mechanismYaml: string;
   carrier: 'nitrogen' | 'hydrogen' | 'argon';
   fraction: number;
   flow: number;
   temperature: number;
   pressure: number;
   hours: number;
+  schedule: ProcessSegment[];
+  feltMesh: number[];
   gravity: number;
   humidityPpm: number;
   heatingMode: HeatingMode;
+  radiationMode: 'default' | 'surface';
+  couplingMode: 'coupled' | 'two-scale';
   coilCurrent: number;
   coilFrequency: number;
   electrodeCurrent: number;
   sensorLayout: SensorLayout;
+  sensorPoints: SensorPoint[];
+  inletOpeningMm: number;
+  outletOpeningMm: number;
+  inletRadiusMm: number;
+  outletRadiusMm: number;
   inletX: number; inletY: number; inletZ: number;
   outletX: number; outletY: number; outletZ: number;
   sensor1X: number; sensor1Y: number; sensor1Z: number;
   sensor2X: number; sensor2Y: number; sensor2Z: number;
   sensor3X: number; sensor3Y: number; sensor3Z: number;
   sensorAccuracy: number;
+  permeabilityRadial: number;
+  permeabilityAxial: number;
+  diffusivityRadial: number;
+  diffusivityAxial: number;
   kineticScale: number;
   kineticScaleSource: KineticScaleSource;
   kineticScaleModelVersion: string;
@@ -146,6 +178,8 @@ export interface VoxelFields {
   c5Stages?: Float32Array[];
   thieleStages?: Float32Array[];
   speedStages?: Float32Array[];
+  depositionStages?: Float32Array[];
+  poreClosedStages?: Float32Array[];
   pressureStages?: Float32Array[];
   emPowerStages?: Float32Array[];
   jMagStages?: Float32Array[];
@@ -206,10 +240,30 @@ export interface SimulationDiagnostics {
   finalGainG: number;
   finalPorosityPct: number;
   gridShape?: number[];
+  meshStats?: { cells: number; domainCells: number; porousCells: number; spacingMm: number[] };
+  stageOperations?: Array<{ timeHours: number; flipped: boolean; stripDepthMm: number; removedG: number }>;
+  preformProfiles?: Array<{ layer: number; depthMm: number[]; density: number[] }>;
   converged?: boolean;
   flowIterations?: number;
   thermalIterations?: number;
   cacheHit?: boolean;
+  residualHistory?: Array<{
+    timeHours: number;
+    flow: Array<Record<string, number>>;
+    thermal: Array<Record<string, number>>;
+    species: Array<Record<string, number>>;
+  }>;
+  carbonBalance?: Array<{
+    timeHours: number;
+    inletRateGps: number;
+    outletRateGps: number;
+    depositionRateGps: number;
+    inletG: number;
+    outletG: number;
+    depositedG: number;
+    removedG?: number;
+    imbalanceG: number;
+  }>;
 }
 
 export interface SensorReading {
@@ -230,6 +284,8 @@ export interface ValidationMetadata {
   kineticScale: number;
   kineticScaleSource?: KineticScaleSource;
   accuracyStatement: string;
+  windowIssues?: string[];
+  literatureConfidence?: 'trend-only' | 'within-case-envelope';
   literatureChecks?: Array<{
     benchmarkId: string;
     status: 'within-envelope' | 'below-envelope' | 'above-envelope' | string;
@@ -259,6 +315,15 @@ export interface Simulation {
   sensors?: SensorReading[];
   validation?: ValidationMetadata;
   diagnostics?: SimulationDiagnostics;
+  provenance?: {
+    parameterHash: string;
+    hashFormat: string;
+    solverVersion: string;
+    gitCommit?: string | null;
+    gridResolution: GridResolution;
+    kineticScaleSource: KineticScaleSource;
+    kineticScaleModelVersion: string;
+  };
 }
 
 export interface SweepPoint {
@@ -347,16 +412,18 @@ export const DEFAULT: Config = {
   diameter: 600, height: 900, layout: 'stack', layers: 6,
   loadingDiameter: 78, channels: 18, rings: 3, bore: 26, rows: 3, columns: 3, stagger: 40,
   thickness: 35, tubeHeight: 560, gap: 35, initialDensity: 0.2, fiberDensity: 1.8, pyrocarbonDensity: 2.1, fiberRadiusUm: 4.5, route: 'bottom',
-  gas: 'methane', carrier: 'nitrogen', fraction: 35, flow: 5,
-  temperature: 1050, pressure: 10, hours: 60,
-  gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance',
+  gas: 'methane', mechanismYaml: '', carrier: 'nitrogen', fraction: 35, flow: 5,
+  temperature: 1050, pressure: 10, hours: 60, schedule: [], feltMesh: [],
+  gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance', radiationMode: 'default',
   coilCurrent: 350, coilFrequency: 20, electrodeCurrent: 80,
-  sensorLayout: 'wall', sensorAccuracy: 2,
+  sensorLayout: 'wall', sensorPoints: [], sensorAccuracy: 2,
+  inletOpeningMm: 0, outletOpeningMm: 0, inletRadiusMm: 0, outletRadiusMm: 0,
   inletX: 0, inletY: 0, inletZ: 0, outletX: 0, outletY: 0, outletZ: 0,
   sensor1X: 234, sensor1Y: 0, sensor1Z: 0,
   sensor2X: 0, sensor2Y: 0, sensor2Z: 0,
   sensor3X: 0, sensor3Y: 130, sensor3Z: 0, kineticScale: 1, kineticScaleSource: 'nominal', kineticScaleModelVersion: 'legacy',
-  solverMode: 'auto', macroSteps: 8, gridResolution: 'standard',
+  solverMode: 'auto', couplingMode: 'coupled', macroSteps: 8, gridResolution: 'standard',
+  permeabilityRadial: 1, permeabilityAxial: 1, diffusivityRadial: 1, diffusivityAxial: 1,
 };
 
 export interface ProcessRecipe {
@@ -468,8 +535,11 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   pressure: [1, 100], hours: [0, 500], gravity: [0, 20], humidityPpm: [0, 5000],
   coilCurrent: [0, 1200], coilFrequency: [1, 100], electrodeCurrent: [0, 500], sensorAccuracy: [0.1, 10],
   kineticScale: [0.02, 50], macroSteps: [2, 16],
+  permeabilityRadial: [0.05, 10], permeabilityAxial: [0.05, 10],
+  diffusivityRadial: [0.05, 3], diffusivityAxial: [0.05, 3],
   inletX: [-700, 700], inletY: [-1000, 1000], inletZ: [-700, 700],
   outletX: [-700, 700], outletY: [-1000, 1000], outletZ: [-700, 700],
+  inletOpeningMm: [0, 700], outletOpeningMm: [0, 700], inletRadiusMm: [0, 700], outletRadiusMm: [0, 700],
   sensor1X: [-700, 700], sensor1Y: [-1000, 1000], sensor1Z: [-700, 700],
   sensor2X: [-700, 700], sensor2Y: [-1000, 1000], sensor2Z: [-700, 700],
   sensor3X: [-700, 700], sensor3Y: [-1000, 1000], sensor3Z: [-700, 700],
@@ -482,6 +552,35 @@ export function validateConfig(value: unknown): Config {
   const supplied = value as Record<string, unknown>;
   const config = Object.fromEntries(Object.entries(DEFAULT).map(([key, fallback]) =>
     [key, Object.hasOwn(supplied, key) ? supplied[key] : fallback])) as unknown as Config;
+  if (!Array.isArray(config.schedule) || config.schedule.length > 8) throw new Error('工艺时间表最多 8 段');
+  if (typeof config.mechanismYaml !== 'string' || config.mechanismYaml.length > 65536) throw new Error('气相机理文件过大或格式无效');
+  if (config.mechanismYaml && config.gas === 'argon') throw new Error('导入气相机理需要甲烷或丙烷进料');
+  config.schedule = config.schedule.map((segment, i) => {
+    if (!segment || typeof segment.ramp !== 'boolean') throw new Error('工艺时间表格式无效');
+    for (const [name, lo, hi] of [['hours', 0.01, 500], ['temperature', 800, 1300], ['pressure', 1, 100], ['flow', 0.1, 20]] as const) {
+      if (!Number.isFinite(segment[name]) || segment[name] < lo || segment[name] > hi) throw new Error(`工艺段参数 ${name} 须在 ${lo}–${hi} 之间`);
+    }
+    const { hours, temperature, pressure, flow, ramp, flip = false, stripDepthMm = 0 } = segment;
+    if (typeof flip !== 'boolean' || !Number.isFinite(stripDepthMm) || stripDepthMm < 0 || stripDepthMm > 25) {
+      throw new Error('循环操作参数无效，去积碳深度须在 0–25 mm 之间');
+    }
+    if (i === 0 && (flip || stripDepthMm > 0)) throw new Error('循环操作须在首个沉积段之后执行');
+    return { hours, temperature, pressure, flow, ramp, flip, stripDepthMm };
+  });
+  if (config.schedule.length) config.hours = Number(config.schedule.reduce((hours, segment) => hours + segment.hours, 0).toPrecision(13));
+  if (!Array.isArray(config.feltMesh) || config.feltMesh.length > 45000 || config.feltMesh.length % 9
+    || (config.feltMesh.length > 0 && config.feltMesh.length < 36)) throw new Error('STL 三角面数据无效');
+  if (config.feltMesh.length && config.solverMode === 'axisymmetric') throw new Error('STL 装填需要使用自动或三维求解');
+  if (config.radiationMode === 'surface' && config.solverMode === 'axisymmetric') throw new Error('面对面辐射需要自动或全三维求解');
+  if (config.couplingMode === 'two-scale' && (!['stack', 'single'].includes(config.layout) || config.schedule.length || config.feltMesh.length)) {
+    throw new Error('两尺度求解适用于恒定工况下的平板单层或堆叠装填');
+  }
+  for (let i = 0; i < config.feltMesh.length; i += 3) {
+    const [x, y, z] = [config.feltMesh[i], config.feltMesh[i + 1], config.feltMesh[i + 2]];
+    if (![x, y, z].every(Number.isFinite) || Math.hypot(x, z) >= config.diameter / 2 || Math.abs(y) >= config.height * 0.41) {
+      throw new Error('STL 装填超出炉膛范围，请检查单位及零件尺寸');
+    }
+  }
   for (const [key, bounds] of Object.entries(ranges)) {
     const number = config[key as keyof Config];
     if (typeof number !== 'number' || !Number.isFinite(number) || number < bounds[0] || number > bounds[1]) {
@@ -496,7 +595,9 @@ export function validateConfig(value: unknown): Config {
     || !['methane', 'propane', 'argon'].includes(config.gas)
     || !['nitrogen', 'hydrogen', 'argon'].includes(config.carrier)
     || !['resistance', 'induction', 'ecvi'].includes(config.heatingMode)
-    || !['none', 'wall', 'load', 'distributed', 'custom'].includes(config.sensorLayout)
+    || !['default', 'surface'].includes(config.radiationMode)
+    || !['coupled', 'two-scale'].includes(config.couplingMode)
+    || !['none', 'wall', 'load', 'distributed', 'custom', 'points'].includes(config.sensorLayout)
     || !['auto', 'axisymmetric', '3d'].includes(config.solverMode)
     || !['fast', 'standard', 'fine'].includes(config.gridResolution)
     || !['nominal', 'manual', 'calibrated'].includes(config.kineticScaleSource)) {
@@ -505,13 +606,40 @@ export function validateConfig(value: unknown): Config {
   if (config.gas === 'methane' && config.kineticScaleSource === 'calibrated' && config.kineticScaleModelVersion !== CURRENT_KINETIC_MODEL_VERSION) {
     config.kineticScaleSource = 'manual';
   }
-  if (loadingHeight(config) * 100 > config.height * 82) {
+  if (config.mechanismYaml && config.kineticScaleSource === 'calibrated') config.kineticScaleSource = 'manual';
+  if (!config.feltMesh.length && loadingHeight(config) * 100 > config.height * 82) {
     throw new Error('装填高度超出炉膛有效区域，请减少层数、厚度或层间距');
   }
-  if (config.layout === 'tube') {
+  if (config.layout === 'tube' && !config.feltMesh.length) {
     const outer = config.diameter * config.loadingDiameter / 100;
     if (outer - 2 * config.thickness < 20) throw new Error('竖直圆筒壁厚过大，内径必须至少保留 20 mm');
   }
+  if (config.solverMode === 'axisymmetric' && (config.route === 'side'
+    || [config.inletX, config.inletZ, config.outletX, config.outletZ].some(value => Math.abs(value) > 1e-9))) {
+    throw new Error('侧壁或偏心端口需要自动或全三维求解');
+  }
+  const maxOpening = config.route === 'side' ? Math.min(config.diameter, config.height) / 2 : config.diameter / 2;
+  for (const port of ['inlet', 'outlet'] as const) {
+    if (config[`${port}OpeningMm`] > maxOpening) throw new Error(`${port === 'inlet' ? '进气口' : '出气口'}开口尺寸不能超过 ${maxOpening} mm`);
+  }
+  if (!Array.isArray(config.sensorPoints) || config.sensorPoints.length > MAX_SENSOR_POINTS) {
+    throw new Error(`自定义测点最多 ${MAX_SENSOR_POINTS} 个`);
+  }
+  const labels = new Set<string>();
+  config.sensorPoints = config.sensorPoints.map(point => {
+    const label = typeof point?.label === 'string' ? point.label.trim() : '';
+    if (!label || [...label].length > 24 || /[\u0000-\u001f\u007f]/.test(label) || labels.has(label)) {
+      throw new Error('测点名称须唯一，且为 1–24 个可显示字符');
+    }
+    const { x, y, z } = point;
+    if (![x, y, z].every(Number.isFinite)) throw new Error('请填写测点的三个坐标');
+    if (Math.abs(x) > 700 || Math.abs(y) > 1000 || Math.abs(z) > 700) throw new Error('测点坐标超出工作台允许范围');
+    if (config.sensorLayout === 'points' && (Math.hypot(x, z) > config.diameter / 2 || Math.abs(y) > config.height / 2)) {
+      throw new Error(`测点「${label}」超出炉膛，请移动测点或调整炉体尺寸`);
+    }
+    labels.add(label);
+    return { label, x, y, z };
+  });
   return config;
 }
 
@@ -523,6 +651,52 @@ export function loadingHeight(config: Config): number {
   if (config.layout === 'tube') return config.tubeHeight;
   const count = layerCount(config);
   return count * config.thickness + (count - 1) * config.gap;
+}
+
+export function sensorPositions(config: Config): SensorPoint[] {
+  const { sensorLayout: layout } = config;
+  if (layout === 'points') return config.sensorPoints;
+  if (layout === 'custom') {
+    return [
+      { label: '自定义1', x: config.sensor1X, y: config.sensor1Y, z: config.sensor1Z },
+      { label: '自定义2', x: config.sensor2X, y: config.sensor2Y, z: config.sensor2Z },
+      { label: '自定义3', x: config.sensor3X, y: config.sensor3Y, z: config.sensor3Z },
+    ];
+  }
+  const points: SensorPoint[] = [];
+  const offsets = [-0.34, 0, 0.34];
+  if (layout === 'wall' || layout === 'distributed') {
+    offsets.forEach((offset, index) =>
+      points.push({ label: `壁面${index + 1}`, x: config.diameter * 0.39, y: offset * config.height, z: 0 }));
+  }
+  if (layout === 'load' || layout === 'distributed') {
+    offsets.forEach((offset, index) =>
+      points.push({ label: `装填${index + 1}`, x: 0, y: offset * loadingHeight(config), z: 0 }));
+  }
+  return points;
+}
+
+export function portGeometry(config: Config, port: 'inlet' | 'outlet') {
+  const radius = config.diameter / 2;
+  const halfHeight = config.height / 2;
+  const opening = config[`${port}OpeningMm`];
+  const clamp = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value));
+  if (config.route === 'side') {
+    const halfY = opening || 0.30 * config.height;
+    const halfZ = opening || 0.26 * radius;
+    const y = clamp(config[`${port}Y`], halfHeight - halfY);
+    const z = clamp(config[`${port}Z`], radius - halfZ);
+    const sign = port === 'inlet' ? -1 : 1;
+    return { x: sign * Math.sqrt(Math.max(0, radius ** 2 - z ** 2)), y, z, halfY, halfZ, sign, ring: 0 };
+  }
+  const halfZ = opening || 0.24 * radius;
+  const x = config[`${port}X`];
+  const z = config[`${port}Z`];
+  const distance = Math.hypot(x, z);
+  const scale = distance ? Math.min(1, (radius - halfZ) / distance) : 1;
+  const sign = (config.route === 'bottom') === (port === 'inlet') ? -1 : 1;
+  const ring = !opening && !distance && config.solverMode === 'axisymmetric' ? config[`${port}RadiusMm`] : 0;
+  return { x: x * scale, y: sign * halfHeight, z: z * scale, halfY: 0, halfZ, sign, ring };
 }
 
 export function isRack(config: Config): boolean {

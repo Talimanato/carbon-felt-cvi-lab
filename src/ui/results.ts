@@ -9,6 +9,7 @@ import {
   type SweepResult,
 } from '../model';
 import { escapeHtml, icon } from './dom';
+import { stagePosition } from '../stage-time';
 
 export interface SweepFormState {
   parameter: string;
@@ -87,13 +88,15 @@ export function chart(result: Simulation, frameIndex: number, baseline: Simulati
 export function layerTable(result: Simulation, frameIndex: number): string {
   const frame = frameAt(result, frameIndex);
   const isRackLayout = result.config.layout === 'rack' || result.config.layout === 'staggered';
-  const count = Math.max(layerCount(result.config), frame.layerStats?.length ?? 0);
+  const imported = result.config.feltMesh.length > 0;
+  const count = imported ? (frame.layerStats?.length ?? 0)
+    : Math.max(layerCount(result.config), frame.layerStats?.length ?? 0);
 
   const rows = Array.from({ length: count }, (_, idx) => {
     const stat = frame.layerStats?.[idx];
     if (stat) {
       return `<tr>
-        <td>${isRackLayout ? '工装层' : '碳毡'}${idx + 1}</td>
+        <td>${imported ? '导入预制体' : `${isRackLayout ? '工装层' : '碳毡'}${idx + 1}`}</td>
         <td>${stat.mean.toFixed(3)}</td>
         <td>${stat.min.toFixed(2)}–${stat.max.toFixed(2)}</td>
         <td>${stat.kappaRetention != null ? `${stat.kappaRetention.toFixed(0)}%` : '—'}</td>
@@ -129,7 +132,12 @@ export function profileChart(result: Simulation, frameIndex: number): string {
   if (!profiles || profiles.length === 0) {
     return `<div class="compare-empty"><p>当前计算核（${result.engine === 'worker-reduced' ? '离线精简核' : '无剖面输出'}）未返回单层厚向结壳剖面，请连接 Python FVM 后端运行。</p></div>`;
   }
-  const idx = Math.min(profiles.length - 1, Math.max(0, Math.round((frameIndex / 60) * (profiles.length - 1))));
+  const times = result.voxel?.stageTimes;
+  const hour = result.frames[frameIndex]?.time ?? result.config.hours;
+  const position = times?.length === profiles.length
+    ? stagePosition(times, hour)
+    : Math.min(1, Math.max(0, frameIndex / 60)) * (profiles.length - 1);
+  const idx = Math.round(position);
   const prof = profiles[idx];
   if (prof.positions.length < 2) {
     return `<div class="compare-empty"><p>网格分辨率偏粗，可将“网格密度”调至标准或精细以查看单层表面-芯部厚度梯度。</p></div>`;
@@ -191,7 +199,7 @@ export function sensorTable(result: Simulation): string {
     speed: '表观流速',
     pressure: '表压',
   };
-  return `<div class="table-wrap"><table>
+  return `<div class="table-wrap"><table class="sensor-table">
     <thead><tr><th>探针</th><th>物理量</th><th>真值</th><th>测量值</th><th>±不确定度</th></tr></thead>
     <tbody>${sensors
       .map(
@@ -439,7 +447,7 @@ export function comparison(result: Simulation, frameIndex: number, baseline: Sim
   ];
   const sameConfig = JSON.stringify(result.config) === JSON.stringify(baseline.config);
   const summary = (cfg: Config) =>
-    `${cfg.temperature}°C · ${cfg.pressure} kPa · ${cfg.fraction}% ${cfg.gas} · ${LAYOUT_NAMES[cfg.layout]}${layerCount(cfg)}组`;
+    `${cfg.temperature}°C · ${cfg.pressure} kPa · ${cfg.fraction}% ${cfg.gas} · ${cfg.feltMesh.length ? '导入预制体' : `${LAYOUT_NAMES[cfg.layout]}${layerCount(cfg)}组`}`;
   return `
     <div class="comparison-summary"><span>对照: ${escapeHtml(summary(baseline.config))}</span><span>当前: ${escapeHtml(summary(result.config))}</span></div>
     <div class="table-wrap"><table>

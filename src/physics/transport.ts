@@ -1,11 +1,12 @@
 import type { Config } from '../model.ts';
-import type { FlowBoundary } from './lbm.ts';
+import { boundaryPorts, type FlowBoundary } from './lbm.ts';
 
 export interface TransportGrid {
   nx: number;
   ny: number;
   nz: number;
   solid: Uint8Array;
+  solidFraction?: Uint8Array;
   porous: Uint8Array;
   velocity: ArrayLike<number>;
 }
@@ -39,35 +40,6 @@ function index(nx: number, ny: number, x: number, y: number, z: number): number 
   return (z * ny + y) * nx + x;
 }
 
-function boundaryCoordinates(grid: TransportGrid, boundary: FlowBoundary, plane: number, inlet = true): [number, number, number][] {
-  const result: [number, number, number][] = [];
-  const aMax = boundary.axis === 'x' ? grid.ny : grid.nx;
-  const bMax = boundary.axis === 'z' ? grid.ny : grid.nz;
-  const centerA = inlet ? boundary.inletA : boundary.outletA;
-  const centerB = inlet ? boundary.inletB : boundary.outletB;
-  const radiusA = inlet ? boundary.inletRadiusA : boundary.outletRadiusA;
-  const radiusB = inlet ? boundary.inletRadiusB : boundary.outletRadiusB;
-  for (let a = 0; a < aMax; a++) for (let b = 0; b < bMax; b++) {
-    if (centerA != null && centerB != null) {
-      const fa = aMax > 1 ? a / (aMax - 1) : 0.5;
-      const fb = bMax > 1 ? b / (bMax - 1) : 0.5;
-      const ra = Math.max(radiusA ?? 0.18, 1 / Math.max(aMax - 1, 1));
-      const rb = Math.max(radiusB ?? 0.18, 1 / Math.max(bMax - 1, 1));
-      if (((fa - centerA) / ra) ** 2 + ((fb - centerB) / rb) ** 2 > 1) continue;
-    }
-    let x = boundary.axis === 'x' ? plane : a;
-    const y = boundary.axis === 'y' ? plane : (boundary.axis === 'x' ? a : b);
-    const z = boundary.axis === 'z' ? plane : b;
-    if (boundary.axis === 'x') {
-      const inward = plane === 0 ? 1 : -1;
-      while (x >= 0 && x < grid.nx && grid.solid[index(grid.nx, grid.ny, x, y, z)]) x += inward;
-      if (x < 0 || x >= grid.nx) continue;
-    }
-    result.push([x, y, z]);
-  }
-  return result;
-}
-
 // Pseudo-transient advection-diffusion-reaction solve in lattice units.
 // This is deliberately an engineering reduced-order solver: absolute diffusivity/reaction constants
 // must be calibrated before using the field quantitatively.
@@ -90,17 +62,14 @@ export function solveSpeciesTransport(
   const concentration = new Float32Array(count);
   const next = new Float32Array(count);
   const dt = 0.18;
-  const axisSize = { x: grid.nx, y: grid.ny, z: grid.nz }[boundary.axis];
-  const inletPlane = boundary.inletAt === 'min' ? 0 : axisSize - 1;
-  const outletPlane = boundary.inletAt === 'min' ? axisSize - 1 : 0;
+  const { inlet, outlet } = boundaryPorts(grid, boundary);
 
   const applyBoundary = (field: Float32Array): void => {
-    for (const [x, y, z] of boundaryCoordinates(grid, boundary, inletPlane, true)) {
-      const id = index(grid.nx, grid.ny, x, y, z);
-      if (!grid.solid[id]) field[id] = inletValue;
+    for (const [x, y, z] of inlet) {
+      field[index(grid.nx, grid.ny, x, y, z)] = inletValue;
     }
     const offset = boundary.inletAt === 'min' ? -1 : 1;
-    for (const [x, y, z] of boundaryCoordinates(grid, boundary, outletPlane, false)) {
+    for (const [x, y, z] of outlet) {
       const id = index(grid.nx, grid.ny, x, y, z);
       const nx = boundary.axis === 'x' ? x + offset : x;
       const ny = boundary.axis === 'y' ? y + offset : y;

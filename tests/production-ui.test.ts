@@ -3,6 +3,16 @@ import assert from 'node:assert/strict';
 import { PROCESS_RECIPES, simulate, validateConfig } from '../src/model.ts';
 import { escapeHtml } from '../src/ui/dom.ts';
 import { generateEngineeringReportHtml } from '../src/ui/report.ts';
+import { stagePosition } from '../src/stage-time.ts';
+
+test('process jumps use the left limit before the boundary and the right limit at the boundary', () => {
+  const times = [0, 1, 1, 3];
+  assert.equal(stagePosition(times, 0.75), 0.75);
+  assert.equal(stagePosition(times, 1), 2);
+  assert.equal(stagePosition(times, 2), 2.5);
+  assert.equal(stagePosition([0, 0.1 + 0.2, 0.1 + 0.2, 0.6], 0.3), 2);
+  assert.ok(stagePosition([0, 0.30004, 0.30004, 0.6], 0.3) < 1);
+});
 
 test('escapeHtml safely neutralizes HTML injection characters', () => {
   const dirty = `<script>alert("xss")</script>'&"`;
@@ -70,7 +80,7 @@ test('generateEngineeringReportHtml emits escaped metrics, layer summary, and sn
   const html = generateEngineeringReportHtml(base, 60, 'data:image/png;base64,iVBORw0KGgo=');
   assert.ok(html.includes('<!doctype html>'));
   assert.ok(html.includes('Python 2D-RZ 轴对称 FVM'));
-  assert.ok(html.includes('收敛'));
+  assert.ok(html.includes('全局流量平衡'));
   assert.ok(html.includes('data:image/png;base64,iVBORw0KGgo='));
   assert.ok(html.includes('11.20 V'));
   assert.equal(html.includes('<script>alert(1)</script>'), false);

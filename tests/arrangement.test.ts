@@ -51,10 +51,10 @@ test('heater tubes stay inside the wall-to-charge annulus across furnace sizes',
   }
 });
 
-test('solid tray spokes use distinct diametral orientations', () => {
+test('a three-spoke tray without a bore has no extra spoke opposite the first', () => {
   const tray = {
     id: 'test-tray', kind: 'tray' as const, shape: 'grate-disc' as const, role: 'solid' as const,
-    x: 0, y: 0, z: 0, rotationY: 0, diameter: 100, thickness: 5, spokes: 6, barWidth: 9, material: 'graphite' as const,
+    x: 0, y: 0, z: 0, rotationY: 0, diameter: 100, thickness: 5, spokes: 3, barWidth: 9, material: 'graphite' as const,
   };
   const grid = voxelizeObjects(DEFAULT, [tray], 40, 20, 40);
   const at = (xmm: number, zmm: number) => {
@@ -63,8 +63,8 @@ test('solid tray spokes use distinct diametral orientations', () => {
     const z = Math.floor((zmm + DEFAULT.diameter / 2) / grid.dz);
     return grid.solidFraction[(z * grid.ny + y) * grid.nx + x];
   };
-  assert.ok(at(20, 0) > 0);
-  assert.ok(at(17.3, 10) > 0);
+  assert.ok(at(25, 0) > 0);
+  assert.equal(at(-25, 0), 0);
 });
 
 test('vertical tube layout creates a tall annular porous shell', () => {

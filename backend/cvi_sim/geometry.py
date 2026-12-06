@@ -4,6 +4,7 @@ import math
 from dataclasses import dataclass
 from typing import Optional
 import numpy as np
+from .mesh_import import voxelize_surface
 
 from .config import ArrangementObject, Config, generate_arrangement, layer_count, loading_height
 
@@ -24,7 +25,7 @@ GRATE = 10
 def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -> bool:
     if config.solverMode == "3d":
         return False
-    if config.route == "side":
+    if config.feltMesh or config.route == "side":
         return False
     if any(abs(v) > 1.0e-9 for v in (config.inletX, config.inletZ, config.outletX, config.outletZ)):
         return False
@@ -313,18 +314,22 @@ def build_axisymmetric_grid(
     r_nozzle = max(2.0 * dr, 0.24 * r_furnace)
     inlet_radius = config.inletRadiusMm / 1000.0
     outlet_radius = config.outletRadiusMm / 1000.0
-    if inlet_radius > 0.0:
+    if config.inletOpeningMm > 0.0:
+        inlet_nozzle_r = r_centers <= config.inletOpeningMm / 1000.0
+    elif inlet_radius > 0.0:
         inlet_nozzle_r = np.abs(r_centers - min(inlet_radius, r_furnace)) <= max(dr * 1.05, 0.001)
     else:
         inlet_nozzle_r = r_centers <= r_nozzle
-    if outlet_radius > 0.0:
+    if config.outletOpeningMm > 0.0:
+        outlet_nozzle_r = r_centers <= config.outletOpeningMm / 1000.0
+    elif outlet_radius > 0.0:
         outlet_nozzle_r = np.abs(r_centers - min(outlet_radius, r_furnace)) <= max(dr * 1.05, 0.001)
     else:
         outlet_nozzle_r = r_centers <= r_nozzle
     permeable_port = (region == GAS) | (region == POROUS) | (region == GRATE) | (region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)
     inlet_nozzle_r &= permeable_port[0 if config.route == "bottom" else -1]
     outlet_nozzle_r &= permeable_port[-1 if config.route == "bottom" else 0]
-    if not np.any(inlet_nozzle_r):
+    if config.inletOpeningMm == 0.0 and not np.any(inlet_nozzle_r):
         row = permeable_port[0 if config.route == "bottom" else -1]
         if inlet_radius > 0.0 and np.any(row):
             nearest = int(np.argmin(np.where(row, np.abs(r_centers - inlet_radius), 1.0e9)))
@@ -332,7 +337,7 @@ def build_axisymmetric_grid(
         elif np.any(row):
             nearest = int(np.argmin(np.where(row, np.abs(r_centers), 1.0e9)))
             inlet_nozzle_r[nearest] = True
-    if not np.any(outlet_nozzle_r):
+    if config.outletOpeningMm == 0.0 and not np.any(outlet_nozzle_r):
         row = permeable_port[-1 if config.route == "bottom" else 0]
         if outlet_radius > 0.0 and np.any(row):
             nearest = int(np.argmin(np.where(row, np.abs(r_centers - outlet_radius), 1.0e9)))
@@ -418,10 +423,10 @@ def _horizontal_mask_3d(
         coverage = np.where(ring_hit & inside, 0.75, 0.0)
         spokes = int(np.clip(item.spokes or 6, 1, 64))
         for spoke in range(spokes):
-            angle = spoke * math.pi * (2.0 if inner > 0.0 else 1.0) / spokes
+            angle = spoke * 2.0 * math.pi / spokes
             along = lx * math.cos(angle) + lz * math.sin(angle)
             across = np.abs(-lx * math.sin(angle) + lz * math.cos(angle))
-            start = inner - bar if inner > 0.0 else -outer
+            start = max(0.0, inner - bar)
             spoke_hit = (across <= bar) & (along >= start) & inside
             coverage = np.maximum(coverage, np.where(spoke_hit, 0.65 if inner > 0.0 else 0.45, 0.0))
         return coverage
@@ -446,6 +451,8 @@ def build_3d_grid(
     arrangement: Optional[list[ArrangementObject]] = None,
 ) -> CartesianGrid3D:
     objects = arrangement if arrangement is not None else generate_arrangement(config)
+    if config.feltMesh:
+        objects = [item for item in objects if item.role != "porous" and item.kind not in ("tray", "post")]
     nx, ny, nz = _3d_dimensions(config.gridResolution)
     r_furnace = config.diameter / 2000.0
     height = config.height / 1000.0
@@ -492,10 +499,18 @@ def build_3d_grid(
 
     porous_items = [item for item in objects if item.role == "porous"]
     layer_ys = sorted({round(item.y, 3) for item in porous_items})
-    if not layer_ys:
+    if not layer_ys or config.feltMesh:
         layer_ys = [0.0]
 
     y_faces_mm = -config.height / 2.0 + np.arange(ny + 1, dtype=np.float64) * dy_mm
+    if config.feltMesh:
+        occupancy = voxelize_surface(config.feltMesh, x_mm, y_faces_mm, z_mm, dx_mm, dz * 1000)
+        p_mask = (occupancy > 0.05) & (region != OUTSIDE)
+        if not np.any(p_mask):
+            raise ValueError("当前网格无法分辨 STL 装填，请使用更细的网格")
+        porous_frac[p_mask] = occupancy[p_mask]
+        region[p_mask] = POROUS
+        owner_layer[p_mask] = 0
 
     # 2x2 subsampling in xz for smooth porous fractional occupancy
     sub_offsets = [-0.25 * dx_mm, 0.25 * dx_mm]
@@ -504,6 +519,8 @@ def build_3d_grid(
     # straddles their interface. Rasterize porous items first so this precedence
     # does not depend on user/import ordering.
     for item in sorted(objects, key=lambda obj: 0 if obj.role == "porous" else 1):
+        if config.feltMesh and item.role == "porous":
+            continue
         v_size = item.thickness if item.thickness is not None else (item.height or 0.0)
         if v_size <= 0.0:
             continue
@@ -672,23 +689,15 @@ def build_3d_grid(
     )
 
     if config.route in ("bottom", "top"):
-        r_nozzle = max(1.5 * dx, 0.24 * r_furnace)
-        nozzle_mm = r_nozzle * 1000.0
-        radial_limit = config.diameter * 0.42
-        in_x = float(np.clip(config.inletX, -radial_limit, radial_limit))
-        in_z = float(np.clip(config.inletZ, -radial_limit, radial_limit))
-        out_x = float(np.clip(config.outletX, -radial_limit, radial_limit))
-        out_z = float(np.clip(config.outletZ, -radial_limit, radial_limit))
-        inlet_xz = ((px_2d - in_x) ** 2 + (pz_2d - in_z) ** 2 <= nozzle_mm ** 2) & (~outside_2d)
-        outlet_xz = ((px_2d - out_x) ** 2 + (pz_2d - out_z) ** 2 <= nozzle_mm ** 2) & (~outside_2d)
-        if not np.any(inlet_xz):
-            iz0 = int(np.argmin(np.abs(z_mm - in_z)))
-            ix0 = int(np.argmin(np.abs(x_mm - in_x)))
-            inlet_xz[iz0, ix0] = not outside_2d[iz0, ix0]
-        if not np.any(outlet_xz):
-            iz0 = int(np.argmin(np.abs(z_mm - out_z)))
-            ix0 = int(np.argmin(np.abs(x_mm - out_x)))
-            outlet_xz[iz0, ix0] = not outside_2d[iz0, ix0]
+        def end_opening(x: float, z: float, opening: float) -> np.ndarray:
+            radius_mm = config.diameter / 2
+            size = opening or 0.24 * radius_mm
+            offset = math.hypot(x, z)
+            scale = min(1.0, (radius_mm - size) / offset) if offset else 1.0
+            return ((px_2d - x * scale) ** 2 + (pz_2d - z * scale) ** 2 <= size ** 2) & (~outside_2d)
+
+        inlet_xz = end_opening(config.inletX, config.inletZ, config.inletOpeningMm)
+        outlet_xz = end_opening(config.outletX, config.outletZ, config.outletOpeningMm)
         if config.route == "bottom":
             inlet_mask[:, 0, :] = inlet_xz & port_permeable[:, 0, :]
             outlet_mask[:, -1, :] = outlet_xz & port_permeable[:, -1, :]
@@ -703,29 +712,32 @@ def build_3d_grid(
         region[:, iy_dist, :] = np.where(dist_xz & (region[:, iy_dist, :] == GAS), DISTRIBUTOR, region[:, iy_dist, :])
         inlet_area = float(np.sum(inlet_mask)) * dx * dz
     else:  # 'side' inlet on -x wall -> outlet on +x wall
-        z_halfwidth = max(1.5 * dz, 0.26 * r_furnace)
-        y_halfwidth = max(2.0 * dy, 0.30 * height)
-        y_limit = max(0.0, height * 0.5 - y_halfwidth)
-        z_limit = max(0.0, r_furnace - z_halfwidth)
-        inlet_y_pos = float(np.clip(config.inletY / 1000.0, -y_limit, y_limit))
-        outlet_y_pos = float(np.clip(config.outletY / 1000.0, -y_limit, y_limit))
-        inlet_z_pos = float(np.clip(config.inletZ / 1000.0, -z_limit, z_limit))
-        outlet_z_pos = float(np.clip(config.outletZ / 1000.0, -z_limit, z_limit))
-        inlet_z = np.abs(z_centers - inlet_z_pos) <= z_halfwidth
-        inlet_y = np.abs(y_centers - inlet_y_pos) <= y_halfwidth
-        outlet_z = np.abs(z_centers - outlet_z_pos) <= z_halfwidth
-        outlet_y = np.abs(y_centers - outlet_y_pos) <= y_halfwidth
-        # Find leftmost/rightmost gas cells along x for independent port windows.
+        def side_opening(y_mm: float, z_mm: float, opening_mm: float) -> tuple[np.ndarray, np.ndarray]:
+            half_z = opening_mm / 1000.0 or 0.26 * r_furnace
+            half_y = opening_mm / 1000.0 or 0.30 * height
+            y_limit = height / 2 - half_y
+            z_limit = r_furnace - half_z
+            y = np.clip(y_mm / 1000.0, -y_limit, y_limit)
+            z = np.clip(z_mm / 1000.0, -z_limit, z_limit)
+            return np.abs(y_centers - y) <= half_y, np.abs(z_centers - z) <= half_z
+
+        inlet_y, inlet_z = side_opening(config.inletY, config.inletZ, config.inletOpeningMm)
+        outlet_y, outlet_z = side_opening(config.outletY, config.outletZ, config.outletOpeningMm)
+        # The first chamber cell is the wall face, even when a fixture covers it.
         for iz in np.where(inlet_z)[0]:
+            chamber_x = np.flatnonzero(~outside_2d[iz])
+            if not chamber_x.size:
+                continue
+            ix = chamber_x[0]
             for iy in np.where(inlet_y)[0]:
-                gas_xs = np.where(port_permeable[iz, iy, :])[0]
-                if len(gas_xs) >= 1:
-                    inlet_mask[iz, iy, gas_xs[0]] = True
+                inlet_mask[iz, iy, ix] = port_permeable[iz, iy, ix]
         for iz in np.where(outlet_z)[0]:
+            chamber_x = np.flatnonzero(~outside_2d[iz])
+            if not chamber_x.size:
+                continue
+            ix = chamber_x[-1]
             for iy in np.where(outlet_y)[0]:
-                gas_xs = np.where(port_permeable[iz, iy, :])[0]
-                if len(gas_xs) >= 1:
-                    outlet_mask[iz, iy, gas_xs[-1]] = True
+                outlet_mask[iz, iy, ix] = port_permeable[iz, iy, ix]
         inlet_area = float(np.sum(inlet_mask)) * dy * dz
 
     return CartesianGrid3D(

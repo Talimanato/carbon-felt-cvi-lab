@@ -24,6 +24,18 @@ def test_3d_backend_homogenizes_grate_trays_without_erasing_posts():
     assert float(grid.solid_frac.sum()) > 100.0
 
 
+def test_three_spoke_tray_without_a_bore_has_no_extra_diametral_spoke():
+    from backend.cvi_sim.geometry import _horizontal_mask_3d
+
+    tray = ArrangementObject(
+        id="three-spokes", kind="tray", shape="grate-disc", role="solid", material="graphite",
+        x=0, y=0, z=0, diameter=100, thickness=5, spokes=3, barWidth=9,
+    )
+    coverage = _horizontal_mask_3d(tray, np.array([[25.0, -25.0]]), np.zeros((1, 2)), Config(), 5)
+    assert coverage[0, 0] > 0
+    assert coverage[0, 1] == 0
+
+
 def test_benzinger_specimen_geometry_is_explicitly_small_scale():
     arrangement = benzinger_arrangement()
     assert arrangement[0].diameter == pytest.approx(36.0)
@@ -261,6 +273,51 @@ def test_eccentric_ports_are_three_dimensional_and_custom_sensors_are_used():
     labels = {row["label"] for row in readings}
     assert {"自定义1", "自定义2", "自定义3"}.issubset(labels)
     assert any(row["x"] == pytest.approx(cfg.sensor1X) for row in readings)
+
+
+def test_editable_axial_openings_map_to_independent_clamped_end_face_masks():
+    cfg = Config(route="top", gridResolution="fast", inletX=290, inletOpeningMm=100,
+                 outletZ=-75, outletOpeningMm=40)
+    grid = build_3d_grid(cfg, [])
+    zz, xx = np.meshgrid(grid.z_centers * 1000, grid.x_centers * 1000, indexing="ij")
+    expected_inlet = np.hypot(xx - 200, zz) <= 100
+    expected_outlet = np.hypot(xx, zz + 75) <= 40
+    np.testing.assert_array_equal(grid.inlet_mask[:, -1, :], expected_inlet)
+    np.testing.assert_array_equal(grid.outlet_mask[:, 0, :], expected_outlet)
+    assert grid.inlet_mask.sum() == expected_inlet.sum() > grid.outlet_mask.sum() == expected_outlet.sum() > 0
+
+
+def test_side_port_uses_wall_faces_and_does_not_bypass_an_occluding_fixture():
+    cfg = Config(route="side", gridResolution="fast", inletOpeningMm=60, inletY=120)
+    open_grid = build_3d_grid(cfg, [])
+    zs, ys, xs = np.where(open_grid.inlet_mask)
+    assert len(xs) > 0
+    assert np.all(np.abs(open_grid.y_centers[ys] * 1000 - 120) <= 60)
+    assert np.all(np.abs(open_grid.z_centers[zs] * 1000) <= 60)
+    blocker = ArrangementObject(
+        id="side-baffle", kind="baffle", shape="box", role="solid", material="graphite",
+        x=-280, y=120, z=0, width=40, height=160, depth=150,
+    )
+    blocked_grid = build_3d_grid(cfg, [blocker])
+    assert np.all(blocked_grid.region[zs, ys, xs] == SOLID_GRAPHITE)
+    assert not np.any(blocked_grid.inlet_mask)
+    np.testing.assert_array_equal(open_grid.outlet_mask, blocked_grid.outlet_mask)
+
+
+def test_named_measurements_round_trip_and_keep_their_sampling_coordinates():
+    from backend.cvi_sim.solver_coupled import _evaluate_sensors
+
+    point = {"label": " 芯部 ", "x": -70, "y": 40, "z": 25}
+    cfg = Config(sensorLayout="points", sensorPoints=[point])
+    restored = Config.model_validate_json(cfg.model_dump_json())
+    temperature, *_ = _evaluate_sensors(restored, lambda x, y, z: (1000 + x + y + z, 10, 0.1, 1))
+    assert temperature["label"] == "芯部"
+    assert (temperature["x"], temperature["y"], temperature["z"]) == (-70, 40, 25)
+    assert temperature["truth"] == 995
+    with pytest.raises(ValueError, match="名称须唯一"):
+        Config(sensorLayout="points", sensorPoints=[point, {**point, "label": "芯部"}])
+    with pytest.raises(ValueError, match="超出炉膛"):
+        Config(sensorLayout="points", sensorPoints=[{**point, "x": 300}])
 
 
 def test_tube_subgrid_profile_and_effectiveness_are_reported():
