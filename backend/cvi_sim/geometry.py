@@ -165,7 +165,7 @@ def build_axisymmetric_grid(
 
     porous_items = [item for item in objects if item.role == "porous"]
     layer_ys = sorted({round(item.y, 3) for item in porous_items})
-    if not layer_ys or config.feltMesh:
+    if not layer_ys:
         layer_ys = [0.0]
 
     r_load_m = config.diameter * config.loadingDiameter / 200000.0
@@ -495,7 +495,7 @@ def build_3d_grid(
 
     porous_items = [item for item in objects if item.role == "porous"]
     layer_ys = sorted({round(item.y, 3) for item in porous_items})
-    if not layer_ys:
+    if not layer_ys or config.feltMesh:
         layer_ys = [0.0]
 
     y_faces_mm = -config.height / 2.0 + np.arange(ny + 1, dtype=np.float64) * dy_mm
