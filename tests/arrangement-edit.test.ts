@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateArrangement } from '../src/arrangement.ts';
-import { arrangementPositionFits, constrainArrangement, copyArrangementHeight, moveArrangementObject, sanitizeArrangement, updateArrangementForPreset } from '../src/physics/arrangement-edit.ts';
+import { constrainArrangement, copyArrangementHeight, fitArrangementPosition, moveArrangementObject, sanitizeArrangement, updateArrangementForPreset } from '../src/physics/arrangement-edit.ts';
 import { DEFAULT } from '../src/model.ts';
 
 test('free arrangement edits are clamped inside the furnace', () => {
@@ -106,11 +106,14 @@ test('placement can retain the fitted X of a fixture previously clipped at the s
   const original = { ...generateArrangement(DEFAULT)[0], diameter: 200, x: 400, z: 80 };
   const [fitted] = constrainArrangement([original], DEFAULT).objects;
   const pick = { x: fitted.x, y: fitted.y, z: 0 };
-  assert.ok(arrangementPositionFits(fitted, pick, DEFAULT));
-  assert.ok(!arrangementPositionFits(fitted, { ...pick, z: 100 }, DEFAULT));
-  const [moved] = constrainArrangement([{ ...original, ...pick }], DEFAULT).objects;
+  assert.deepEqual(fitArrangementPosition(fitted, pick, 'x', DEFAULT), pick);
+  const nearWall = fitArrangementPosition(fitted, { ...pick, y: 25, z: 100 }, 'x', DEFAULT);
+  assert.equal(nearWall.x, fitted.x);
+  assert.equal(nearWall.y, 25);
+  assert.ok(Math.abs(nearWall.z) < 50);
+  const [moved] = constrainArrangement([{ ...original, ...nearWall }], DEFAULT).objects;
   assert.equal(moved.x, fitted.x);
-  assert.equal(moved.z, 0);
+  assert.equal(moved.z, nearWall.z);
 });
 
 test('fixture copy starts below the fitted top position after the chamber shrinks', () => {
