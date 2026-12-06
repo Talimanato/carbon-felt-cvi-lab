@@ -12,6 +12,7 @@ class ProcessStep:
     config: Config
     flip: bool = False
     strip_depth_mm: float = 0
+    discontinuity: bool = False
 
 
 def process_steps(config: Config) -> list[ProcessStep]:
@@ -31,10 +32,16 @@ def process_steps(config: Config) -> list[ProcessStep]:
         n = max(2 if segment.ramp else 1, round(config.macroSteps * segment.hours / config.hours))
         times = np.linspace(start, start + segment.hours, n + 1).tolist()
         conditions = {"pressure": segment.pressure, "flow": segment.flow}
+        discontinuity = bool(steps) and (
+            segment.flip or segment.stripDepthMm > 0
+            or (not segment.ramp and segment.temperature != previous_temperature)
+            or any(getattr(steps[-1].config, name) != value for name, value in conditions.items())
+        )
         for i, (a, b) in enumerate(zip(times, times[1:])):
             temperature = previous_temperature + (segment.temperature - previous_temperature) * i / n if segment.ramp else segment.temperature
             steps.append(ProcessStep(a, b, config.model_copy(update={**conditions, "temperature": temperature}),
-                                     i == 0 and segment.flip, segment.stripDepthMm if i == 0 else 0))
+                                     i == 0 and segment.flip, segment.stripDepthMm if i == 0 else 0,
+                                     i == 0 and discontinuity))
         start = times[-1]
         previous_temperature = segment.temperature
 

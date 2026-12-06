@@ -95,14 +95,18 @@ def test_cycle_simulation_keeps_carbon_book_and_field_diagnostics_consistent():
     ])
     sim = run_simulation(cfg)
     diag = sim["diagnostics"]
-    assert len(diag["residualHistory"]) == len(sim["voxel"]["stageTimes"]) == 3
+    assert len(diag["residualHistory"]) == 3
+    assert sim["voxel"]["stageTimes"] == [0, 1, 1, 2]
+    _, before, after, _ = sim["voxel"]["densityStagesB64"]
+    assert before != after
     assert {"thermal", "flow", "species"} <= diag["residualHistory"][1].keys()
     assert diag["stageOperations"][0]["removedG"] > 0
     carbon = diag["carbonBalance"][-1]
     assert carbon["timeHours"] == 2.0
     assert carbon["depositedG"] - carbon["removedG"] == pytest.approx(sim["frames"][-1]["gain"], abs=0.01)
+    assert carbon["depositedG"] == pytest.approx(sim["frames"][-1]["consumedCarbon"])
     assert carbon["inletG"] == pytest.approx(carbon["outletG"] + carbon["depositedG"] + carbon["imbalanceG"])
-    assert len(sim["voxel"]["depositionStagesB64"]) == 3
+    assert len(sim["voxel"]["depositionStagesB64"]) == 4
 
 
 def test_uncertainty_bounds_and_reproducible_ranked_samples(monkeypatch):
