@@ -1474,6 +1474,11 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-place]'
       apply = object
         ? point => {
           const fitted = fitArrangementPosition(object, point, axis, storedConfig);
+          // A fitted click below the viewport's coordinate resolution does not change the case.
+          if (Math.hypot(fitted.x - object.x, fitted.y - object.y, fitted.z - object.z) < 0.005) {
+            toast('构件已在最接近选点的可用位置');
+            return;
+          }
           applyArrangementEdit(moveArrangementObject(arrangement, object.id, fitted));
         }
         : editSelectedSensor;
