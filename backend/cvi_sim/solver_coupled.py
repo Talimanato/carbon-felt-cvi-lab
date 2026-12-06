@@ -1159,12 +1159,13 @@ def run_simulation(
     n_frames = 61
     frames: list[dict[str, Any]] = []
     sub_t_arr = np.asarray(sub_times, dtype=np.float64)
+    time_epsilon = np.finfo(np.float64).eps * max(1.0, config.hours) * 8
     for f_idx in range(n_frames):
         target_t = (f_idx / 60.0) * config.hours if config.hours > 0.0 else 0.0
         nearest = int(np.argmin(np.abs(sub_t_arr - target_t)))
         # Linear interpolation on scalar arrays
         if config.hours > 0.0 and len(sub_times) > 1:
-            idx_hi = int(np.searchsorted(sub_t_arr, target_t, side="right"))
+            idx_hi = int(np.searchsorted(sub_t_arr, target_t + time_epsilon, side="right"))
             idx_lo = max(0, idx_hi - 1)
             idx_hi = min(len(sub_times) - 1, idx_hi)
             span = max(sub_times[idx_hi] - sub_times[idx_lo], 1.0e-12)
@@ -1175,6 +1176,7 @@ def run_simulation(
             por_v = sub_porosities[idx_lo] * (1 - alpha) + sub_porosities[idx_hi] * alpha
             sup_v = sub_supplied[idx_lo] * (1 - alpha) + sub_supplied[idx_hi] * alpha
             consumed_v = sub_consumed[idx_lo] * (1 - alpha) + sub_consumed[idx_hi] * alpha
+            nearest = idx_hi if alpha > 0.5 else idx_lo
         else:
             mean_v = sub_means[0]
             unif_v = sub_uniformities[0]
@@ -1184,7 +1186,7 @@ def run_simulation(
             consumed_v = sub_consumed[0]
 
         frames.append({
-            "time": round(target_t, 4),
+            "time": target_t,
             "densities": [],
             "concentrations": [],
             "speeds": [],

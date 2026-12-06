@@ -10,6 +10,8 @@ test('process jumps use the left limit before the boundary and the right limit a
   assert.equal(stagePosition(times, 0.75), 0.75);
   assert.equal(stagePosition(times, 1), 2);
   assert.equal(stagePosition(times, 2), 2.5);
+  assert.equal(stagePosition([0, 0.1 + 0.2, 0.1 + 0.2, 0.6], 0.3), 2);
+  assert.ok(stagePosition([0, 0.30004, 0.30004, 0.6], 0.3) < 1);
 });
 
 test('escapeHtml safely neutralizes HTML injection characters', () => {
