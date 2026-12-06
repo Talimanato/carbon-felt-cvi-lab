@@ -61,7 +61,14 @@ import {
   type SweepFormState,
 } from './ui/results';
 
+function restoredHoldHours(value: unknown, config: Config): number {
+  return config.schedule.length && typeof value === 'number' && value >= 0 && value <= 500
+    ? value
+    : config.hours;
+}
+
 let storedConfig: Config = { ...DEFAULT };
+let manualHoldHours = DEFAULT.hours;
 let baselineConfig: Config | null = null;
 let arrangement: ArrangementObject[] = generateArrangement(DEFAULT);
 let baselineArrangement: ArrangementObject[] | null = null;
@@ -71,6 +78,7 @@ try {
   if (saved) {
     const parsed = JSON.parse(saved);
     storedConfig = validateConfig(parsed.config);
+    manualHoldHours = restoredHoldHours(parsed.manualHoldHours, storedConfig);
     baselineConfig = parsed.baseline ? validateConfig(parsed.baseline) : null;
     arrangement = sanitizeArrangement(parsed.arrangement) ?? generateArrangement(storedConfig);
     baselineArrangement = sanitizeArrangement(parsed.baselineArrangement);
@@ -208,7 +216,7 @@ function persist(): void {
   try {
     localStorage.setItem(
       'cvi-lab-v1',
-      JSON.stringify({ config: storedConfig, baseline: baselineConfig, arrangement, baselineArrangement }),
+      JSON.stringify({ config: storedConfig, baseline: baselineConfig, arrangement, baselineArrangement, manualHoldHours }),
     );
   } catch {
     toast('浏览器未允许本地保存，可使用「保存」下载 JSON 备份');
@@ -439,6 +447,7 @@ function updateLabels(config: Config): void {
   const hoursInput = element<HTMLInputElement>('input[name="hours"]');
   hoursInput.disabled = config.schedule.length > 0;
   if (hoursInput.disabled) hoursInput.value = String(config.hours);
+  else manualHoldHours = config.hours;
   element<HTMLButtonElement>('#add-process-segment').disabled = config.schedule.length >= 8;
 }
 
@@ -1295,8 +1304,10 @@ element('#add-process-segment').addEventListener('click', () => {
     if (hours < 0.01) return toast('工艺时间表总时长已达到 500 h。');
     const { pressure, flow, temperature } = previous ?? config;
     config.schedule.push({ hours, pressure, flow, temperature, ramp: false, flip: false, stripDepthMm: 0 });
+    const scheduled = validateConfig(config);
+    if (!previous) manualHoldHours = config.hours;
     window.clearTimeout(formInputTimer);
-    applyConfigState(validateConfig(config), arrangement);
+    applyConfigState(scheduled, arrangement);
     element('#process-segments').querySelector<HTMLInputElement>('fieldset:last-child input')?.focus();
   } catch (err) {
     toast((err as Error).message);
@@ -1312,6 +1323,8 @@ element('#process-segments').addEventListener('click', event => {
   if (schedule.length) {
     schedule[0].flip = false;
     schedule[0].stripDepthMm = 0;
+  } else {
+    element<HTMLInputElement>('input[name="hours"]').value = String(manualHoldHours);
   }
   renderSchedule(host, { ...storedConfig, schedule });
   onFormChanged();
@@ -1360,7 +1373,7 @@ element('#defaults').addEventListener('click', () => {
 });
 
 element('#export-config').addEventListener('click', () => {
-  const blob = new Blob([JSON.stringify({ config: storedConfig, arrangement }, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ config: storedConfig, arrangement, manualHoldHours }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `cvi-case-${storedConfig.gas}-${storedConfig.temperature}C.json`;
@@ -1376,6 +1389,7 @@ element<HTMLInputElement>('#file-input').addEventListener('change', async e => {
     const parsed = JSON.parse(await file.text());
     const cfg = validateConfig(parsed.config ?? parsed);
     const customArr = sanitizeArrangement(parsed.arrangement) ?? undefined;
+    manualHoldHours = restoredHoldHours(parsed.manualHoldHours, cfg);
     applyConfigState(cfg, customArr, { resetViewOverrides: true });
     toast('已导入外部工况配置；点击「运行耦合仿真」开始计算');
   } catch {
