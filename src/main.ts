@@ -436,7 +436,9 @@ function updateLabels(config: Config): void {
     : customPhysics ? '当前几何或模型选项需独立实验验证，结果仅供趋势分析。'
     : '超出文献案例包络。文献覆盖电阻加热甲烷、1070–1100 °C、20–30 kPa、初始孔隙率 88–93%、最长 144 h。结果仅供趋势分析。';
   updatePresetButtons(config);
-  element<HTMLInputElement>('input[name="hours"]').disabled = config.schedule.length > 0;
+  const hoursInput = element<HTMLInputElement>('input[name="hours"]');
+  hoursInput.disabled = config.schedule.length > 0;
+  if (hoursInput.disabled) hoursInput.value = String(config.hours);
   element<HTMLButtonElement>('#add-process-segment').disabled = config.schedule.length >= 8;
 }
 
