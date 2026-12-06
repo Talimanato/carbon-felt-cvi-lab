@@ -43,12 +43,13 @@ def test_coupled_conservation_thiele_crusting_and_carrier_physics():
     assert hot_hp["diagnostics"]["crustingRatio"] >= 1.0
 
     # Hydrogen inhibits surface kinetics and increases diffusivity; in a porous infiltrable
-    # fixture this should lower Thiele modulus and improve penetration. Total long-time mass
-    # gain need not decrease because reduced pore-mouth sealing can allow deeper deposition.
+    # fixture this should lower Thiele modulus and suppress total deposition. Uniformity is
+    # not a universal monotonic diagnostic in the split-species mechanism because the much
+    # smaller amount of deposited carbon also changes the spatial variance normalization.
     h2_run = run_simulation(Config(temperature=1050.0, carrier="hydrogen", flow=12.0, hours=60.0, gridResolution="fast", macroSteps=4))
     n2_run = run_simulation(Config(temperature=1050.0, carrier="nitrogen", flow=12.0, hours=60.0, gridResolution="fast", macroSteps=4))
     assert h2_run["diagnostics"]["meanThiele"] < n2_run["diagnostics"]["meanThiele"]
-    assert h2_run["frames"][-1]["uniformity"] > n2_run["frames"][-1]["uniformity"]
+    assert h2_run["frames"][-1]["gain"] < n2_run["frames"][-1]["gain"]
 
     # Reversing flow reverses axial layer density gradient
     bot = run_simulation(Config(route="bottom", flow=10.0, hours=60.0, gridResolution="fast", macroSteps=4))
@@ -113,3 +114,34 @@ def test_fastapi_endpoints_and_parameter_sweep():
     sw = sweep_resp.json()
     assert len(sw["points"]) == 3
     assert sw["points"][0]["meanThiele"] < sw["points"][-1]["meanThiele"]
+
+
+def test_propane_hydrogen_inhibits_gas_phase_cracking():
+    from backend.cvi_sim.geometry import POROUS, build_axisymmetric_grid
+    from backend.cvi_sim.materials import felt_microstructure, mixture_gas_properties
+    from backend.cvi_sim.solver_flow import solve_flow_2d
+    from backend.cvi_sim.solver_species import solve_species_2d
+
+    def solve_carrier(carrier):
+        cfg = Config(gas="propane", carrier=carrier, gridResolution="fast", temperature=1050.0, pressure=20.0, flow=8.0, fraction=50.0)
+        grid = build_axisymmetric_grid(cfg)
+        T = np.full((grid.ny, grid.nr), cfg.temperature + 273.15)
+        gas = mixture_gas_properties(T, cfg.pressure * 1000.0, cfg.gas, cfg.carrier, cfg.fraction)
+        micro = felt_microstructure(np.full_like(T, 0.88), 0.88, T, gas, cfg.gas, cfg.fiberRadiusUm * 1.0e-6)
+        flow = solve_flow_2d(cfg, grid, gas, micro.kappa, T)
+        return grid, solve_species_2d(cfg, grid, gas, micro, T, flow.ur_face, flow.uy_face, np.zeros_like(T), picard_iters=2)
+
+    grid_n, nitrogen = solve_carrier("nitrogen")
+    grid_h, hydrogen = solve_carrier("hydrogen")
+    mask_n = grid_n.region == POROUS
+    mask_h = grid_h.region == POROUS
+    assert hydrogen.c1[mask_h].mean() > nitrogen.c1[mask_n].mean()
+    assert hydrogen.c2[mask_h].mean() < nitrogen.c2[mask_n].mean()
+
+
+def test_pyrocarbon_density_changes_backend_pore_filling():
+    base = dict(temperature=1050.0, flow=12.0, hours=20.0, gridResolution="fast", macroSteps=2)
+    dense = run_simulation(Config(**base, pyrocarbonDensity=2.1))
+    light = run_simulation(Config(**base, pyrocarbonDensity=1.7))
+    assert light["frames"][-1]["mean"] == pytest.approx(dense["frames"][-1]["mean"], rel=0.03)
+    assert light["frames"][-1]["porosity"] < dense["frames"][-1]["porosity"]

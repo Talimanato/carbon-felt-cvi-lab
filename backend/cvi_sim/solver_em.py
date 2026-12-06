@@ -418,13 +418,31 @@ def solve_em_3d(config: Config, grid: CartesianGrid3D, sigma_felt: np.ndarray) -
     diag = ce + cw + cn + cs + cf + cb
     rhs = np.zeros((nz, ny, nx), dtype=np.float64)
 
-    for arr in (ce, cw, cn, cs, cf, cb):
-        arr[fixed] = 0.0
+    # Symmetric Dirichlet elimination. A face touching a fixed cell contributes to
+    # the free-neighbour diagonal; for the unit-potential top electrode it also
+    # contributes to the right-hand side. Removing that face from both incident rows
+    # keeps the reduced matrix symmetric positive definite and suitable for CG.
+    fx = ~(fixed[:, :, :-1] | fixed[:, :, 1:])
+    fy = ~(fixed[:, :-1, :] | fixed[:, 1:, :])
+    fz = ~(fixed[:-1, :, :] | fixed[1:, :, :])
+    rhs[:, :, :-1] += np.where((~fixed[:, :, :-1]) & top_mask[:, :, 1:], ce[:, :, :-1], 0.0)
+    rhs[:, :, 1:] += np.where((~fixed[:, :, 1:]) & top_mask[:, :, :-1], cw[:, :, 1:], 0.0)
+    rhs[:, :-1, :] += np.where((~fixed[:, :-1, :]) & top_mask[:, 1:, :], cn[:, :-1, :], 0.0)
+    rhs[:, 1:, :] += np.where((~fixed[:, 1:, :]) & top_mask[:, :-1, :], cs[:, 1:, :], 0.0)
+    rhs[:-1, :, :] += np.where((~fixed[:-1, :, :]) & top_mask[1:, :, :], cf[:-1, :, :], 0.0)
+    rhs[1:, :, :] += np.where((~fixed[1:, :, :]) & top_mask[:-1, :, :], cb[1:, :, :], 0.0)
+
+    ce[:, :, :-1] *= fx
+    cw[:, :, 1:] *= fx
+    cn[:, :-1, :] *= fy
+    cs[:, 1:, :] *= fy
+    cf[:-1, :, :] *= fz
+    cb[1:, :, :] *= fz
+
     diag[fixed] = 1.0
     rhs[top_mask] = 1.0
+    rhs[bot_mask | out_mask] = 0.0
 
-    # Symmetric matrix zeroing connections into fixed Dirichlet cells via off-diagonal symmetrization not strictly needed for bicgstab,
-    # or build with symmetric elimination for fast CG
     rows = [
         idx.ravel(),
         idx[:, :, :-1].ravel(), idx[:, :, 1:].ravel(),
@@ -449,7 +467,9 @@ def solve_em_3d(config: Config, grid: CartesianGrid3D, sigma_felt: np.ndarray) -
     ).tocsr()
     inv_diag = 1.0 / np.maximum(diag.ravel(), 1e-18)
     m_pre = spla.LinearOperator((n_tot, n_tot), matvec=lambda v: inv_diag * v)
-    phi_unit_flat, _ = spla.bicgstab(mat, rhs.ravel(), M=m_pre, rtol=1e-7, maxiter=500)
+    phi_unit_flat, em_info = spla.cg(mat, rhs.ravel(), M=m_pre, rtol=1e-7, maxiter=2000)
+    if em_info != 0:
+        raise RuntimeError(f"三维电势求解未收敛 (cg info={em_info})，不能继续计算 E-CVI 焦耳热")
     phi_unit = phi_unit_flat.reshape(nz, ny, nx)
 
     # Current leaving ELECTRODE_TOP

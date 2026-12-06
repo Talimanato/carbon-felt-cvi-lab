@@ -1,4 +1,4 @@
-import { SOLID_DENSITY, validateConfig, type Config } from '../model.ts';
+import { CLOSED_POROSITY_FRACTION, validateConfig, type Config } from '../model.ts';
 import type { VoxelGrid } from './voxelize.ts';
 
 export interface VoxelDensificationResult {
@@ -64,6 +64,7 @@ export function densifyVoxels(
   let suppliedCarbon = 0;
   let depositedCarbon = 0;
   const initialPorosity = Math.max(0.02, 1 - config.initialDensity / config.fiberDensity);
+  const pyrocarbonDensity = config.pyrocarbonDensity;
 
   const snapshot = (time: number): void => {
     densityFrames.push(new Float32Array(densities));
@@ -79,34 +80,61 @@ export function densifyVoxels(
     mean.push(meanDensity);
     uniformity.push(Math.max(0, 100 * (1 - Math.sqrt(variance) / Math.max(meanDensity, 1e-9))));
     gainSeries.push(gain);
-    porositySeries.push(100 * Math.max(0, initialPorosity - (meanDensity - storedInitialDensity) / SOLID_DENSITY));
+    porositySeries.push(100 * Math.max(0, initialPorosity - (meanDensity - storedInitialDensity) / pyrocarbonDensity));
     suppliedSeries.push(suppliedCarbon);
   };
 
   snapshot(0);
   for (let step = 1; step <= 600; step++) {
     suppliedCarbon += carbonPerHour * dt;
-    let potential = 0;
     const rates = new Float32Array(count);
     if (kineticScale > 0) {
       for (let id = 0; id < count; id++) {
         if (!materialVolumes[id] || grid.solid[id]) continue;
-        const porosity = Math.max(0, initialPorosity - (densities[id] - storedInitialDensity) / SOLID_DENSITY);
+        const porosity = Math.max(0, initialPorosity - (densities[id] - storedInitialDensity) / pyrocarbonDensity);
         const surfaceFactor = (Math.max(0, porosity / initialPorosity) ** 0.67) * (4.5 / config.fiberRadiusUm);
         const localActivation = temperatureField
           ? Math.exp(-125000 / 8.314 * (1 / (temperatureField[id] + 273.15) - 1 / 1323.15)) / uniformActivation
           : 1;
         rates[id] = kineticScale * localActivation * Math.max(0, concentration[id]) * surfaceFactor;
-        potential += rates[id] * materialVolumes[id] * dt;
       }
     }
-    const carbonBudget = Math.max(0, suppliedCarbon - depositedCarbon);
-    const scale = potential > carbonBudget && potential > 0 ? carbonBudget / potential : 1;
+    let carbonBudget = Math.max(0, suppliedCarbon - depositedCarbon);
+    const maxDensity = config.initialDensity + pyrocarbonDensity * Math.max(0, initialPorosity - CLOSED_POROSITY_FRACTION);
+    // Allocate the limited carbon supply iteratively. Each voxel keeps a
+    // remaining kinetic demand for this time step; redistribution may use only
+    // that unused demand, so carbon moving away from capped voxels cannot make
+    // other voxels exceed their own rate limit.
+    const kineticDemand = new Float64Array(count);
     for (let id = 0; id < count; id++) {
-      if (!rates[id]) continue;
-      const before = densities[id];
-      densities[id] = Math.min(SOLID_DENSITY, densities[id] + rates[id] * scale * dt);
-      depositedCarbon += (densities[id] - before) * materialVolumes[id];
+      if (rates[id] && densities[id] < maxDensity - 1e-12) kineticDemand[id] = rates[id] * materialVolumes[id] * dt;
+    }
+    for (let round = 0; round < 8 && carbonBudget > 0; round++) {
+      let demand = 0;
+      for (let id = 0; id < count; id++) demand += kineticDemand[id];
+      if (demand <= 0) break;
+      const scale = demand > carbonBudget ? carbonBudget / demand : 1;
+      let saturated = false;
+      let usedThisRound = 0;
+      for (let id = 0; id < count; id++) {
+        const remainingDemand = kineticDemand[id];
+        if (remainingDemand <= 0) continue;
+        const volume = materialVolumes[id];
+        const requestedMass = remainingDemand * scale;
+        const capacityMass = Math.max(0, (maxDensity - densities[id]) * volume);
+        const appliedMass = Math.min(requestedMass, capacityMass);
+        kineticDemand[id] = Math.max(0, remainingDemand - requestedMass);
+        if (appliedMass <= 0) continue;
+        densities[id] += appliedMass / volume;
+        usedThisRound += appliedMass;
+        if (capacityMass - appliedMass <= 1e-12) {
+          kineticDemand[id] = 0;
+          saturated = true;
+        }
+      }
+      carbonBudget -= usedThisRound;
+      depositedCarbon += usedThisRound;
+      if (!saturated || usedThisRound <= 0) break;
     }
     if (step % 10 === 0) snapshot(step * dt);
     if (onIteration && (step % 20 === 0 || step === 600)) onIteration(step, 600);

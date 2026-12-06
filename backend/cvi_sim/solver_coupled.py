@@ -18,7 +18,7 @@ from .geometry import (
     is_axisymmetric_case,
 )
 from .calibration import simulation_validation_metadata
-from .materials import EPS_CLOSED, R_GAS, RHO_PYC, felt_microstructure, felt_surface_area, mixture_gas_properties
+from .materials import EPS_CLOSED, R_GAS, felt_microstructure, felt_surface_area, mixture_gas_properties
 from .runtime import SimulationCancelledError
 from .solver_em import EMResult, solve_em_2d, solve_em_3d
 from .solver_flow import FlowResult2D, FlowResult3D, solve_flow_2d, solve_flow_3d
@@ -403,7 +403,7 @@ def _thickness_profile_3d(
                 mean_shape = 1.0
             weights = shape / max(float(np.mean(shape)), 1.0e-12)
             eps0_local = float(np.clip(1.0 - config.initialDensity / config.fiberDensity, 0.08, 0.96))
-            max_local_density = config.initialDensity + 2.10 * max(eps0_local - 0.06, 0.0)
+            max_local_density = config.initialDensity + config.pyrocarbonDensity * max(eps0_local - 0.06, 0.0)
             prev_dens = np.full_like(xs, config.initialDensity, dtype=np.float64)
             prev_mean = config.initialDensity
             if previous_profile and previous_profile.get("model") == "thin-shell-subgrid-first-order" and len(previous_profile.get("densities", [])) == len(xs):
@@ -555,12 +555,37 @@ def run_simulation(
     t_start_wall = time.perf_counter()
     objects = arrangement if arrangement is not None else generate_arrangement(config)
     use_rz = is_axisymmetric_case(config, objects)
+    if config.solverMode == "axisymmetric" and not use_rz:
+        raise ValueError("轴对称求解只适用于居中圆柱/环形碳毡；分块料架或偏心碳毡请使用三维求解")
+
+    solver_warnings: list[str] = []
+    solver_reductions: list[dict[str, str]] = []
+    if config.solverMode == "axisymmetric" and use_rz:
+        reduced_objects = [
+            item for item in objects
+            if item.role == "porous" or (
+                item.shape in ("cylinder", "annulus") and math.hypot(item.x, item.z) <= 1.0
+            )
+        ]
+        reduced_ids = {id(item) for item in reduced_objects}
+        dropped_items = [item for item in objects if id(item) not in reduced_ids]
+        if dropped_items:
+            solver_reductions = [
+                {"id": item.id, "kind": item.kind, "role": item.role, "shape": item.shape}
+                for item in dropped_items
+            ]
+            dropped_names = ", ".join(item.id for item in dropped_items[:4])
+            if len(dropped_items) > 4:
+                dropped_names += f" 等 {len(dropped_items)} 件"
+            solver_warnings.append(f"轴对称降阶模型省略非轴对称离散工装/加热管：{dropped_names}；自动模式不会进行这种近似")
+            objects = reduced_objects
 
     nx_exp, ny_exp, nz_exp = 24, 36, 24
     p_pa = config.pressure * 1000.0
     eps0 = float(np.clip(1.0 - config.initialDensity / config.fiberDensity, 0.08, 0.96))
     rho0_kg = config.initialDensity * 1000.0
-    rho_max_kg = rho0_kg + RHO_PYC * max(eps0 - EPS_CLOSED, 0.0)
+    rho_pyc_kg = config.pyrocarbonDensity * 1000.0
+    rho_max_kg = rho0_kg + rho_pyc_kg * max(eps0 - EPS_CLOSED, 0.0)
 
     n_macro = config.macroSteps if config.hours > 0.0 else 1
     dt_macro_s = (config.hours * 3600.0) / n_macro if config.hours > 0.0 else 0.0
@@ -679,7 +704,7 @@ def run_simulation(
         var = float(np.sum(((d_p - mean_d) ** 2) * w_p) / total_felt_vol_m3)
         unif = max(0.0, 100.0 * (1.0 - math.sqrt(var) / max(mean_d, 1.0e-9)))
         gain_g = (mean_d - config.initialDensity) * total_felt_vol_m3 * 1e6
-        por = 100.0 * (eps0 - (mean_d - config.initialDensity) / 2.10)
+        por = 100.0 * (eps0 - (mean_d - config.initialDensity) / config.pyrocarbonDensity)
         return mean_d, unif, gain_g, por
 
     flow_prev: Any = None
@@ -928,7 +953,13 @@ def run_simulation(
             s_v_sub = np.where(porous_mask, s_v_curve, 0.0)
             r_c_sub = r_c_base * (s_v_sub / s_v_base)
 
-            d_rho_pot = np.where(porous_mask, r_c_sub * M_CARBON * dt_sub, 0.0)
+            # r_c is already a rate per total mixed-grid-cell volume because the
+            # species solver multiplies by porous_frac. rho_felt_kg is instead the
+            # intrinsic bulk density of the felt portion, so converting the rate to
+            # a felt-density increment requires dividing by that same cell fill
+            # fraction; multiplying by felt_vol below then preserves total mass.
+            fill_frac = np.maximum(grid.porous_frac, 1.0e-9)
+            d_rho_pot = np.where(porous_mask, r_c_sub * M_CARBON * dt_sub / fill_frac, 0.0)
             cap = np.maximum(0.0, rho_max_kg - rho_felt_kg)
             d_rho = np.minimum(d_rho_pot, cap)
 
@@ -940,7 +971,7 @@ def run_simulation(
 
             rho_felt_kg += d_rho
             cumulative_deposited_g += step_mass_g
-            eps = np.where(porous_mask, np.clip(eps0 - (rho_felt_kg - rho0_kg) / RHO_PYC, EPS_CLOSED, 0.96), 1.0)
+            eps = np.where(porous_mask, np.clip(eps0 - (rho_felt_kg - rho0_kg) / rho_pyc_kg, EPS_CLOSED, 0.96), 1.0)
 
             # Record smooth trajectory point
             rho_g_sub = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
@@ -1030,6 +1061,8 @@ def run_simulation(
     return {
         "engine": "python-fvm-coupled",
         "solverModeUsed": "axisymmetric" if use_rz else "3d",
+        "solverWarnings": solver_warnings,
+        "solverReductions": solver_reductions,
         "elapsedMs": round(elapsed_ms, 1),
         "config": config.model_dump(),
         "cells": [],

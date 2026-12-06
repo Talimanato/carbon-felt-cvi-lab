@@ -1,3 +1,5 @@
+export const CLOSED_POROSITY_FRACTION = 0.06;
+
 export const LAYOUT_NAMES = {
   stack: '实心叠层', channel: '中心气道', single: '单件装填',
   annular: '同心环装填', rack: '分块料架', staggered: '错列装填', tube: '竖直圆筒',
@@ -29,6 +31,7 @@ export interface Config {
   stagger: number;
   initialDensity: number;
   fiberDensity: number;
+  pyrocarbonDensity: number;
   fiberRadiusUm: number;
   route: Route;
   gas: Gas;
@@ -53,6 +56,7 @@ export interface Config {
   sensorAccuracy: number;
   kineticScale: number;
   kineticScaleSource: KineticScaleSource;
+  kineticScaleModelVersion: string;
   solverMode: SolverMode;
   macroSteps: number;
   gridResolution: GridResolution;
@@ -239,6 +243,8 @@ export interface ValidationMetadata {
 export interface Simulation {
   engine?: 'python-fvm-coupled' | 'worker-reduced';
   solverModeUsed?: 'axisymmetric' | '3d';
+  solverWarnings?: string[];
+  solverReductions?: Array<{ id: string; kind: string; role: string; shape: string }>;
   elapsedMs?: number;
   config: Config;
   cells: Cell[];
@@ -306,6 +312,7 @@ export interface CalibrationPointResult {
 export interface CalibrationResult {
   status: string;
   kineticScale: number;
+  kineticScaleModelVersion?: string;
   quality: 'narrow-window-calibrated' | 'approximate-calibrated' | 'poor-fit-do-not-use-quantitatively' | string;
   objective: number;
   rmseG: number;
@@ -339,7 +346,7 @@ export interface SimulationProgress {
 export const DEFAULT: Config = {
   diameter: 600, height: 900, layout: 'stack', layers: 6,
   loadingDiameter: 78, channels: 18, rings: 3, bore: 26, rows: 3, columns: 3, stagger: 40,
-  thickness: 35, tubeHeight: 560, gap: 35, initialDensity: 0.2, fiberDensity: 2.1, fiberRadiusUm: 4.5, route: 'bottom',
+  thickness: 35, tubeHeight: 560, gap: 35, initialDensity: 0.2, fiberDensity: 1.8, pyrocarbonDensity: 2.1, fiberRadiusUm: 4.5, route: 'bottom',
   gas: 'methane', carrier: 'nitrogen', fraction: 35, flow: 5,
   temperature: 1050, pressure: 10, hours: 60,
   gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance',
@@ -348,7 +355,7 @@ export const DEFAULT: Config = {
   inletX: 0, inletY: 0, inletZ: 0, outletX: 0, outletY: 0, outletZ: 0,
   sensor1X: 234, sensor1Y: 0, sensor1Z: 0,
   sensor2X: 0, sensor2Y: 0, sensor2Z: 0,
-  sensor3X: 0, sensor3Y: 130, sensor3Z: 0, kineticScale: 1, kineticScaleSource: 'nominal',
+  sensor3X: 0, sensor3Y: 130, sensor3Z: 0, kineticScale: 1, kineticScaleSource: 'nominal', kineticScaleModelVersion: 'legacy',
   solverMode: 'auto', macroSteps: 8, gridResolution: 'standard',
 };
 
@@ -448,14 +455,13 @@ export const PROCESS_RECIPES: ProcessRecipe[] = [
   },
 ];
 
-export const SOLID_DENSITY = 2.1;
 export const RINGS = 3;
 export const SECTORS = 12;
 export const MAX_FRAMES = 61;
 
 const ranges: Partial<Record<keyof Config, [number, number]>> = {
   diameter: [30, 1400], height: [80, 2000], layers: [1, 12],
-  thickness: [10, 80], tubeHeight: [100, 1600], gap: [5, 100], initialDensity: [0.1, 0.6], fiberDensity: [1.5, 2.3], fiberRadiusUm: [2, 15],
+  thickness: [10, 80], tubeHeight: [100, 1600], gap: [5, 100], initialDensity: [0.1, 0.6], fiberDensity: [1.5, 2.3], pyrocarbonDensity: [1.4, 2.25], fiberRadiusUm: [2, 15],
   loadingDiameter: [55, 92], rings: [2, 5], bore: [10, 60],
   channels: [5, 40], rows: [2, 4], columns: [2, 4], stagger: [0, 50],
   fraction: [0, 100], flow: [0.1, 20], temperature: [800, 1300],
@@ -468,6 +474,8 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   sensor2X: [-700, 700], sensor2Y: [-1000, 1000], sensor2Z: [-700, 700],
   sensor3X: [-700, 700], sensor3Y: [-1000, 1000], sensor3Z: [-700, 700],
 };
+
+export const CURRENT_KINETIC_MODEL_VERSION = 'methane-li2008-split-v3';
 
 export function validateConfig(value: unknown): Config {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('工况数据格式无效');
@@ -493,6 +501,9 @@ export function validateConfig(value: unknown): Config {
     || !['fast', 'standard', 'fine'].includes(config.gridResolution)
     || !['nominal', 'manual', 'calibrated'].includes(config.kineticScaleSource)) {
     throw new Error('工况中含有不支持的选项');
+  }
+  if (config.gas === 'methane' && config.kineticScaleSource === 'calibrated' && config.kineticScaleModelVersion !== CURRENT_KINETIC_MODEL_VERSION) {
+    config.kineticScaleSource = 'manual';
   }
   if (loadingHeight(config) * 100 > config.height * 82) {
     throw new Error('装填高度超出炉膛有效区域，请减少层数、厚度或层间距');
@@ -623,7 +634,7 @@ export function simulate(input: Config): Simulation {
   const paths = makePaths(cells, config);
   const masses = cells.map(() => 0);
   const initialPorosity = Math.max(0.04, 1 - config.initialDensity / config.fiberDensity);
-  const maxDensity = config.initialDensity + SOLID_DENSITY * initialPorosity;
+  const maxDensity = config.initialDensity + config.pyrocarbonDensity * Math.max(0, initialPorosity - CLOSED_POROSITY_FRACTION);
   const inletFraction = config.gas === 'argon' ? 0 : config.fraction / 100;
   const concentrations = cells.map(() => inletFraction);
   const speeds = cells.map(() => 0);
@@ -662,7 +673,7 @@ export function simulate(input: Config): Simulation {
     const variance = cells.reduce((sum, cell, index) => sum + (densities[index] - mean) ** 2 * cell.volume, 0) / volume;
     frames.push({ time, densities, concentrations: [...concentrations], speeds: [...speeds], mean,
       uniformity: Math.max(0, 100 * (1 - Math.sqrt(variance) / mean)), gain,
-      porosity: 100 * (initialPorosity - (mean - config.initialDensity) / SOLID_DENSITY), consumedCarbon: gain, suppliedCarbon });
+      porosity: 100 * (initialPorosity - (mean - config.initialDensity) / config.pyrocarbonDensity), consumedCarbon: gain, suppliedCarbon });
   };
   snapshot(0);
   for (let step = 1; step <= 600; step++) {

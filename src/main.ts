@@ -3,6 +3,7 @@ import '@fontsource/inter/latin-500.css';
 import '@fontsource/inter/latin-600.css';
 import './style.css';
 import {
+  CURRENT_KINETIC_MODEL_VERSION,
   DEFAULT,
   LAYOUT_NAMES,
   PROCESS_RECIPES,
@@ -580,6 +581,7 @@ function bindCalibrationEvents(): void {
         gridResolution: validationGrid,
         kineticScale: calibrationResult.kineticScale,
         kineticScaleSource: usableFit ? 'calibrated' : 'manual',
+        kineticScaleModelVersion: usableFit ? CURRENT_KINETIC_MODEL_VERSION : 'legacy',
       });
       applyConfigState(cfg, arrangement.map(o => ({ ...o })));
       const extensionNote = cfg.hours > current.hours ? `；保温已延长至 ${cfg.hours.toFixed(1)}h 以覆盖最晚实验点` : '';
@@ -870,7 +872,11 @@ function onFormChanged(ev?: Event): void {
   if (ev?.target instanceof HTMLElement && ev.target.id === 'process-recipe') return;
   if (ev?.target instanceof HTMLInputElement && ev.target.name === 'kineticScale') {
     const provenance = element<HTMLFormElement>('#config-form').elements.namedItem('kineticScaleSource') as HTMLInputElement | null;
-    if (provenance) provenance.value = 'manual';
+    if (provenance) {
+      provenance.value = 'manual';
+      const version = element<HTMLFormElement>('#config-form').elements.namedItem('kineticScaleModelVersion') as HTMLInputElement | null;
+      if (version) version.value = 'legacy';
+    }
   }
   formRevision++;
   const recipeSel = document.querySelector<HTMLSelectElement>('#process-recipe');
@@ -980,9 +986,15 @@ async function startSimulation(): Promise<void> {
     const elapsedLabel = elapsedMs >= 1000
       ? `${(elapsedMs / 1000).toFixed(1)} s`
       : elapsedMs >= 1 ? `${elapsedMs.toFixed(0)} ms` : '快速完成';
-    element('#result-meta').textContent = isHit
+    const reductionIds = sim.solverReductions?.map(item => item.id) ?? [];
+    const reductionLabel = reductionIds.length
+      ? ` · 降阶省略 ${reductionIds.slice(0, 3).join(', ')}${reductionIds.length > 3 ? ` 等${reductionIds.length}件` : ''}`
+      : '';
+    const resultMeta = element('#result-meta');
+    resultMeta.textContent = (isHit
       ? `${engineTag} · 缓存命中`
-      : `${engineTag} · ${elapsedLabel}`;
+      : `${engineTag} · ${elapsedLabel}`) + reductionLabel;
+    resultMeta.title = sim.solverWarnings?.join('\n') ?? '';
     scene?.setSimulation(sim);
     scene?.setSensors(sim.sensors, sensorsVisible);
     scene?.setStreamlinesVisible(streamlinesVisible);
