@@ -4,6 +4,8 @@ import type { Config } from '../model.ts';
 export interface ArrangementEditIssue { objectId: string; message: string }
 export interface ArrangementEditResult { objects: ArrangementObject[]; issues: ArrangementEditIssue[] }
 
+export const MAX_ARRANGEMENT_VALUE = 10_000;
+
 export function objectRadius(item: ArrangementObject): number {
   if (item.shape === 'cylinder' || item.shape === 'annulus' || item.shape === 'grate-disc') return (item.diameter ?? 0) / 2;
   return Math.hypot(item.width ?? 0, item.depth ?? 0) / 2;
@@ -137,7 +139,7 @@ export function sanitizeArrangement(value: unknown): ArrangementObject[] | null 
     const numeric = (key: string, fallback?: number): number | undefined => {
       const number = source[key];
       if (number === undefined) return fallback;
-      if (typeof number !== 'number' || !Number.isFinite(number) || Math.abs(number) > 10000) return undefined;
+      if (typeof number !== 'number' || !Number.isFinite(number) || Math.abs(number) > MAX_ARRANGEMENT_VALUE) return undefined;
       return number;
     };
     const x = numeric('x'); const y = numeric('y'); const z = numeric('z');
