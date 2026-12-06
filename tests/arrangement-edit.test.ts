@@ -125,4 +125,6 @@ test('fixture copy starts below the fitted top position after the chamber shrink
   assert.equal(y, 55);
   assert.equal(constrainArrangement([{ ...tray, y: y! }], config).objects[0].y, 55);
   assert.equal(copyArrangementHeight({ ...tray, thickness: 240, y: 0 }, config), undefined);
+  const touching = copyArrangementHeight({ ...tray, thickness: 100.3, y: 0 }, { ...config, height: 300.9 });
+  assert.ok(touching !== undefined && Math.abs(touching - 100.3) < 1e-12);
 });

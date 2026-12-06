@@ -65,8 +65,9 @@ export function copyArrangementHeight(item: ArrangementObject, config: Config): 
   const size = verticalSizeOf(item);
   const limit = (config.height - size) / 2;
   const step = Math.max(5, size) + 5;
+  const tolerance = 4 * Number.EPSILON * config.height;
   return [Math.min(limit, item.y + step), Math.max(-limit, item.y - step)]
-    .find(y => Math.abs(y - item.y) >= Math.max(size, 1));
+    .find(y => Math.abs(y - item.y) >= Math.max(size, 1) - tolerance);
 }
 
 // Projects the authored geometry into the current furnace for preview and solving.
