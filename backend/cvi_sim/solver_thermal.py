@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 import numpy as np
 import scipy.sparse as sp
@@ -23,6 +23,8 @@ from .geometry import (
     CylindricalGrid,
 )
 from .materials import SIGMA_SB, GasMixtureFields
+from .diagnostics import relative_residual
+from .radiation import SurfaceRadiation
 
 
 @dataclass
@@ -36,6 +38,7 @@ class ThermalResult:
     felt_delta_c: float
     thermal_power_w: float
     iterations: int
+    residuals: list[dict[str, float]] = field(default_factory=list)
 
 
 def _build_k_eff(region: np.ndarray, porous_frac: np.ndarray, k_gas: np.ndarray, k_felt: np.ndarray) -> np.ndarray:
@@ -194,6 +197,7 @@ def solve_thermal_2d(
     G = 4.0 * SIGMA_SB * (T ** 4)
     iters_done = 0
 
+    residuals = []
     for it in range(newton_iters):
         iters_done = it + 1
         t3 = T ** 3
@@ -290,6 +294,11 @@ def solve_thermal_2d(
         d_t = float(np.max(np.abs(T_new - T)))
         T = 0.85 * T_new + 0.15 * T
         G = G_new
+        lhs = mat @ np.concatenate([T.ravel(), G.ravel()])
+        residuals.append({
+            "energy": relative_residual(lhs[:n_tot], rhs_both[:n_tot]),
+            "radiation": relative_residual(lhs[n_tot:], rhs_both[n_tot:]),
+        })
         if d_t < 0.15:
             break
 
@@ -318,6 +327,7 @@ def solve_thermal_2d(
         felt_delta_c=float(np.max(felt_vals) - np.min(felt_vals)),
         thermal_power_w=thermal_power_w,
         iterations=iters_done,
+        residuals=residuals,
     )
 
 
@@ -332,8 +342,9 @@ def solve_thermal_3d(
     q_em: Optional[np.ndarray] = None,
     initial_T_k: Optional[np.ndarray] = None,
     picard_iters: int = 6,
+    surface_radiation: SurfaceRadiation | None = None,
 ) -> ThermalResult:
-    """3D implicit FVM energy solver with Rosseland radiative conductivity across cavity & porous media."""
+    """3D implicit FVM energy solver with Rosseland or surface exchange in the cavity."""
     nz, ny, nx = grid.nz, grid.ny, grid.nx
     n_tot = nz * ny * nx
     idx = np.arange(n_tot, dtype=np.int32).reshape(nz, ny, nx)
@@ -403,10 +414,13 @@ def solve_thermal_3d(
     ])
 
     iters_done = 0
-    for it in range(picard_iters):
+    residuals = []
+    for it in range(picard_iters if surface_radiation is None else max(12, picard_iters)):
         iters_done = it + 1
         # Rosseland radiation thermal conductivity across open gas cavity & felt
         k_rad_cav = np.where(rad_opaque, 0.0, 16.0 * SIGMA_SB * (T ** 3) / (3.0 * beta_r))
+        if surface_radiation is not None:
+            k_rad_cav = np.where(grid.region == POROUS, k_rad_cav, 0.0)
         k_eff = k_base + k_rad_cav
 
         kx = 2.0 * k_eff[:, :, :-1] * k_eff[:, :, 1:] / np.maximum(k_eff[:, :, :-1] + k_eff[:, :, 1:], 1.0e-12)
@@ -429,9 +443,10 @@ def solve_thermal_3d(
         int_rad_y = (~out_y) & (rad_opaque[:, :-1, :] != rad_opaque[:, 1:, :])
         int_rad_z = (~out_z) & (rad_opaque[:-1, :, :] != rad_opaque[1:, :, :])
 
-        diff_x = np.where(int_rad_x, diff_x + h_rad_x, diff_x)
-        diff_y = np.where(int_rad_y, diff_y + h_rad_y, diff_y)
-        diff_z = np.where(int_rad_z, diff_z + h_rad_z, diff_z)
+        if surface_radiation is None:
+            diff_x = np.where(int_rad_x, diff_x + h_rad_x, diff_x)
+            diff_y = np.where(int_rad_y, diff_y + h_rad_y, diff_y)
+            diff_z = np.where(int_rad_z, diff_z + h_rad_z, diff_z)
 
         ae = diff_x + np.maximum(-flux_x, 0.0)
         aw = diff_x + np.maximum(flux_x, 0.0)
@@ -450,6 +465,10 @@ def solve_thermal_3d(
         ap += ua_wall
 
         rhs_t = q_src * grid.cell_vol + ua_wall * t_wall_ext
+        if surface_radiation is not None:
+            coefficient, source, radiation_residual = surface_radiation.linearize(T, t_set_k)
+            ap += coefficient
+            rhs_t += source
         ae_m = np.where(fixed_t[:, :, :-1], 0.0, ae)
         aw_m = np.where(fixed_t[:, :, 1:], 0.0, aw)
         an_m = np.where(fixed_t[:, :-1, :], 0.0, an)
@@ -471,6 +490,9 @@ def solve_thermal_3d(
         T_new = np.clip(sol.reshape(nz, ny, nx), 285.0, 2500.0)
         d_t = float(np.max(np.abs(T_new - T)))
         T = 0.75 * T_new + 0.25 * T
+        residuals.append({"energy": relative_residual(mat @ T.ravel(), rhs_t.ravel())})
+        if surface_radiation is not None:
+            residuals[-1]["radiation"] = radiation_residual
         if d_t < 0.3:
             break
 
@@ -495,4 +517,5 @@ def solve_thermal_3d(
         felt_delta_c=float(np.max(felt_vals) - np.min(felt_vals)),
         thermal_power_w=thermal_power_w,
         iterations=iters_done,
+        residuals=residuals,
     )

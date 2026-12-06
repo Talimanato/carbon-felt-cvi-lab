@@ -1,0 +1,30 @@
+description: "CVI Lab import demo with synthetic rate data. Not calibrated for production."
+units: {length: m, quantity: kmol, activation-energy: J/kmol}
+phases:
+- name: demo
+  thermo: ideal-gas
+  kinetics: gas
+  species: [CH4, C2H4, C2H2, C6H6, H2, N2]
+  reactions: all
+species:
+- name: CH4
+  composition: {C: 1, H: 4}
+  thermo: {model: constant-cp, cp0: 35000.0}
+- name: C2H4
+  composition: {C: 2, H: 4}
+  thermo: {model: constant-cp, cp0: 44000.0}
+- name: C2H2
+  composition: {C: 2, H: 2}
+  thermo: {model: constant-cp, cp0: 44000.0}
+- name: C6H6
+  composition: {C: 6, H: 6}
+  thermo: {model: constant-cp, cp0: 82000.0}
+- name: H2
+  composition: {H: 2}
+  thermo: {model: constant-cp, cp0: 29000.0}
+- name: N2
+  composition: {N: 2}
+  thermo: {model: constant-cp, cp0: 29000.0}
+reactions:
+- equation: CH4 => 0.5 C2H4 + H2
+  rate-constant: {A: 2.0, b: 0.0, Ea: 0.0}

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
@@ -23,6 +23,8 @@ from .geometry import (
     CylindricalGrid,
 )
 from .materials import R_GAS, FeltMicrostructure, GasMixtureFields
+from .diagnostics import relative_residual
+from .mechanism import GasMechanism
 
 M_CARBON = 0.012011  # kg/mol
 
@@ -42,6 +44,11 @@ class SpeciesResult:
     effectiveness: np.ndarray | None = None  # subgrid reaction-diffusion effectiveness factor
     c5: np.ndarray | None = None       # C2H2 acetylene intermediate [mol/m^3]
     thiele_allocation: np.ndarray | None = None  # pre-effectiveness Thiele for subgrid mass allocation
+    outlet_c_flux: float = 0.0  # mol C/s evaluated at the outlet boundary
+    residuals: list[dict[str, float]] = field(default_factory=list)
+
+
+SPECIES_KEYS = ("precursor", "ethylene", "pah", "hydrogen", "acetylene")
 
 
 def _gas_void_fraction(region: np.ndarray, porous_frac: np.ndarray, eps_felt: np.ndarray, solid_frac: np.ndarray | None = None) -> np.ndarray:
@@ -82,6 +89,22 @@ def _species_effective_diff(
     d[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)] = 0.35 * d_mol_i[(region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)]
     d[region == GRATE] = 0.65 * d_mol_i[region == GRATE]
     return np.maximum(d, 1.0e-12)
+
+
+def _directional_diffusion(config, grid, gas, micro):
+    def fields(multiplier):
+        return [
+            _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], multiplier * micro.d_eff[i])
+            for i in range(5)
+        ]
+
+    horizontal = fields(config.diffusivityRadial)
+    axial = horizontal if config.diffusivityAxial == config.diffusivityRadial else fields(config.diffusivityAxial)
+    return horizontal, axial
+
+
+def _face_diffusion(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    return 2.0 * left * right / np.maximum(left + right, 1.0e-18)
 
 
 # Apparent first-order disappearance rates of initially pure C2H4 computed from the
@@ -350,7 +373,7 @@ def _surface_terms(
 
     def branch(k_s: np.ndarray, inhib: np.ndarray, d_eff: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         k_app = micro.s_v * inhib * kin["i_h2o"] * kin["f_ecvi"] * k_s
-        _, eta = _effectiveness_factor(k_app, d_eff, half_thick, subgrid_mask)
+        _, eta = _effectiveness_factor(k_app, d_eff * config.diffusivityRadial, half_thick, subgrid_mask)
         base = p_porous * inhib
         return base * eta, eta, base
 
@@ -375,7 +398,7 @@ def _surface_terms(
 
 
 def _tube_subgrid_mask(config: Config, grid: CylindricalGrid | CartesianGrid3D) -> np.ndarray:
-    if config.layout != "tube":
+    if config.layout != "tube" or config.feltMesh:
         return np.zeros(grid.region.shape, dtype=bool)
     wall_m = max(config.thickness / 1000.0, 1.0e-6)
     if hasattr(grid, "dx"):
@@ -392,6 +415,26 @@ def _effectiveness_factor(k_app: np.ndarray, d_eff: np.ndarray, half_thick: floa
     return phi, np.clip(eta, 0.0, 1.0)
 
 
+def _mechanism_iteration(mechanism, solve, T, pressure, void, porous_fraction, terms, kin, fields, feed):
+    c1, c2, c3, c4, c5 = fields
+    production, sink = mechanism.linearize(T, pressure, fields, void)
+    activation = porous_fraction * kin["k_g1_surface"] * _creck_methane_activation_h2_inhibition(T, c4, c1)
+    surface1 = terms["surf1"] * kin["k_s1"]
+    surface2 = terms["surf2"] * kin["k_s2"]
+    surface3 = terms["surf3"] * kin["k_s3"]
+    surface5 = terms["surf5"] * kin["k_s5"]
+    c1 = solve(0, production[0], sink[0] + surface1 + activation, feed[0], c1)
+    c2 = solve(1, production[1] + kin["nu_c2_from_1"] * activation * c1, sink[1] + surface2, 0.0, c2)
+    c3 = solve(2, production[2], sink[2] + surface3, 0.0, c3)
+    c5 = solve(4, production[4], sink[4] + surface5, 0.0, c5)
+    surface_h2 = (
+        (kin["nu_h2_from_1"] * activation + kin["nu_h2_surf1"] * surface1) * c1
+        + kin["nu_h2_surf_c2"] * surface2 * c2 + 3.0 * surface3 * c3 + surface5 * c5
+    )
+    c4 = solve(3, production[3] + surface_h2, sink[3], feed[1], c4)
+    return c1, c2, c3, c4, c5
+
+
 def solve_species_2d(
     config: Config,
     grid: CylindricalGrid,
@@ -402,6 +445,7 @@ def solve_species_2d(
     uy: np.ndarray,
     j_mag: np.ndarray,
     picard_iters: int = 5,
+    mechanism: GasMechanism | None = None,
 ) -> SpeciesResult:
     ny, nr = grid.ny, grid.nr
     n_tot = ny * nr
@@ -471,15 +515,14 @@ def solve_species_2d(
     rows = [idx.ravel(), idx[:, :-1].ravel(), idx[:, 1:].ravel(), idx[:-1, :].ravel(), idx[1:, :].ravel()]
     cols = [idx.ravel(), idx[:, 1:].ravel(), idx[:, :-1].ravel(), idx[1:, :].ravel(), idx[:-1, :].ravel()]
 
-    d_eff_fields = [
-        _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], micro.d_eff[i])
-        for i in range(5)
-    ]
+    diffusion_r, diffusion_y = _directional_diffusion(config, grid, gas, micro)
+
+    residuals: list[dict[str, float]] = []
 
     def solve_scalar_2d(sp_idx: int, source: np.ndarray, sink_coeff: np.ndarray, c_in_val: float) -> np.ndarray:
-        d = d_eff_fields[sp_idx]
-        d_e = 2.0 * d[:, :-1] * d[:, 1:] / np.maximum(d[:, :-1] + d[:, 1:], 1.0e-18)
-        d_n = 2.0 * d[:-1, :] * d[1:, :] / np.maximum(d[:-1, :] + d[1:, :], 1.0e-18)
+        r, y = diffusion_r[sp_idx], diffusion_y[sp_idx]
+        d_e = _face_diffusion(r[:, :-1], r[:, 1:])
+        d_n = _face_diffusion(y[:-1, :], y[1:, :])
         diff_e = np.where(face_opaque_r, 0.0, d_e * grid.area_r[:, 1:-1] / grid.dr)
         diff_n = np.where(face_opaque_y, 0.0, d_n * grid.area_y[1:-1, :] / grid.dy)
 
@@ -528,8 +571,9 @@ def solve_species_2d(
              (np.concatenate(rows), np.concatenate(cols))),
             shape=(n_tot, n_tot),
         ).tocsc()
-        sol = spla.spsolve(mat, rhs.ravel()).reshape(ny, nr)
-        return np.maximum(sol, 0.0)
+        sol = np.maximum(spla.spsolve(mat, rhs.ravel()), 0.0)
+        residuals[-1][SPECIES_KEYS[sp_idx]] = relative_residual(mat @ sol, rhs.ravel())
+        return sol.reshape(ny, nr)
 
     c1 = np.full((ny, nr), c1_in, dtype=np.float64)
     c2 = np.zeros((ny, nr), dtype=np.float64)
@@ -544,7 +588,11 @@ def solve_species_2d(
     half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
     effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
-    for _ in range(picard_iters):
+    def solve_with_mechanism(index, source, sink, inlet, _previous):
+        return solve_scalar_2d(index, source, sink, inlet)
+
+    for _ in range(max(picard_iters, 8) if mechanism is not None else picard_iters):
+        residuals.append({})
         # CRECK's detailed homogeneous methane mechanism does not reproduce the
         # strong added-H2 inhibition assumed by the old lumped gas-phase model.
         # Hydrogen instead inhibits only the surface/radical-assisted activation
@@ -552,6 +600,12 @@ def solve_species_2d(
         i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4, c1)
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
         effectiveness = terms["eta2"]
+        if mechanism is not None:
+            c1, c2, c3, c4, c5 = _mechanism_iteration(
+                mechanism, solve_with_mechanism, T_K, p_pa, void, grid.porous_frac,
+                terms, kin, (c1, c2, c3, c4, c5), (c1_in, c4_in),
+            )
+            continue
 
         if config.gas == "propane":
             # The CRECK active-site correction is methane-specific. Propane keeps
@@ -637,6 +691,8 @@ def solve_species_2d(
         effectiveness=effectiveness,
         c5=c5,
         thiele_allocation=thiele_allocation,
+        outlet_c_flux=float(np.sum((q_out_cells * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5))[grid.outlet_mask])),
+        residuals=residuals,
     )
 
 
@@ -651,6 +707,7 @@ def solve_species_3d(
     uz: np.ndarray,
     j_mag: np.ndarray,
     picard_iters: int = 4,
+    mechanism: GasMechanism | None = None,
 ) -> SpeciesResult:
     nz, ny, nx = grid.nz, grid.ny, grid.nx
     n_tot = nz * ny * nx
@@ -724,10 +781,7 @@ def solve_species_3d(
         idx[1:, :, :].ravel(), idx[:-1, :, :].ravel(),
     ])
 
-    d_eff_fields = [
-        _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], micro.d_eff[i])
-        for i in range(5)
-    ]
+    diffusion_xz, diffusion_y = _directional_diffusion(config, grid, gas, micro)
 
     # Same here: prescribed inlet flux belongs to the RHS, not to the
     # concentration-dependent divergence correction.
@@ -741,11 +795,13 @@ def solve_species_3d(
 
     fixed = opaque
 
+    residuals: list[dict[str, float]] = []
+
     def solve_scalar_3d(sp_idx: int, source: np.ndarray, sink_coeff: np.ndarray, c_in_val: float, x0: np.ndarray) -> np.ndarray:
-        d = d_eff_fields[sp_idx]
-        dx_f = 2.0 * d[:, :, :-1] * d[:, :, 1:] / np.maximum(d[:, :, :-1] + d[:, :, 1:], 1.0e-18)
-        dy_f = 2.0 * d[:, :-1, :] * d[:, 1:, :] / np.maximum(d[:, :-1, :] + d[:, 1:, :], 1.0e-18)
-        dz_f = 2.0 * d[:-1, :, :] * d[1:, :, :] / np.maximum(d[:-1, :, :] + d[1:, :, :], 1.0e-18)
+        xz, y = diffusion_xz[sp_idx], diffusion_y[sp_idx]
+        dx_f = _face_diffusion(xz[:, :, :-1], xz[:, :, 1:])
+        dy_f = _face_diffusion(y[:, :-1, :], y[:, 1:, :])
+        dz_f = _face_diffusion(xz[:-1, :, :], xz[1:, :, :])
 
         diff_x = np.where(fx_o, 0.0, dx_f * ax / grid.dx)
         diff_y = np.where(fy_o, 0.0, dy_f * ay / grid.dy)
@@ -785,6 +841,7 @@ def solve_species_3d(
         inv_d = 1.0 / np.maximum(ap_m.ravel(), 1.0e-18)
         m_pre = spla.LinearOperator((n_tot, n_tot), matvec=lambda v: inv_d * v)
         sol, _ = spla.bicgstab(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=1e-5, maxiter=220)
+        residuals[-1][SPECIES_KEYS[sp_idx]] = relative_residual(mat @ np.maximum(sol, 0.0), rhs.ravel())
         return np.maximum(sol.reshape(nz, ny, nx), 0.0)
 
     c1 = np.where(opaque, 0.0, c1_in)
@@ -798,10 +855,17 @@ def solve_species_3d(
     half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
     effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
-    for _ in range(picard_iters):
+    for _ in range(max(picard_iters, 8) if mechanism is not None else picard_iters):
+        residuals.append({})
         i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4, c1)
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
         effectiveness = terms["eta2"]
+        if mechanism is not None:
+            c1, c2, c3, c4, c5 = _mechanism_iteration(
+                mechanism, solve_scalar_3d, T_K, p_pa, void, grid.porous_frac,
+                terms, kin, (c1, c2, c3, c4, c5), (c1_in, c4_in),
+            )
+            continue
 
         if config.gas == "propane":
             # The CRECK active-site correction is methane-specific. Propane keeps
@@ -886,4 +950,6 @@ def solve_species_3d(
         effectiveness=effectiveness,
         c5=c5,
         thiele_allocation=thiele_allocation,
+        outlet_c_flux=float(np.sum(q_out_field * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5))),
+        residuals=residuals,
     )

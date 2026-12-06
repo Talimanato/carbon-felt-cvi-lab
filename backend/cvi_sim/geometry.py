@@ -4,6 +4,7 @@ import math
 from dataclasses import dataclass
 from typing import Optional
 import numpy as np
+from .mesh_import import voxelize_surface
 
 from .config import ArrangementObject, Config, generate_arrangement, layer_count, loading_height
 
@@ -24,7 +25,7 @@ GRATE = 10
 def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -> bool:
     if config.solverMode == "3d":
         return False
-    if config.route == "side":
+    if config.feltMesh or config.route == "side":
         return False
     if any(abs(v) > 1.0e-9 for v in (config.inletX, config.inletZ, config.outletX, config.outletZ)):
         return False
@@ -446,6 +447,8 @@ def build_3d_grid(
     arrangement: Optional[list[ArrangementObject]] = None,
 ) -> CartesianGrid3D:
     objects = arrangement if arrangement is not None else generate_arrangement(config)
+    if config.feltMesh:
+        objects = [item for item in objects if item.role != "porous" and item.kind not in ("tray", "post")]
     nx, ny, nz = _3d_dimensions(config.gridResolution)
     r_furnace = config.diameter / 2000.0
     height = config.height / 1000.0
@@ -496,6 +499,14 @@ def build_3d_grid(
         layer_ys = [0.0]
 
     y_faces_mm = -config.height / 2.0 + np.arange(ny + 1, dtype=np.float64) * dy_mm
+    if config.feltMesh:
+        occupancy = voxelize_surface(config.feltMesh, x_mm, y_faces_mm, z_mm, dx_mm, dz * 1000)
+        p_mask = (occupancy > 0.05) & (region != OUTSIDE)
+        if not np.any(p_mask):
+            raise ValueError("当前网格无法分辨 STL 装填，请使用更细的网格")
+        porous_frac[p_mask] = occupancy[p_mask]
+        region[p_mask] = POROUS
+        owner_layer[p_mask] = 0
 
     # 2x2 subsampling in xz for smooth porous fractional occupancy
     sub_offsets = [-0.25 * dx_mm, 0.25 * dx_mm]

@@ -72,6 +72,80 @@ export function decodeBase64Float32(b64: string): Float32Array {
   return new Float32Array(bytes.buffer);
 }
 
+export async function requestStudy<T>(path: string, data?: object, signal?: AbortSignal): Promise<T> {
+  const resp = await fetch(path, data
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data), signal }
+    : { signal });
+  if (!resp.ok) throw await parseApiError(resp, `研究请求失败 (HTTP ${resp.status})`);
+  if (!resp.headers.get('content-type')?.includes('application/json')) throw new Error('此功能需要 Python FVM 后端。');
+  return resp.json() as Promise<T>;
+}
+
+type JobStatus<T> = {
+  state: 'queued' | 'running' | 'cancelling' | 'cancelled' | 'failed' | 'complete';
+  progress: SimulationProgress | null;
+  error: string | null;
+  result?: T;
+  arrangement?: ArrangementObject[] | null;
+};
+
+export async function calculateBackground(
+  config: Config,
+  arrangement: ArrangementObject[],
+  signal: AbortSignal,
+  onProgress: (progress: SimulationProgress) => void,
+  remember: (jobId: string | null) => void,
+  savedJob?: string,
+): Promise<{ simulation: Simulation; arrangement: ArrangementObject[] | null }> {
+  const jobId = savedJob ?? (await requestStudy<{ id: string }>('/api/jobs', { config, arrangement })).id;
+  const job = await pollJob(jobId, signal, onProgress, remember);
+  return { simulation: hydrateBackendSimulation(job.result), arrangement: job.arrangement ?? null };
+}
+
+export async function calculateBackgroundStudy<T>(kind: 'mesh-study' | 'uncertainty', data: object, signal: AbortSignal): Promise<T> {
+  const { id } = await requestStudy<{ id: string }>('/api/jobs/' + kind, data);
+  const job = await pollJob<T>(id, signal);
+  return job.result!;
+}
+
+async function pollJob<T>(
+  jobId: string, signal: AbortSignal,
+  onProgress?: (progress: SimulationProgress) => void,
+  remember?: (jobId: string | null) => void,
+): Promise<JobStatus<T>> {
+  if (!/^[\da-f]{32}$/.test(jobId)) throw new Error('后台作业编号无效。');
+  const path = '/api/jobs/' + jobId;
+  const cancel = () => { void fetch(path, { method: 'DELETE', keepalive: true }).catch(() => undefined); };
+  remember?.(jobId);
+  signal.addEventListener('abort', cancel, { once: true });
+  if (signal.aborted) cancel();
+  try {
+    while (!signal.aborted) {
+      const job = await requestStudy<JobStatus<T>>(path, undefined, signal);
+      if (job.progress) onProgress?.(job.progress);
+      if (job.state === 'complete') {
+        const final = await requestStudy<JobStatus<T>>(path + '?result=true', undefined, signal);
+        remember?.(null);
+        if (final.result == null) throw new Error('后台作业没有返回结果。');
+        return final;
+      }
+      if (job.state === 'failed') {
+        remember?.(null);
+        throw new Error(job.error ?? '后台作业失败。');
+      }
+      if (job.state === 'cancelled') break;
+      await new Promise<void>(resolve => setTimeout(resolve, 1200));
+    }
+    remember?.(null);
+    throw new DOMException('后台作业已取消', 'AbortError');
+  } catch (error) {
+    if (signal.aborted || (error instanceof ApiError && error.status === 404)) remember?.(null);
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function hydrateBackendSimulation(raw: any): Simulation {
   const decodeStageList = (list?: string[]): Float32Array[] | undefined =>
@@ -157,6 +231,8 @@ function hydrateBackendSimulation(raw: any): Simulation {
       c5Stages,
       thieleStages,
       speedStages,
+      depositionStages: decodeStageList(raw.voxel.depositionStagesB64),
+      poreClosedStages: decodeStageList(raw.voxel.poreClosedStagesB64),
       pressureStages,
       emPowerStages,
       jMagStages,
@@ -176,6 +252,7 @@ function hydrateBackendSimulation(raw: any): Simulation {
     sensors: raw.sensors,
     validation: raw.validation,
     diagnostics: raw.diagnostics,
+    provenance: raw.provenance,
   };
 }
 
@@ -372,6 +449,14 @@ export async function calculate(
         }
       }
     }
+  }
+  if (config.schedule.length) throw new Error('工艺时间表需要连接 Python FVM 后端。');
+  if (config.feltMesh.length) throw new Error('STL 体素化求解需要连接 Python FVM 后端。');
+  if (config.radiationMode === 'surface') throw new Error('面对面辐射需要连接 Python FVM 后端。');
+  if (config.couplingMode === 'two-scale') throw new Error('两尺度求解需要连接 Python FVM 后端。');
+  if (config.mechanismYaml) throw new Error('Cantera 气相机理需要连接 Python FVM 后端。');
+  if ([config.permeabilityRadial, config.permeabilityAxial, config.diffusivityRadial, config.diffusivityAxial].some(value => value !== 1)) {
+    throw new Error('定向渗透率和扩散需要连接 Python FVM 后端。');
   }
   return calculateWorker(config, arrangement, onProgress);
 }
