@@ -38,11 +38,27 @@ export function verticalSizeOf(item: ArrangementObject): number {
   return item.thickness ?? item.height ?? 0;
 }
 
-export function arrangementPositionFits(
-  item: ArrangementObject, point: Pick<ArrangementObject, 'x' | 'y' | 'z'>, config: Config,
-): boolean {
-  return maxRadialExtent(item, point.x, point.z) <= config.diameter / 2 + 1e-6
-    && Math.abs(point.y) <= Math.max(0, (config.height - verticalSizeOf(item)) / 2);
+type Position = Pick<ArrangementObject, 'x' | 'y' | 'z'>;
+
+export function fitArrangementPosition(
+  item: ArrangementObject, point: Position, axis: keyof Position, config: Config,
+): Position {
+  const maxY = Math.max(0, (config.height - verticalSizeOf(item)) / 2);
+  const fitted = { ...point, y: Math.max(-maxY, Math.min(maxY, point.y)), [axis]: item[axis] };
+  const radius = config.diameter / 2 + 1e-6;
+  if (maxRadialExtent(item, fitted.x, fitted.z) <= radius) return fitted;
+
+  // Start at the current, feasible centre and approach the picked point along the locked plane.
+  const dx = fitted.x - item.x;
+  const dz = fitted.z - item.z;
+  let low = 0;
+  let high = 1;
+  for (let i = 0; i < 40; i++) {
+    const mid = (low + high) / 2;
+    if (maxRadialExtent(item, item.x + dx * mid, item.z + dz * mid) <= radius) low = mid;
+    else high = mid;
+  }
+  return { ...fitted, x: item.x + dx * low, z: item.z + dz * low };
 }
 
 export function copyArrangementHeight(item: ArrangementObject, config: Config): number | undefined {
