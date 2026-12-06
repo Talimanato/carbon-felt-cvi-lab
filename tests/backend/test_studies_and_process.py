@@ -21,10 +21,12 @@ def test_cantera_mechanism_rates_and_config():
     source = fixture.read_text()
     mechanism = GasMechanism(source, "methane", "nitrogen")
     concentrations = [np.ones((1, 2)), *[np.zeros((1, 2)) for _ in range(4)]]
-    production, sink = mechanism.linearize(np.full((1, 2), 1300.0), 20000.0, concentrations, np.ones((1, 2)))
-    np.testing.assert_allclose(production[1], 1.0)
-    np.testing.assert_allclose(production[3], 2.0)
-    np.testing.assert_allclose(sink[0], 2.0)
+    temperature = np.array([[320.0, 1300.0]])
+    production, sink = mechanism.linearize(temperature, 20000.0, 5.0, concentrations, np.ones((1, 2)))
+    np.testing.assert_allclose(mechanism.state("CH4").X[:, 0], 0.2)
+    assert production[1, 0, 0] > production[1, 0, 1]
+    np.testing.assert_allclose(production[3], 2.0 * production[1])
+    np.testing.assert_allclose(sink[0] * concentrations[0], 2.0 * production[1])
     with pytest.raises(ValueError):
         GasMechanism(source, "propane", "nitrogen")
 

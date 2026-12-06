@@ -10,7 +10,6 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.events import AliasEvent, CollectionEndEvent, CollectionStartEvent, ScalarEvent
 
-from .materials import R_GAS
 from .config import Carrier, Gas
 
 
@@ -111,21 +110,23 @@ class GasMechanism:
         self.carrier = self.gas.species_index(carrier_name)
         self.state = None
 
-    def linearize(self, temperature, pressure_pa, fields, void):
+    def linearize(self, temperature, pressure_pa, reference_total, fields, void):
         shape = temperature.shape
         active = void.ravel() > 0
-        if self.state is None:
-            self.state = SolutionArray(self.gas, int(active.sum()))
-        mole = np.zeros((int(active.sum()), self.gas.n_species))
-        mole[:, self.transported] = np.maximum(0, np.stack([field.ravel()[active] for field in fields], axis=1))
+        count = int(active.sum())
+        if self.state is None or len(self.state) != count:
+            self.state = SolutionArray(self.gas, count)
+        tracked = np.maximum(0, np.stack([field.ravel()[active] for field in fields], axis=1))
+        mole = np.zeros((count, self.gas.n_species))
+        mole[:, self.transported] = tracked
+        # The incompressible transport fields are on the inlet concentration
+        # basis. Recover mole fractions on that same basis before applying T/P.
+        mole[:, self.carrier] += np.maximum(0.0, reference_total - tracked.sum(axis=1))
         temp = temperature.ravel()[active].clip(280, 2600)
-        total = pressure_pa / (R_GAS * temp)
-        mole[:, self.carrier] += np.maximum(0.0, total - mole.sum(axis=1))
         self.state.TPX = temp, pressure_pa, mole
         production = self.state.creation_rates[:, self.transported] * 1000
-        destruction = self.state.destruction_rates[:, self.transported]
-        concentration = self.state.concentrations[:, self.transported]
-        coefficient = destruction / np.maximum(concentration, 1e-20)
+        destruction = self.state.destruction_rates[:, self.transported] * 1000
+        coefficient = destruction / np.maximum(tracked, 1e-20)
         if not np.isfinite(production).all() or not np.isfinite(coefficient).all():
             raise ValueError("自定义气相机理在当前温压条件生成了非有限速率")
         output = np.zeros((2, len(fields), temperature.size))
