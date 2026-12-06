@@ -1,5 +1,6 @@
 import { LAYOUT_NAMES, layerCount, type Simulation } from '../model.ts';
 import { escapeHtml } from './dom.ts';
+import { meshStudyTable, type MeshStudy } from './mesh-study.ts';
 
 const ROUTE_LABELS: Record<string, string> = {
   bottom: '底部进气 → 顶部抽排',
@@ -36,6 +37,7 @@ export function generateEngineeringReportHtml(
   result: Simulation,
   frameIndex: number,
   snapshotDataUrl?: string,
+  meshStudy?: MeshStudy,
 ): string {
   const cfg = result.config;
   const idx = Math.min(Math.max(0, frameIndex), Math.max(0, result.frames.length - 1));
@@ -50,8 +52,8 @@ export function generateEngineeringReportHtml(
         ? 'Python 2D-RZ 轴对称 FVM'
         : '离线 WebWorker 精简核';
 
-  const converged = diag?.converged ?? true;
-  const convLabel = converged ? '收敛 (残差达标)' : '未完全收敛';
+  const converged = diag?.converged;
+  const convLabel = converged == null ? '未提供' : converged ? '全局流量平衡达标' : '全局流量平衡未达标';
   const gridStr = diag?.gridShape?.length ? diag.gridShape.join(' × ') : '—';
   const elapsedStr = result.elapsedMs != null ? `${result.elapsedMs.toFixed(1)} ms` : '—';
 
@@ -77,12 +79,13 @@ export function generateEngineeringReportHtml(
       ? `<div class="kpi"><span>E-CVI 端电压 / 等效内阻</span><strong>${diag.ecviVoltageV.toFixed(2)} V · ${diag.ecviResistanceOhm.toFixed(4)} Ω</strong></div>`
       : '';
 
-  const layers = Math.max(layerCount(cfg), frame?.layerStats?.length ?? 0);
+  const layers = cfg.feltMesh.length ? (frame?.layerStats?.length ?? 0)
+    : Math.max(layerCount(cfg), frame?.layerStats?.length ?? 0);
   const layerRows = Array.from({ length: layers }, (_, layerIdx) => {
     const st = frame?.layerStats?.[layerIdx];
     if (st) {
       return `<tr>
-        <td>层 ${layerIdx + 1}</td>
+        <td>${cfg.feltMesh.length ? '导入预制体' : `层 ${layerIdx + 1}`}</td>
         <td>${st.mean.toFixed(4)}</td>
         <td>${st.min.toFixed(3)} – ${st.max.toFixed(3)}</td>
         <td>${st.kappaRetention != null ? `${st.kappaRetention.toFixed(1)}%` : '—'}</td>
@@ -141,8 +144,31 @@ export function generateEngineeringReportHtml(
           <div class="cfg-row"><span>沉积动力学系数</span><strong>${result.validation.kineticScale.toFixed(3)}×</strong></div>
         </div>
         <p>${escapeHtml(result.validation.accuracyStatement)}</p>
+        ${result.validation.windowIssues?.length ? `<ul>${result.validation.windowIssues.map(issue => `<li>${escapeHtml(issue)}</li>`).join('')}</ul>` : ''}
       </section>`
     : '';
+  const provenance = result.provenance;
+  const engineeringSection = `<section class="card">
+    <h2>模型假设与运行溯源</h2>
+    <ul><li>${result.engine === 'python-fvm-coupled'
+      ? '准稳态气相与热流场按耦合步更新，增密按子步积分。导出体素场从求解网格重采样。'
+      : '离线核采用降阶模型，密度和流场用于工艺趋势分析。'}</li>
+    <li>闭口阈值为体积分数 0.06。表观动力学以当前标定状态和文献覆盖范围解释。</li>
+    ${cfg.mechanismYaml ? '<li>气相反应由导入的 Cantera YAML 计算，表面沉积沿用内置模型。</li>' : ''}
+    ${cfg.radiationMode === 'surface' ? '<li>面对面辐射采用透明气体、漫灰表面与恒温炉壁。</li>' : ''}
+    ${cfg.couplingMode === 'two-scale' ? '<li>两尺度模式冻结初始反应器稳态场，在每层预制体的 48 个厚度单元中积分增密。出口碳通量按摄碳变化估计。</li>' : ''}</ul>
+    <div class="cfg-grid">
+    <div class="cfg-row"><span>网格档位 / 求解器版本</span><strong>${escapeHtml(cfg.gridResolution)} / ${escapeHtml(provenance?.solverVersion ?? '—')}</strong></div>
+    <div class="cfg-row"><span>动力学版本 / 来源</span><strong>${escapeHtml(cfg.kineticScaleModelVersion)} / ${escapeHtml(cfg.kineticScaleSource)}</strong></div>
+    <div class="cfg-row"><span>Git 提交</span><strong>${escapeHtml(provenance?.gitCommit || '—')}</strong></div>
+    </div>
+    <p>参数哈希 (${escapeHtml(provenance?.hashFormat ?? '—')})<br><code style="overflow-wrap:anywhere">${escapeHtml(provenance?.parameterHash ?? '—')}</code></p>
+    </section>
+    <section class="card"><h2>网格研究 · 终态</h2>${meshStudy ? meshStudyTable(meshStudy) : '<p>当前运行尚无三档网格对比。</p>'}</section>
+    ${cfg.schedule?.length ? `<section class="card"><h2>工艺时间表</h2><table>
+      <thead><tr><th>工艺段</th><th>时长 (h)</th><th>目标温度 (°C)</th><th>总压 (kPa)</th><th>标准流量 (SLM)</th><th>温度方式</th></tr></thead>
+      <tbody>${cfg.schedule.map((step, i) => `<tr><td>${i + 1}</td><td>${step.hours}</td><td>${step.temperature}</td><td>${step.pressure}</td><td>${step.flow}</td><td>${step.ramp ? '渐变' : '恒温'}</td></tr>`).join('')}</tbody>
+      </table></section>` : ''}`;
 
   const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
   const titleText = `CVI 多物理场仿真工程报告 · ${cfg.temperature}°C · ${GAS_LABELS[cfg.gas] ?? cfg.gas}`;
@@ -199,6 +225,7 @@ export function generateEngineeringReportHtml(
     ${safeSnapshot}
 
     ${validationSection}
+    ${engineeringSection}
 
     <section class="card">
       <h2>关键致密化与多物理场指标</h2>

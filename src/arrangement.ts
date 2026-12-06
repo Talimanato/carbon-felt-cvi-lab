@@ -5,6 +5,7 @@ export type ObjectShape = 'cylinder' | 'annulus' | 'box' | 'grate-disc' | 'grate
 
 export interface ArrangementObject {
   id: string;
+  label?: string;
   kind: 'felt' | 'tray' | 'post' | 'baffle' | 'heater-tube' | 'coil' | 'electrode';
   shape: ObjectShape;
   role: ObjectRole;

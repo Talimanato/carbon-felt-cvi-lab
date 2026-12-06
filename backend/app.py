@@ -21,12 +21,15 @@ from fastapi.staticfiles import StaticFiles
 from .cvi_sim.benchmarks import BenchmarkRunRequest, CONTEXTUAL_PAPER_DATA, QUANTITATIVE_BENCHMARKS, run_quantitative_benchmarks
 from .cvi_sim.calibration import LITERATURE_ENVELOPES, CalibrationRequest, fit_kinetic_scale
 from .cvi_sim.config import SimulationRequest, SweepRequest
+from .cvi_sim.jobs import JobRegistry
+from .cvi_sim.mechanism import GasMechanism, MechanismRequest
 from .cvi_sim.runtime import (
     RuntimeSettings,
     SimulationCancelledError,
     SimulationRuntime,
 )
 from .cvi_sim.sweep import run_parameter_sweep
+from .cvi_sim.studies import UncertaintyRequest, run_mesh_study, run_uncertainty
 
 logger = logging.getLogger("cvi_sim.api")
 
@@ -34,6 +37,7 @@ _SSE_PATHS = ("/api/simulate/stream", "/api/sweep/stream")
 _settings = RuntimeSettings()
 _runtime: Optional[SimulationRuntime] = None
 _runtime_lock = threading.Lock()
+_jobs = JobRegistry()
 
 
 def get_runtime() -> SimulationRuntime:
@@ -60,7 +64,8 @@ async def lifespan(application: FastAPI):
     rt = get_runtime()
     application.state.runtime = rt
     logger.info(
-        "CVI runtime ready version=2.0.0 max_concurrent=%d cache_size=%d",
+        "CVI runtime ready version=%s max_concurrent=%d cache_size=%d",
+        application.version,
         rt.settings.max_concurrent_jobs,
         rt.settings.cache_size,
     )
@@ -142,7 +147,7 @@ class RequestTracingSecurityMiddleware:
 
 app = FastAPI(
     title="Carbon Felt CVI Multiphysics Simulator API",
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
@@ -150,7 +155,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_settings.cors_origins,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 app.add_middleware(RequestTracingSecurityMiddleware)
@@ -204,6 +209,92 @@ def health() -> dict[str, Any]:
 @app.get("/api/metrics")
 def metrics() -> dict[str, Any]:
     return get_runtime().metrics_payload()
+
+
+async def _execute_study(request: Request, run) -> dict[str, Any]:
+    rt = get_runtime()
+    if not rt.try_acquire_slot():
+        raise HTTPException(status_code=429, detail="后端研究队列已满，请稍后重试")
+    cancelled = threading.Event()
+
+    def worker() -> dict[str, Any]:
+        rt.mark_active(1)
+        try:
+            return run(rt, cancelled)
+        finally:
+            rt.mark_active(-1)
+            rt.release_slot()
+
+    job = asyncio.get_running_loop().run_in_executor(rt.executor, worker)
+    try:
+        while not job.done():
+            if await request.is_disconnected():
+                cancelled.set()
+            await asyncio.wait({job}, timeout=0.25)
+        return job.result()
+    except SimulationCancelledError as exc:
+        raise HTTPException(status_code=499, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        cancelled.set()
+
+
+@app.post("/api/mesh-study", summary="Compare fast, standard and fine meshes")
+async def mesh_study_endpoint(request: Request, req: SimulationRequest) -> dict[str, Any]:
+    return await _execute_study(request, lambda runtime, cancel: run_mesh_study(req, runtime, cancel))
+
+
+@app.post("/api/uncertainty", summary="Propagate input ranges using Latin hypercube sampling")
+async def uncertainty_endpoint(request: Request, req: UncertaintyRequest) -> dict[str, Any]:
+    return await _execute_study(request, lambda _, cancel: run_uncertainty(req, cancel))
+
+
+def _queued_job(job_id: str | None) -> JSONResponse:
+    if job_id is None:
+        raise HTTPException(status_code=429, detail="后台作业队列已满")
+    return JSONResponse({"id": job_id}, status_code=202, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/jobs", status_code=202, summary="Queue a background simulation on a single server")
+def submit_job(req: SimulationRequest) -> JSONResponse:
+    return _queued_job(_jobs.submit(get_runtime(), req))
+
+
+@app.post("/api/jobs/mesh-study", status_code=202, summary="Queue a background grid study")
+def submit_mesh_study(req: SimulationRequest) -> JSONResponse:
+    runtime = get_runtime()
+    return _queued_job(_jobs.submit_study(runtime, lambda cancel: run_mesh_study(req, runtime, cancel)))
+
+
+@app.post("/api/jobs/uncertainty", status_code=202, summary="Queue a background uncertainty study")
+def submit_uncertainty(req: UncertaintyRequest) -> JSONResponse:
+    return _queued_job(_jobs.submit_study(get_runtime(), lambda cancel: run_uncertainty(req, cancel)))
+
+
+@app.post("/api/mechanism/check", summary="Check an inline Cantera YAML gas mechanism")
+def check_mechanism(req: MechanismRequest) -> dict[str, Any]:
+    try:
+        mechanism = GasMechanism(req.yaml, req.gas, req.carrier)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {"species": mechanism.gas.species_names, "reactionCount": mechanism.gas.n_reactions}
+
+
+@app.get("/api/jobs/{job_id}", summary="Get progress or retrieve a finished job")
+def get_job(job_id: str, result: bool = False) -> JSONResponse:
+    snapshot = _jobs.snapshot(job_id, include_result=result)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="作业已过期或不存在")
+    return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/jobs/{job_id}", status_code=202, summary="Request cancellation of a background simulation")
+def cancel_job(job_id: str) -> JSONResponse:
+    snapshot = _jobs.snapshot(job_id, cancel=True)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="作业已过期或不存在")
+    return JSONResponse(snapshot, status_code=202, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/simulate")

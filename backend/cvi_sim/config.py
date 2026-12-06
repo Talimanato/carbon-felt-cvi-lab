@@ -4,18 +4,46 @@ import math
 from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .mesh_import import validate_surface_mesh
+
 Layout = Literal["stack", "channel", "single", "annular", "rack", "staggered", "tube"]
 Route = Literal["bottom", "top", "side"]
 Gas = Literal["methane", "propane", "argon"]
 Carrier = Literal["nitrogen", "hydrogen", "argon"]
 HeatingMode = Literal["resistance", "induction", "ecvi"]
-SensorLayout = Literal["none", "wall", "load", "distributed", "custom"]
+SensorLayout = Literal["none", "wall", "load", "distributed", "custom", "points"]
 SolverMode = Literal["auto", "axisymmetric", "3d"]
 GridResolution = Literal["fast", "standard", "fine"]
 KineticScaleSource = Literal["nominal", "manual", "calibrated"]
 
 
 KINETIC_MODEL_VERSION = "methane-li2008-split-v3"
+
+
+class ProcessSegment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    hours: float = Field(ge=0.01, le=500.0)
+    temperature: float = Field(ge=800.0, le=1300.0)
+    pressure: float = Field(ge=1.0, le=100.0)
+    flow: float = Field(ge=0.1, le=20.0)
+    ramp: bool = False
+    flip: bool = False
+    stripDepthMm: float = Field(default=0.0, ge=0.0, le=25.0)
+
+
+class SensorPoint(BaseModel):
+    label: str = Field(min_length=1, max_length=24)
+    x: float = Field(ge=-700, le=700)
+    y: float = Field(ge=-1000, le=1000)
+    z: float = Field(ge=-700, le=700)
+
+    @model_validator(mode="after")
+    def check_label(self) -> "SensorPoint":
+        self.label = self.label.strip()
+        if not self.label or any(ord(char) < 32 or ord(char) == 127 for char in self.label):
+            raise ValueError("测点名称须为 1–24 个可显示字符")
+        return self
 
 
 class Config(BaseModel):
@@ -39,26 +67,38 @@ class Config(BaseModel):
     fiberDensity: float = Field(default=1.80, ge=1.50, le=2.30)
     pyrocarbonDensity: float = Field(default=2.10, ge=1.40, le=2.25)
     fiberRadiusUm: float = Field(default=4.5, ge=2.0, le=15.0)
+    permeabilityRadial: float = Field(default=1.0, ge=0.05, le=10.0)
+    permeabilityAxial: float = Field(default=1.0, ge=0.05, le=10.0)
+    diffusivityRadial: float = Field(default=1.0, ge=0.05, le=3.0)
+    diffusivityAxial: float = Field(default=1.0, ge=0.05, le=3.0)
     route: Route = "bottom"
     gas: Gas = "methane"
+    mechanismYaml: str = Field(default="", max_length=65536, repr=False)
     carrier: Carrier = "nitrogen"
     fraction: float = Field(default=35.0, ge=0.0, le=100.0)
     flow: float = Field(default=5.0, ge=0.1, le=20.0)
     temperature: float = Field(default=1050.0, ge=800.0, le=1300.0)
     pressure: float = Field(default=10.0, ge=1.0, le=100.0)
     hours: float = Field(default=60.0, ge=0.0, le=500.0)
+    schedule: list[ProcessSegment] = Field(default_factory=list, max_length=8)
+    feltMesh: list[float] = Field(default_factory=list, max_length=45000, repr=False)
     gravity: float = Field(default=9.81, ge=0.0, le=20.0)
     humidityPpm: float = Field(default=20.0, ge=0.0, le=5000.0)
     heatingMode: HeatingMode = "resistance"
+    radiationMode: Literal["default", "surface"] = "default"
+    couplingMode: Literal["coupled", "two-scale"] = "coupled"
     coilCurrent: float = Field(default=350.0, ge=0.0, le=1200.0)
     coilFrequency: float = Field(default=20.0, ge=1.0, le=100.0)
     electrodeCurrent: float = Field(default=80.0, ge=0.0, le=500.0)
     sensorLayout: SensorLayout = "wall"
+    sensorPoints: list[SensorPoint] = Field(default_factory=list, max_length=24)
     # Axisymmetric radial port positions [mm]. Zero keeps the default central nozzle;
     # positive values represent an annular port centered at that radius. These are
     # primarily needed for small literature reactors with side/annular feed channels.
     inletRadiusMm: float = Field(default=0.0, ge=0.0, le=700.0)
     outletRadiusMm: float = Field(default=0.0, ge=0.0, le=700.0)
+    inletOpeningMm: float = Field(default=0.0, ge=0.0, le=700.0)
+    outletOpeningMm: float = Field(default=0.0, ge=0.0, le=700.0)
     inletX: float = Field(default=0.0, ge=-700.0, le=700.0)
     inletY: float = Field(default=0.0, ge=-1000.0, le=1000.0)
     inletZ: float = Field(default=0.0, ge=-700.0, le=700.0)
@@ -107,6 +147,29 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def validate_loading_height(self) -> "Config":
+        if len({point.label for point in self.sensorPoints}) != len(self.sensorPoints):
+            raise ValueError("测点名称须唯一")
+        if self.sensorLayout == "points":
+            for point in self.sensorPoints:
+                if math.hypot(point.x, point.z) > self.diameter / 2 or abs(point.y) > self.height / 2:
+                    raise ValueError(f"测点「{point.label}」超出炉膛")
+        if self.mechanismYaml and self.gas == "argon":
+            raise ValueError("导入气相机理需要甲烷或丙烷进料")
+        if self.couplingMode == "two-scale" and (self.layout not in ("stack", "single") or self.schedule or self.feltMesh):
+            raise ValueError("两尺度求解适用于恒定工况下的平板单层或堆叠装填")
+        if self.radiationMode == "surface" and self.solverMode == "axisymmetric":
+            raise ValueError("面对面辐射需要自动或三维求解")
+        if self.feltMesh:
+            if self.solverMode == "axisymmetric":
+                raise ValueError("STL 装填需要使用自动或三维求解")
+            validate_surface_mesh(self.feltMesh, self.diameter, self.height)
+        if self.schedule:
+            if self.schedule[0].flip or self.schedule[0].stripDepthMm:
+                raise ValueError("翻转和表层去积碳只能在已有沉积段之后执行")
+            duration = math.fsum(segment.hours for segment in self.schedule)
+            if duration > 500.0:
+                raise ValueError("工艺时间表总时长不得超过 500 h")
+            self.hours = duration
         if (
             self.gas == "methane"
             and self.kineticScaleSource == "calibrated"
@@ -116,13 +179,18 @@ class Config(BaseModel):
             # do not present an old-model inverse fit as calibration of the current
             # split-species methane mechanism.
             self.kineticScaleSource = "manual"
+        if self.mechanismYaml and self.kineticScaleSource == "calibrated":
+            self.kineticScaleSource = "manual"
         if self.initialDensity / self.fiberDensity >= 0.92:
             raise ValueError("初始密度相对纤维骨架密度过高，初始孔隙率必须至少保留 8%")
-        if loading_height(self) * 100.0 > self.height * 82.0:
+        if not self.feltMesh and loading_height(self) * 100.0 > self.height * 82.0:
             raise ValueError("装填高度超出炉膛有效区域，请减少层数、厚度或层间距")
-        if self.solverMode == "axisymmetric" and any(abs(v) > 1.0e-9 for v in (self.inletX, self.inletZ, self.outletX, self.outletZ)):
+        max_opening = min(self.diameter, self.height) / 2 if self.route == "side" else self.diameter / 2
+        if max(self.inletOpeningMm, self.outletOpeningMm) > max_opening:
+            raise ValueError(f"端口开口尺寸不能超过 {max_opening:g} mm")
+        if self.solverMode == "axisymmetric" and (self.route == "side" or any(abs(v) > 1.0e-9 for v in (self.inletX, self.inletZ, self.outletX, self.outletZ))):
             raise ValueError("偏心进出气口不能用轴对称求解表示，请使用自动或全三维求解")
-        if self.layout == "tube":
+        if self.layout == "tube" and not self.feltMesh:
             outer = self.diameter * self.loadingDiameter / 100.0
             if outer - 2.0 * self.thickness < 20.0:
                 raise ValueError("竖直圆筒壁厚过大，内径必须至少保留 20 mm")
@@ -133,6 +201,7 @@ class ArrangementObject(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     id: str
+    label: Optional[str] = Field(default=None, max_length=40)
     kind: Literal["felt", "tray", "post", "baffle", "heater-tube", "coil", "electrode"]
     shape: Literal["cylinder", "annulus", "box", "grate-disc", "grate-box"]
     role: Literal["porous", "solid", "heater", "electrode"]
@@ -220,6 +289,10 @@ class SweepRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_sweep_bounds(self) -> "SweepRequest":
+        schedule = self.config.schedule
+        if schedule and (self.parameter in {"hours", "pressure", "flow"}
+                         or (self.parameter == "temperature" and not schedule[0].ramp)):
+            raise ValueError("该参数由工艺时间表控制，请调整工艺段或选择其他扫描参数")
         if not math.isfinite(self.minValue) or not math.isfinite(self.maxValue):
             raise ValueError("扫描区间端点必须为有限数值")
         if self.minValue >= self.maxValue:
