@@ -423,10 +423,10 @@ def _horizontal_mask_3d(
         coverage = np.where(ring_hit & inside, 0.75, 0.0)
         spokes = int(np.clip(item.spokes or 6, 1, 64))
         for spoke in range(spokes):
-            angle = spoke * math.pi * (2.0 if inner > 0.0 else 1.0) / spokes
+            angle = spoke * 2.0 * math.pi / spokes
             along = lx * math.cos(angle) + lz * math.sin(angle)
             across = np.abs(-lx * math.sin(angle) + lz * math.cos(angle))
-            start = inner - bar if inner > 0.0 else -outer
+            start = max(0.0, inner - bar)
             spoke_hit = (across <= bar) & (along >= start) & inside
             coverage = np.maximum(coverage, np.where(spoke_hit, 0.65 if inner > 0.0 else 0.45, 0.0))
         return coverage

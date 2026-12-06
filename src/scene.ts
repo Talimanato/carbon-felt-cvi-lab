@@ -1780,7 +1780,7 @@ export class FurnaceScene {
         const spokeLen = Math.max(0.01, rimInner - spokeStart + 0.006);
         const spokeGeo = new THREE.BoxGeometry(spokeLen, thick, barW);
         for (let k = 0; k < nSpokes; k++) {
-          const ang = (k / nSpokes) * Math.PI * 2;
+          const ang = (k / nSpokes) * Math.PI * 2 + obj.rotationY * Math.PI / 180;
           const mid = spokeStart + spokeLen * 0.5;
           const spoke = new THREE.Mesh(spokeGeo, this.fixtureMat);
           spoke.position.set(
