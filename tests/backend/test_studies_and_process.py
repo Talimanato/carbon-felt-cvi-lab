@@ -44,6 +44,11 @@ def test_two_scale_preserves_baseline_carbon_residual_during_fine_integration():
     assert result["diagnostics"]["carbonEfficiencyPct"] == pytest.approx(
         100 * final["depositionRateGps"] / final["inletRateGps"], abs=0.0051,
     )
+    for previous, current in zip(result["frames"], result["frames"][1:]):
+        integrated_efficiency = 100 * (current["consumedCarbon"] - previous["consumedCarbon"]) / (
+            current["suppliedCarbon"] - previous["suppliedCarbon"]
+        )
+        assert current["diagnostics"]["carbonEfficiency"] == pytest.approx(integrated_efficiency)
 
 
 def test_gci_infers_order_with_unequal_refinement_ratios():
