@@ -44,6 +44,8 @@ uvicorn backend.app:app --host 0.0.0.0 --port 8000
 
 打开 `http://localhost:8000/` 即可使用完整前后端多物理场工作台；开发前端热更新时可并行运行 `npm run dev`（`vite.config.ts` 已自动将 `/api` 代理至 `127.0.0.1:8000`）。
 
+若本机网格研究因 BLAS 线程争用而耗时过长，可用 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 uvicorn backend.app:app --host 0.0.0.0 --port 8000` 重启服务，再运行研究。
+
 ### 2. Docker Compose 生产部署
 
 ```bash
