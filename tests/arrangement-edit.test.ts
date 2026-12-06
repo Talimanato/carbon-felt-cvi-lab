@@ -80,3 +80,9 @@ test('serialized arrangements are validated before use', () => {
   assert.equal(sanitizeArrangement([{ id: 'bad' }]), null);
   assert.equal(sanitizeArrangement('not-an-array'), null);
 });
+
+test('serialized fixtures retain names and reject ambiguous object IDs', () => {
+  const fixture = { ...generateArrangement(DEFAULT).find(item => item.kind === 'tray')!, label: '进气支撑盘' };
+  assert.equal(sanitizeArrangement(JSON.parse(JSON.stringify([fixture])))?.[0].label, fixture.label);
+  assert.equal(sanitizeArrangement([fixture, { ...fixture, label: '另一个支撑盘' }]), null);
+});

@@ -4,7 +4,7 @@ import type { ArrangementObject } from './arrangement';
 import { applyVoxelDensification } from './physics/couple';
 import { densifyVoxels } from './physics/densification';
 import { applyThermalBuoyancy, solveElectromagneticField } from './physics/electromagnetic';
-import { LatticeBoltzmannFlow } from './physics/lbm';
+import { boundaryCoordinates, LatticeBoltzmannFlow } from './physics/lbm';
 import { solveThermalField } from './physics/thermal';
 import { createSensorReadings } from './physics/sensors';
 import { normalizeVelocityForTransport, precursorInletValue, solveSpeciesTransport } from './physics/transport';
@@ -19,6 +19,11 @@ function solveMultiphysics(config: Config, arrangement: ArrangementObject[] | un
   const objects = arrangement ?? generateArrangement(config);
   const grid = voxelizeFurnace(config, 24, 36, 24, objects);
   const boundary = boundaryForRoute(config.route, config);
+  const boundaryPoints = [true, false].flatMap(inlet => {
+    const points = boundaryCoordinates(grid, boundary, inlet);
+    if (!points.length) throw new Error(`${inlet ? '进气口' : '出气口'}没有可通流网格单元，请增大开口或移动遮挡构件`);
+    return points;
+  });
   const electromagnetic = solveElectromagneticField(config, grid, objects);
   emitProgress(8, '求解热场与电磁耦合');
   const thermal = solveThermalField(
@@ -33,7 +38,7 @@ function solveMultiphysics(config: Config, arrangement: ArrangementObject[] | un
   emitProgress(32, '求解炉内三维流动');
   for (let i = 0; i < 360; i++) {
     solver.step();
-    solver.applyBoundary(boundary);
+    solver.applyBoundary(boundary, boundaryPoints);
     if (i % 24 === 23 || i === 359) emitProgress(32 + ((i + 1) / 360) * 18, '求解炉内三维流动');
   }
   const flow = solver.result(boundary);

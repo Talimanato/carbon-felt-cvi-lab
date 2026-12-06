@@ -114,11 +114,13 @@ export function sanitizeArrangement(value: unknown): ArrangementObject[] | null 
   const roles = new Set(['porous', 'solid', 'heater', 'electrode']);
   const materials = new Set(['carbon-felt', 'graphite', 'metal']);
   const objects: ArrangementObject[] = [];
+  const ids = new Set<string>();
   for (const entry of value) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
     const source = entry as Record<string, unknown>;
-    if (typeof source.id !== 'string' || source.id.length > 80 || !kinds.has(String(source.kind))
+    if (typeof source.id !== 'string' || !source.id || source.id.length > 80 || ids.has(source.id) || !kinds.has(String(source.kind))
       || !shapes.has(String(source.shape)) || !roles.has(String(source.role)) || !materials.has(String(source.material))) return null;
+    ids.add(source.id);
     const numeric = (key: string, fallback?: number): number | undefined => {
       const number = source[key];
       if (number === undefined) return fallback;
@@ -129,6 +131,7 @@ export function sanitizeArrangement(value: unknown): ArrangementObject[] | null 
     if (x === undefined || y === undefined || z === undefined) return null;
     objects.push({
       id: source.id, kind: source.kind as ArrangementObject['kind'], shape: source.shape as ArrangementObject['shape'],
+      label: typeof source.label === 'string' ? source.label.trim().slice(0, 40) || undefined : undefined,
       role: source.role as ArrangementObject['role'], material: source.material as ArrangementObject['material'],
       x, y, z, rotationY: numeric('rotationY', 0) ?? 0,
       diameter: numeric('diameter'), innerDiameter: numeric('innerDiameter'), width: numeric('width'), depth: numeric('depth'),

@@ -10,7 +10,7 @@ from typing import Any, Callable, Optional
 import numpy as np
 from scipy.ndimage import distance_transform_edt, maximum_filter
 
-from .config import ArrangementObject, Config, generate_arrangement, layer_count
+from .config import ArrangementObject, Config, generate_arrangement, layer_count, loading_height
 from .geometry import (
     OUTSIDE,
     POROUS,
@@ -503,7 +503,7 @@ def _evaluate_sensors(
         return []
     radius_mm = config.diameter / 2.0
     h_mm = config.height
-    load_h_mm = layer_count(config) * config.thickness + (layer_count(config) - 1) * config.gap
+    load_h_mm = loading_height(config)
     positions: list[tuple[str, float, float, float]] = []
     if config.sensorLayout in ("wall", "distributed"):
         for idx_p, frac in enumerate([-0.34, 0.0, 0.34]):
@@ -517,6 +517,8 @@ def _evaluate_sensors(
             ("自定义2", config.sensor2X, config.sensor2Y, config.sensor2Z),
             ("自定义3", config.sensor3X, config.sensor3Y, config.sensor3Z),
         ])
+    if config.sensorLayout == "points":
+        positions = [(point.label, point.x, point.y, point.z) for point in config.sensorPoints]
 
     readings: list[dict[str, Any]] = []
     for pos_idx, (label, px, py, pz) in enumerate(positions):
@@ -630,9 +632,9 @@ def run_simulation(
         felt_vol = np.where(porous_mask, grid.porous_frac * vol, 0.0)
 
     if not np.any(grid.inlet_mask):
-        raise ValueError("进气口完全被装填或支撑结构遮挡，当前几何无法送入设定气体")
+        raise ValueError("进气口完全无可通流网格单元，请增大开口、加密网格或移动遮挡构件")
     if not np.any(grid.outlet_mask):
-        raise ValueError("出气口完全被装填或支撑结构遮挡，当前几何无法排出炉内气体")
+        raise ValueError("出气口没有可通流网格单元，请增大开口、加密网格或移动遮挡构件")
     surface_radiation = (
         build_surface_radiation(grid, route=config.route)
         if not use_rz and config.radiationMode == "surface" else None

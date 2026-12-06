@@ -10,12 +10,16 @@ import {
   validateConfig,
   layerCount,
   loadingHeight,
+  MAX_SENSOR_POINTS,
+  portGeometry,
+  sensorPositions,
   createCells,
   isRack,
   type CalibrationMetric,
   type CalibrationResult,
   type Config,
   type GridResolution,
+  type SensorPoint,
   type Simulation,
   type SweepResult,
 } from './model';
@@ -26,6 +30,8 @@ import {
   type DiagnosticOverlay,
   type EmView,
   type ProbeReadout,
+  type PlacementSurface,
+  type SpatialPoint,
   type RenderStyle,
   type SliceAxis,
   type SpeciesView,
@@ -91,7 +97,7 @@ let result: Simulation | null = null;
 let needsSceneReset = false;
 let baseline: Simulation | null = null;
 let baselineGeneration = 0;
-let sweepSnapshot: { result: SweepResult; manualHoldHours: number } | null = null;
+let sweepSnapshot: { result: SweepResult; manualHoldHours: number; arrangement: ArrangementObject[] } | null = null;
 const sweepState: SweepFormState = {
   parameter: 'temperature',
   minValue: 950,
@@ -135,6 +141,7 @@ let activeSimAbort: AbortController | null = null;
 let activeSweepAbort: AbortController | null = null;
 let arrangementBasis = arrangementKey(storedConfig);
 let selectedObjectId = arrangement.find(item => item.role === 'porous')?.id ?? arrangement[0]?.id ?? '';
+let selectedSensorIndex = 0;
 
 renderApp(storedConfig);
 renderSchedule(element('#process-segments'), storedConfig);
@@ -264,7 +271,9 @@ function effectiveArrangementFor(config: Config): ArrangementObject[] {
 }
 
 function geometryKey(config: Config, arr: ArrangementObject[]): string {
-  return JSON.stringify([config.diameter, config.height, config.route, config.heatingMode, config.layout, config.inletX, config.inletY, config.inletZ, config.outletX, config.outletY, config.outletZ, config.feltMesh, arr]);
+  return JSON.stringify([config.diameter, config.height, config.route, config.heatingMode, config.layout,
+    portGeometry(config, 'inlet'), portGeometry(config, 'outlet'),
+    sensorPositions(config), config.feltMesh, arr]);
 }
 
 const gasUnitFactors: Record<string, number> = { kPa: 1, Pa: 1000, Torr: 760 / 101.325, SLM: 1, sccm: 1000 };
@@ -274,17 +283,20 @@ function gasUnitFactor(key: string): number {
   return gasUnitFactors[select?.value ?? ''] ?? 1;
 }
 
-function readConfig(mechanismYaml = storedConfig.mechanismYaml): Config {
+function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = storedConfig.sensorPoints): Config {
   const form = element<HTMLFormElement>('#config-form');
   const data = new FormData(form);
-  const config = Object.fromEntries(data) as unknown as Config;
+  const config = { ...storedConfig, ...Object.fromEntries(data) } as Config;
   config.schedule = readSchedule(element('#process-segments'));
   config.feltMesh = storedConfig.feltMesh;
+  config.sensorPoints = sensorPoints;
   config.mechanismYaml = mechanismYaml;
   for (const key of Object.keys(DEFAULT) as (keyof Config)[]) {
     if (typeof DEFAULT[key] === 'number') {
       const input = form.elements.namedItem(key) as HTMLInputElement | null;
       if (!input) continue;
+      // The inactive port coordinate displays the derived wall/end-face position.
+      if (input.disabled && /^(inlet|outlet)[XY]$/.test(key)) continue;
       const value = input.valueAsNumber;
       if (input.disabled && !Number.isFinite(value)) continue;
       if (!Number.isFinite(value)) throw new Error('请填写所有数值参数');
@@ -346,9 +358,22 @@ function updateFieldAvailability(config: Config): void {
   setFieldEnabled(form, 'stagger', config.layout === 'staggered' && layerCount(config) > 1);
 
   setFieldEnabled(form, 'fraction', config.gas !== 'argon');
-  for (const key of ['sensor1X','sensor1Y','sensor1Z','sensor2X','sensor2Y','sensor2Z','sensor3X','sensor3Y','sensor3Z'] as const) {
-    setFieldEnabled(form, key, config.sensorLayout === 'custom');
-  }
+  const side = config.route === 'side';
+  const number = (mm: number) => Number(mm.toFixed(2));
+  const ports = (['inlet', 'outlet'] as const).map(port => {
+    const { x, y, z, halfY, halfZ, ring } = portGeometry(config, port);
+    const xName = `${port}X` as const, yName = `${port}Y` as const;
+    setFieldEnabled(form, xName, !side);
+    setFieldEnabled(form, yName, side);
+    element<HTMLInputElement>(`[name="${xName}"]`).value = String(side ? number(x) : config[xName]);
+    element<HTMLInputElement>(`[name="${yName}"]`).value = String(side ? config[yName] : number(y));
+    element<HTMLInputElement>(`[name="${port}OpeningMm"]`).max = String(side
+      ? Math.min(config.diameter, config.height) / 2 : config.diameter / 2);
+    const opening = ring ? `环口中心半径 ${number(ring)}`
+      : side ? `侧口 ${number(2 * halfY)} × ${number(2 * halfZ)}` : `半径 ${number(halfZ)}`;
+    return `${port === 'inlet' ? '进气' : '出气'}中心 (${number(x)}, ${number(y)}, ${number(z)}) · ${opening} mm`;
+  });
+  element('#port-placement-hint').textContent = `${ports.join('；')}。开口尺寸为 0 时使用默认值。侧口填写 Y/Z 投影半宽。`;
 }
 
 const KIND_NAMES: Record<ArrangementObject['kind'], string> = {
@@ -361,22 +386,40 @@ const KIND_NAMES: Record<ArrangementObject['kind'], string> = {
   electrode: '电极板',
 };
 
-function syncArrangementEditor(config: Config): void {
+function editableObjects(config: Config): ArrangementObject[] {
+  return arrangement.filter(item => item.kind !== 'coil' && item.kind !== 'electrode'
+    && (item.kind !== 'heater-tube' || config.heatingMode === 'resistance')
+    && (!config.feltMesh.length || (item.role !== 'porous' && item.kind !== 'tray' && item.kind !== 'post')));
+}
+
+function syncArrangementEditor(config: Config, notices: string[] = []): void {
   const sel = element<HTMLSelectElement>('#arrangement-object');
-  const prevId = selectedObjectId;
-  sel.innerHTML = arrangement
+  const objects = editableObjects(config);
+  sel.innerHTML = objects
     .map(
       (item, idx) =>
-        `<option value="${escapeHtml(item.id)}">${idx + 1}. ${escapeHtml(KIND_NAMES[item.kind] ?? item.kind)} (${escapeHtml(item.id)})</option>`,
+        `<option value="${escapeHtml(item.id)}">${idx + 1}. ${escapeHtml(item.label || KIND_NAMES[item.kind])}</option>`,
     )
     .join('');
 
-  if (!arrangement.some(o => o.id === prevId)) {
-    selectedObjectId = arrangement.find(o => o.role === 'porous')?.id ?? arrangement[0]?.id ?? '';
+  if (!objects.some(o => o.id === selectedObjectId)) {
+    selectedObjectId = objects.find(o => o.role === 'porous')?.id ?? objects[0]?.id ?? '';
   }
   if (selectedObjectId) sel.value = selectedObjectId;
 
-  const selected = arrangement.find(o => o.id === selectedObjectId);
+  const selected = objects.find(o => o.id === selectedObjectId);
+  const label = element<HTMLInputElement>('#arrangement-label');
+  label.value = selected?.label ?? '';
+  label.placeholder = selected ? KIND_NAMES[selected.kind] : '';
+  label.disabled = !selected;
+  element<HTMLButtonElement>('#arrangement-copy').disabled = !selected || arrangement.length >= 128;
+  element<HTMLButtonElement>('#arrangement-add').disabled = arrangement.length >= 128;
+  element<HTMLButtonElement>('#arrangement-remove').disabled = !selected
+    || (selected.role === 'porous' && objects.filter(item => item.role === 'porous').length <= 1);
+  element<HTMLButtonElement>('[data-place="object"]').disabled = !scene || !selected;
+  const types = element<HTMLSelectElement>('#arrangement-type');
+  for (const option of types.options) option.disabled = config.feltMesh.length > 0 && option.value !== 'baffle';
+  if (types.selectedOptions[0]?.disabled) types.value = 'baffle';
   const arrFields = [
     'x',
     'y',
@@ -388,6 +431,8 @@ function syncArrangementEditor(config: Config): void {
     'depth',
     'thickness',
     'height',
+    'spokes',
+    'barWidth',
   ] as const;
 
   for (const field of arrFields) {
@@ -396,14 +441,38 @@ function syncArrangementEditor(config: Config): void {
     const rawVal = selected ? selected[field] : undefined;
     const applicable = Boolean(selected && typeof rawVal === 'number' && Number.isFinite(rawVal));
     input.disabled = !applicable;
-    input.closest('.field')?.classList.toggle('inactive', !applicable);
-    input.value = applicable && typeof rawVal === 'number' ? String(Math.round(rawVal)) : '';
+    input.closest<HTMLElement>('.field')!.hidden = !applicable;
+    input.value = applicable && typeof rawVal === 'number' ? String(Number(rawVal.toFixed(3))) : '';
   }
 
   const { issues } = constrainArrangement(arrangement, config);
-  element('#arrangement-issues').textContent =
-    issues.length > 0 ? issues.map(i => i.message).join('；') : '装配位置处于有效反应区内，支持参数联动与自由调节。';
+  element('#arrangement-issues').textContent = [...new Set([...notices, ...issues.map(i => i.message)])].join('；');
   scene?.setSelectedObject(selectedObjectId);
+}
+
+function syncSensorEditor(config: Config): void {
+  const points = sensorPositions(config);
+  selectedSensorIndex = Math.max(0, Math.min(selectedSensorIndex, points.length - 1));
+  const point = points[selectedSensorIndex];
+  const custom = config.sensorLayout === 'points';
+  const select = element<HTMLSelectElement>('#sensor-point');
+  select.replaceChildren(...points.map((item, index) => new Option(item.label, String(index))));
+  select.disabled = !points.length;
+  select.value = String(selectedSensorIndex);
+  element('#sensor-position').hidden = !point;
+  const label = element<HTMLInputElement>('#sensor-label');
+  label.value = point?.label ?? '';
+  label.readOnly = !custom;
+  for (const axis of ['x', 'y', 'z'] as const) {
+    const input = element<HTMLInputElement>(`#sensor-${axis}`);
+    input.value = point ? String(Number(point[axis].toFixed(3))) : '';
+    input.readOnly = !custom;
+  }
+  element<HTMLButtonElement>('#sensor-customize').hidden = custom || !point;
+  element<HTMLButtonElement>('#sensor-add').disabled = points.length >= MAX_SENSOR_POINTS;
+  element<HTMLButtonElement>('#sensor-remove').disabled = !point || !custom;
+  element<HTMLButtonElement>('[data-place="sensor"]').disabled = !scene || !custom;
+  element('#sensor-placement-hint').textContent = `${points.length} 个测点 · 运行后可在「传感器」查看读数`;
 }
 
 function updateLabels(config: Config): void {
@@ -785,13 +854,14 @@ function bindSweepEvents(): void {
     try {
       const cfg = readConfig();
       const sweepHoldHours = manualHoldHours;
+      const sweepArrangement = effectiveArrangementFor(cfg);
       const sweepResult = await runSweep(
         cfg,
         sweepState.parameter,
         sweepState.minValue,
         sweepState.maxValue,
         sweepState.steps,
-        effectiveArrangementFor(cfg),
+        sweepArrangement,
         p => {
           if (activeSweepAbort !== sweepAbort) return;
           sweepState.progressPct = Math.round((p.completed / Math.max(p.total, 1)) * 100);
@@ -807,7 +877,7 @@ function bindSweepEvents(): void {
         },
         sweepAbort.signal,
       );
-      sweepSnapshot = { result: sweepResult, manualHoldHours: sweepHoldHours };
+      sweepSnapshot = { result: sweepResult, manualHoldHours: sweepHoldHours, arrangement: sweepArrangement };
       const label = SWEEP_PARAMS.find(p => p.value === sweepResult.parameter)?.label ?? sweepResult.parameter;
       toast(`参数扫描完成：推荐 ${label} = ${sweepResult.points[sweepResult.recommendedIndex]?.value}`);
     } catch (err) {
@@ -832,10 +902,10 @@ function bindSweepEvents(): void {
     row.addEventListener('click', () => {
       const idx = Number(row.dataset.sweepIndex);
       if (!sweepSnapshot) return;
-      const { result: sweepResult, manualHoldHours: sweepHoldHours } = sweepSnapshot;
+      const { result: sweepResult, manualHoldHours: sweepHoldHours, arrangement: sweepArrangement } = sweepSnapshot;
       const pt = sweepResult.points[idx];
       if (!pt) return;
-      applyConfigState(validateConfig(pt.config), undefined, { manualHoldHours: sweepHoldHours });
+      applyConfigState(validateConfig(pt.config), sweepArrangement, { manualHoldHours: sweepHoldHours });
       const label = SWEEP_PARAMS.find(p => p.value === sweepResult.parameter)?.label ?? sweepResult.parameter;
       toast(`已载入 ${label} = ${pt.value}，正在执行完整耦合求解`);
       startSimulation();
@@ -937,6 +1007,7 @@ function applyConfigState(
   arr?: ArrangementObject[],
   opts?: { resetViewOverrides?: boolean; recipeId?: string; manualHoldHours?: number },
 ): void {
+  cancelPlacement();
   formRevision++;
   clearCurrentResultForConfigChange();
   storedConfig = cfg;
@@ -960,6 +1031,7 @@ function applyConfigState(
   syncSubbars();
   applyAutoSliceAndColormap();
   syncArrangementEditor(cfg);
+  syncSensorEditor(cfg);
   updateLabels(cfg);
   syncPreviewGeometry(cfg);
   updateFrame();
@@ -991,6 +1063,10 @@ function onFormChanged(ev?: Event): void {
     if (JSON.stringify(cfg) !== JSON.stringify(storedConfig)) clearCurrentResultForConfigChange();
     const prevHeating = storedConfig.heatingMode;
     storedConfig = cfg;
+    const constrained = constrainArrangement(arrangement, cfg);
+    arrangement = constrained.objects;
+    syncArrangementEditor(cfg, constrained.issues.map(issue => issue.message));
+    syncSensorEditor(cfg);
     if (cfg.heatingMode !== prevHeating) {
       emView = cfg.heatingMode === 'ecvi' ? 'j' : 'b';
       scene?.setEmView(emView);
@@ -1087,13 +1163,18 @@ async function startSimulation(savedJob?: string): Promise<void> {
     const sim = job?.simulation ?? await calculate(cfg, effectiveArrangement, onProgress, controller.signal);
     if (runId !== simRunCounter) return;
 
+    const runArrangement = job ? (job.arrangement ?? generateArrangement(sim.config)) : effectiveArrangement;
+    void recordRun(sim, runArrangement).catch(error => console.warn('无法记录运行摘要', error));
+    if (formRevision !== revAtStart) {
+      statusEl.textContent = '上一工况已完成并记入运行历史 · 当前工况待运行';
+      return;
+    }
     result = sim;
-    resultArrangement = job ? (job.arrangement ?? generateArrangement(sim.config)) : effectiveArrangement.map(o => ({ ...o }));
+    resultArrangement = runArrangement;
     syncPreviewGeometry(sim.config, resultArrangement);
     if (savedJob && (Object.keys(DEFAULT) as (keyof Config)[]).some(key => JSON.stringify(sim.config[key]) !== JSON.stringify(cfg[key]))) {
       dirty = true;
     }
-    void recordRun(sim, resultArrangement).catch(error => console.warn('无法记录运行摘要', error));
     if (!panelMedia.matches) togglePanel('results', true);
     updateEngineBadge(sim.engine === 'python-fvm-coupled', sim.engine);
     const engineTag =
@@ -1187,45 +1268,280 @@ document.querySelectorAll<HTMLButtonElement>('[data-layout]').forEach(btn => {
   });
 });
 
-// Arrangement editing
+function applyArrangementEdit(next: ArrangementObject[]): void {
+  cancelPlacement();
+  formRevision++;
+  clearCurrentResultForConfigChange();
+  const { objects, issues } = constrainArrangement(next, storedConfig);
+  arrangement = objects;
+  syncArrangementEditor(storedConfig, issues.map(issue => issue.message));
+  dirty = true;
+  syncPreviewGeometry(storedConfig);
+  updateFrame();
+  persist();
+}
+
 element('#arrangement-object').addEventListener('change', e => {
+  e.stopPropagation();
   selectedObjectId = (e.target as HTMLSelectElement).value;
   syncArrangementEditor(storedConfig);
 });
+element('#arrangement-label').addEventListener('change', event => {
+  event.stopPropagation();
+  const label = (event.target as HTMLInputElement).value.trim() || undefined;
+  applyArrangementEdit(moveArrangementObject(arrangement, selectedObjectId, { label }));
+});
 document.querySelectorAll<HTMLInputElement>('[data-arr-field]').forEach(input => {
-  input.addEventListener('change', () => {
+  input.addEventListener('change', event => {
+    event.stopPropagation();
     if (!selectedObjectId) return;
     const field = input.dataset.arrField as keyof ArrangementObject;
-    const val = Number(input.value);
-    if (!Number.isFinite(val)) return;
-    const moved = moveArrangementObject(arrangement, selectedObjectId, { [field]: val } as Partial<ArrangementObject>);
-    const constrained = constrainArrangement(moved, storedConfig);
-    arrangement = constrained.objects;
-    syncArrangementEditor(storedConfig);
-    dirty = true;
-    syncPreviewGeometry(storedConfig);
-    updateFrame();
-    persist();
+    const val = input.valueAsNumber;
+    if (!Number.isFinite(val) || (input.min && val < Number(input.min)) || (input.max && val > Number(input.max))
+      || (field === 'spokes' && !Number.isInteger(val))) {
+      syncArrangementEditor(storedConfig);
+      toast('请输入在允许范围内的构件尺寸');
+      return;
+    }
+    applyArrangementEdit(moveArrangementObject(arrangement, selectedObjectId, { [field]: val }));
   });
 });
 element('#arrangement-reset').addEventListener('click', () => {
   arrangementBasis = arrangementKey(storedConfig);
-  arrangement = generateArrangement(storedConfig);
-  syncArrangementEditor(storedConfig);
-  syncPreviewGeometry(storedConfig);
-  updateFrame();
-  persist();
+  applyArrangementEdit(generateArrangement(storedConfig));
   toast('已按当前预设重建内部碳毡与工装排布');
 });
+element('#arrangement-add').addEventListener('click', () => {
+  const kind = element<HTMLSelectElement>('#arrangement-type').value as 'tray' | 'post' | 'baffle';
+  const { diameter, height } = storedConfig;
+  const id = nextArrangementId(kind);
+  const base = { id, kind, role: 'solid', material: 'graphite', x: 0, y: -0.36 * height, z: 0, rotationY: 0 } as const;
+  const item: ArrangementObject = kind === 'post'
+    ? { ...base, shape: 'cylinder', x: 0.28 * diameter, diameter: Math.max(8, 0.08 * diameter), height: 0.2 * height }
+    : kind === 'tray'
+      ? { ...base, shape: 'grate-disc', diameter: 0.72 * diameter, thickness: Math.max(4, 0.025 * height), spokes: 6, barWidth: Math.max(4, 0.035 * diameter) }
+      : { ...base, shape: 'annulus', diameter: 0.86 * diameter, innerDiameter: 0.44 * diameter, thickness: Math.max(4, 0.025 * height) };
+  selectedObjectId = id;
+  applyArrangementEdit([...arrangement, item]);
+});
+element('#arrangement-copy').addEventListener('click', () => {
+  const item = arrangement.find(object => object.id === selectedObjectId);
+  if (!item) return;
+  const id = nextArrangementId(item.kind);
+  selectedObjectId = id;
+  const step = Math.max(5, item.thickness ?? item.height ?? 0) + 5;
+  const shift = item.y + step + (item.thickness ?? item.height ?? 0) / 2 > storedConfig.height / 2 ? -step : step;
+  const label = `${(item.label || KIND_NAMES[item.kind]).slice(0, 36)} 副本`;
+  applyArrangementEdit([...arrangement, { ...item, id, label, y: item.y + shift }]);
+});
+element('#arrangement-remove').addEventListener('click', () => {
+  applyArrangementEdit(arrangement.filter(object => object.id !== selectedObjectId));
+});
+
+function nextArrangementId(kind: ArrangementObject['kind']): string {
+  let number = 1;
+  const ids = new Set(arrangement.map(item => item.id));
+  while (ids.has(`custom-${kind}-${number}`)) number++;
+  return `custom-${kind}-${number}`;
+}
+
+function applySensorEdit(points: SensorPoint[], index: number): void {
+  const select = element<HTMLSelectElement>('select[name="sensorLayout"]');
+  const previousLayout = select.value;
+  select.value = 'points';
+  try {
+    const cfg = readConfig(storedConfig.mechanismYaml, points);
+    selectedSensorIndex = index;
+    window.clearTimeout(formInputTimer);
+    formInputTimer = undefined;
+    applyConfigState(cfg, arrangement);
+  } catch (error) {
+    select.value = previousLayout;
+    syncSensorEditor(storedConfig);
+    toast((error as Error).message);
+  }
+}
+
+element('#sensor-point').addEventListener('change', event => {
+  event.stopPropagation();
+  selectedSensorIndex = Number((event.target as HTMLSelectElement).value);
+  syncSensorEditor(storedConfig);
+});
+element('#sensor-customize').addEventListener('click', () => {
+  applySensorEdit(sensorPositions(storedConfig), selectedSensorIndex);
+});
+element('#sensor-add').addEventListener('click', () => {
+  const points = sensorPositions(storedConfig);
+  let number = points.length + 1;
+  while (points.some(point => point.label === `测点 ${number}`)) number++;
+  const source = points[selectedSensorIndex] ?? { x: 0, y: 0, z: 0 };
+  const y = source.y > 0 ? source.y - storedConfig.height * 0.08 : source.y + storedConfig.height * 0.08;
+  applySensorEdit([...points, { ...source, label: `测点 ${number}`, y }], points.length);
+});
+element('#sensor-remove').addEventListener('click', () => {
+  applySensorEdit(storedConfig.sensorPoints.filter((_, index) => index !== selectedSensorIndex), selectedSensorIndex);
+});
+for (const field of ['label', 'x', 'y', 'z'] as const) {
+  const input = element<HTMLInputElement>(`#sensor-${field}`);
+  input.addEventListener('change', event => {
+    event.stopPropagation();
+    editSelectedSensor({ [field]: field === 'label' ? input.value : input.valueAsNumber });
+  });
+}
+
+function editSelectedSensor(patch: Partial<SensorPoint>): void {
+  applySensorEdit(storedConfig.sensorPoints.map((item, index) =>
+    index === selectedSensorIndex ? { ...item, ...patch } : item), selectedSensorIndex);
+}
+
+type SpatialPane = 'objects' | 'ports' | 'sensors';
+function showSpatialPane(pane: SpatialPane, openPanel = false): void {
+  document.querySelectorAll<HTMLButtonElement>('[data-spatial-tab]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.spatialTab === pane));
+  });
+  document.querySelectorAll<HTMLElement>('[data-spatial-pane]').forEach(section => {
+    section.hidden = section.dataset.spatialPane !== pane;
+  });
+  if (!openPanel) return;
+  if (panelMedia.matches) togglePanel('results', false);
+  togglePanel('settings', true);
+  const section = element('#spatial-editor').closest('details')!;
+  section.open = true;
+  section.scrollIntoView({ block: 'nearest' });
+}
+
+element('#open-spatial-editor').addEventListener('click', () =>
+  showSpatialPane(element('[data-spatial-tab][aria-pressed="true"]').dataset.spatialTab as SpatialPane, true));
+for (const button of document.querySelectorAll<HTMLButtonElement>('[data-spatial-tab]')) {
+  button.addEventListener('click', () => showSpatialPane(button.dataset.spatialTab as SpatialPane));
+}
+scene?.setSpatialSelectionHandler(({ target, id }) => {
+  if (result && element('#settings-panel').hidden) return;
+  if (target === 'object') {
+    if (!editableObjects(storedConfig).some(item => item.id === id)) return;
+    selectedObjectId = id;
+    syncArrangementEditor(storedConfig);
+    showSpatialPane('objects', true);
+  } else if (target === 'sensor') {
+    const index = sensorPositions(storedConfig).findIndex(point => point.label === id);
+    if (index < 0) return;
+    selectedSensorIndex = index;
+    syncSensorEditor(storedConfig);
+    showSpatialPane('sensors', true);
+  } else {
+    showSpatialPane('ports', true);
+    element<HTMLButtonElement>(`[data-place="${target}"]`).focus();
+  }
+});
+
+let placementReturn: HTMLButtonElement | null = null;
+function cancelPlacement(): void {
+  if (!placementReturn) return;
+  scene?.setPlacement(null, () => {});
+  element('#placement-banner').hidden = true;
+  if (panelMedia.matches) {
+    togglePanel('results', false);
+    togglePanel('settings', true);
+  }
+  placementReturn.focus({ preventScroll: true });
+  placementReturn = null;
+}
+element('#cancel-placement').addEventListener('click', cancelPlacement);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && placementReturn) {
+    event.preventDefault();
+    cancelPlacement();
+  }
+});
+
+function setPortPosition(port: 'inlet' | 'outlet', point: SpatialPoint): void {
+  const candidate = portGeometry({
+    ...storedConfig, [`${port}X`]: point.x, [`${port}Y`]: point.y, [`${port}Z`]: point.z,
+  }, port);
+  for (const axis of ['X', 'Y', 'Z'] as const) {
+    if (axis === 'X' && storedConfig.route === 'side' || axis === 'Y' && storedConfig.route !== 'side') continue;
+    const key = axis.toLowerCase() as keyof SpatialPoint;
+    element<HTMLInputElement>(`[name="${port}${axis}"]`).value = String(Number(candidate[key].toFixed(3)));
+  }
+  onFormChanged();
+}
+
+for (const button of document.querySelectorAll<HTMLButtonElement>('[data-center-port]')) {
+  button.addEventListener('click', () => setPortPosition(button.dataset.centerPort as 'inlet' | 'outlet', { x: 0, y: 0, z: 0 }));
+}
+for (const button of document.querySelectorAll<HTMLButtonElement>('[data-place]')) {
+  button.disabled = !scene;
+  button.addEventListener('click', () => {
+    if (!scene) return;
+    flushPendingFormChange();
+    const target = button.dataset.place as 'object' | 'sensor' | 'inlet' | 'outlet';
+    let surface: PlacementSurface;
+    let apply: (point: SpatialPoint) => void;
+    let camera: CameraPreset;
+    let instruction: string;
+    if (target === 'object' || target === 'sensor') {
+      const item = target === 'object'
+        ? arrangement.find(object => object.id === selectedObjectId)
+        : storedConfig.sensorPoints[selectedSensorIndex];
+      if (!item) return;
+      const axis = element<HTMLSelectElement>(`#${target}-placement-plane`).value as keyof SpatialPoint;
+      surface = { axis, mm: item[axis] };
+      camera = axis === 'y' ? 'top' : axis === 'z' ? 'front' : 'side';
+      instruction = `在炉膛内点选新位置 · 保持 ${axis.toUpperCase()} = ${Number(item[axis].toFixed(2))} mm`;
+      apply = target === 'object'
+        ? point => applyArrangementEdit(moveArrangementObject(arrangement, selectedObjectId, point))
+        : editSelectedSensor;
+    } else {
+      const inlet = target === 'inlet';
+      if (storedConfig.route === 'side') {
+        surface = { wall: inlet ? -1 : 1 };
+        camera = 'side';
+        instruction = `点选${inlet ? '左侧进气口' : '右侧出气口'}的新位置`;
+      } else {
+        const bottom = (storedConfig.route === 'bottom') === inlet;
+        surface = { axis: 'y', mm: storedConfig.height / 2 * (bottom ? -1 : 1) };
+        camera = 'top';
+        instruction = `点选${bottom ? '底面' : '顶面'}上的${inlet ? '进气口' : '出气口'}位置`;
+      }
+      apply = point => setPortPosition(target, point);
+    }
+    placementReturn = button;
+    element('#placement-instruction').textContent = instruction;
+    element('#placement-banner').hidden = false;
+    if (panelMedia.matches) togglePanel('settings', false);
+    element<HTMLSelectElement>('#camera-preset').value = camera;
+    scene.setCameraPreset(camera, 'wall' in surface ? surface.wall : 1);
+    scene.setPlacement(surface, point => {
+      if (!point) {
+        element('#placement-instruction').textContent = `${instruction} · 请选择炉体范围内的位置`;
+        return;
+      }
+      cancelPlacement();
+      const round = (mm: number) => Number(mm.toFixed(2));
+      const position = { x: round(point.x), y: round(point.y), z: round(point.z) };
+      if ('axis' in surface) position[surface.axis] = surface.mm;
+      apply(position);
+    });
+  });
+}
 
 // Form events, recipe selection & config import/export
 let formInputTimer: number | undefined;
 element('#config-form').addEventListener('input', ev => {
-  if (!(ev.target instanceof HTMLInputElement) || ev.target.type !== 'number' || ev.target.dataset.arrField) return;
+  if (!(ev.target instanceof HTMLInputElement) || ev.target.type !== 'number'
+    || (!ev.target.name && !ev.target.dataset.segmentKey)) return;
   window.clearTimeout(formInputTimer);
-  formInputTimer = window.setTimeout(() => onFormChanged(), 240);
+  formInputTimer = window.setTimeout(() => {
+    formInputTimer = undefined;
+    onFormChanged(ev);
+  }, 240);
 });
-element('#config-form').addEventListener('change', onFormChanged);
+element('#config-form').addEventListener('change', event => {
+  if ((event.target as HTMLInputElement).closest('#spatial-editor') && !(event.target as HTMLInputElement).name) return;
+  window.clearTimeout(formInputTimer);
+  formInputTimer = undefined;
+  onFormChanged(event);
+});
 element('#run-location').addEventListener('change', event => event.stopPropagation());
 element('#import-mechanism').addEventListener('click', () => element<HTMLInputElement>('#mechanism-file').click());
 element<HTMLInputElement>('#mechanism-file').addEventListener('change', async event => {
@@ -1377,6 +1693,11 @@ element('#defaults').addEventListener('click', () => {
 });
 
 element('#export-config').addEventListener('click', () => {
+  flushPendingFormChange();
+  if (!element('#form-error').hidden) {
+    toast('请先修正工况参数，再保存 JSON');
+    return;
+  }
   const blob = new Blob([JSON.stringify({ config: storedConfig, arrangement, manualHoldHours }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1393,10 +1714,11 @@ element<HTMLInputElement>('#file-input').addEventListener('change', async e => {
     const parsed = JSON.parse(await file.text());
     const cfg = validateConfig(parsed.config ?? parsed);
     const customArr = sanitizeArrangement(parsed.arrangement) ?? undefined;
+    if (parsed.arrangement != null && !customArr) throw new Error('炉内构件数据无效');
     applyConfigState(cfg, customArr, { resetViewOverrides: true, manualHoldHours: restoredHoldHours(parsed.manualHoldHours, cfg) });
     toast('已导入外部工况配置；点击「运行耦合仿真」开始计算');
-  } catch {
-    toast('导入失败：JSON 格式或字段范围不合法');
+  } catch (error) {
+    toast(`导入失败 · ${(error as Error).message}`);
   } finally {
     (e.target as HTMLInputElement).value = '';
   }
@@ -1798,6 +2120,7 @@ if (recipeSelect) recipeSelect.value = initialRecipe?.id ?? '';
 updateFieldAvailability(storedConfig);
 syncSubbars();
 syncArrangementEditor(storedConfig);
+syncSensorEditor(storedConfig);
 updateLabels(storedConfig);
 updateBaselineCount();
 syncPreviewGeometry(storedConfig);

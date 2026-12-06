@@ -1,5 +1,5 @@
 import { generateArrangement, type ArrangementObject } from '../arrangement.ts';
-import { type Config } from '../model.ts';
+import { portGeometry, type Config } from '../model.ts';
 
 export const OWNER_SLOTS = 16;
 
@@ -167,18 +167,23 @@ export function boundaryForRoute(route: Config['route'], config?: Config) {
   if (!config) return base;
   const radius = config.diameter / 2;
   const halfHeight = config.height / 2;
+  const inlet = portGeometry({ ...config, route }, 'inlet');
+  const outlet = portGeometry({ ...config, route }, 'outlet');
   if (route === 'side') {
     return {
       ...base,
-      inletA: fraction(config.inletY, halfHeight, config.height), inletB: fraction(config.inletZ, radius, config.diameter),
-      outletA: fraction(config.outletY, halfHeight, config.height), outletB: fraction(config.outletZ, radius, config.diameter),
-      inletRadiusA: 0.24, inletRadiusB: 0.15, outletRadiusA: 0.24, outletRadiusB: 0.15,
+      inletA: fraction(inlet.y, halfHeight, config.height), inletB: fraction(inlet.z, radius, config.diameter),
+      outletA: fraction(outlet.y, halfHeight, config.height), outletB: fraction(outlet.z, radius, config.diameter),
+      inletRadiusA: inlet.halfY / config.height, inletRadiusB: inlet.halfZ / config.diameter,
+      outletRadiusA: outlet.halfY / config.height, outletRadiusB: outlet.halfZ / config.diameter,
+      rectangular: true,
     };
   }
   return {
     ...base,
-    inletA: fraction(config.inletX, radius, config.diameter), inletB: fraction(config.inletZ, radius, config.diameter),
-    outletA: fraction(config.outletX, radius, config.diameter), outletB: fraction(config.outletZ, radius, config.diameter),
-    inletRadiusA: 0.16, inletRadiusB: 0.16, outletRadiusA: 0.16, outletRadiusB: 0.16,
+    inletA: fraction(inlet.x, radius, config.diameter), inletB: fraction(inlet.z, radius, config.diameter),
+    outletA: fraction(outlet.x, radius, config.diameter), outletB: fraction(outlet.z, radius, config.diameter),
+    inletRadiusA: inlet.halfZ / config.diameter, inletRadiusB: inlet.halfZ / config.diameter,
+    outletRadiusA: outlet.halfZ / config.diameter, outletRadiusB: outlet.halfZ / config.diameter,
   };
 }

@@ -11,7 +11,7 @@ Route = Literal["bottom", "top", "side"]
 Gas = Literal["methane", "propane", "argon"]
 Carrier = Literal["nitrogen", "hydrogen", "argon"]
 HeatingMode = Literal["resistance", "induction", "ecvi"]
-SensorLayout = Literal["none", "wall", "load", "distributed", "custom"]
+SensorLayout = Literal["none", "wall", "load", "distributed", "custom", "points"]
 SolverMode = Literal["auto", "axisymmetric", "3d"]
 GridResolution = Literal["fast", "standard", "fine"]
 KineticScaleSource = Literal["nominal", "manual", "calibrated"]
@@ -30,6 +30,20 @@ class ProcessSegment(BaseModel):
     ramp: bool = False
     flip: bool = False
     stripDepthMm: float = Field(default=0.0, ge=0.0, le=25.0)
+
+
+class SensorPoint(BaseModel):
+    label: str = Field(min_length=1, max_length=24)
+    x: float = Field(ge=-700, le=700)
+    y: float = Field(ge=-1000, le=1000)
+    z: float = Field(ge=-700, le=700)
+
+    @model_validator(mode="after")
+    def check_label(self) -> "SensorPoint":
+        self.label = self.label.strip()
+        if not self.label or any(ord(char) < 32 or ord(char) == 127 for char in self.label):
+            raise ValueError("测点名称须为 1–24 个可显示字符")
+        return self
 
 
 class Config(BaseModel):
@@ -77,11 +91,14 @@ class Config(BaseModel):
     coilFrequency: float = Field(default=20.0, ge=1.0, le=100.0)
     electrodeCurrent: float = Field(default=80.0, ge=0.0, le=500.0)
     sensorLayout: SensorLayout = "wall"
+    sensorPoints: list[SensorPoint] = Field(default_factory=list, max_length=24)
     # Axisymmetric radial port positions [mm]. Zero keeps the default central nozzle;
     # positive values represent an annular port centered at that radius. These are
     # primarily needed for small literature reactors with side/annular feed channels.
     inletRadiusMm: float = Field(default=0.0, ge=0.0, le=700.0)
     outletRadiusMm: float = Field(default=0.0, ge=0.0, le=700.0)
+    inletOpeningMm: float = Field(default=0.0, ge=0.0, le=700.0)
+    outletOpeningMm: float = Field(default=0.0, ge=0.0, le=700.0)
     inletX: float = Field(default=0.0, ge=-700.0, le=700.0)
     inletY: float = Field(default=0.0, ge=-1000.0, le=1000.0)
     inletZ: float = Field(default=0.0, ge=-700.0, le=700.0)
@@ -130,6 +147,12 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def validate_loading_height(self) -> "Config":
+        if len({point.label for point in self.sensorPoints}) != len(self.sensorPoints):
+            raise ValueError("测点名称须唯一")
+        if self.sensorLayout == "points":
+            for point in self.sensorPoints:
+                if math.hypot(point.x, point.z) > self.diameter / 2 or abs(point.y) > self.height / 2:
+                    raise ValueError(f"测点「{point.label}」超出炉膛")
         if self.mechanismYaml and self.gas == "argon":
             raise ValueError("导入气相机理需要甲烷或丙烷进料")
         if self.couplingMode == "two-scale" and (self.layout not in ("stack", "single") or self.schedule or self.feltMesh):
@@ -162,7 +185,10 @@ class Config(BaseModel):
             raise ValueError("初始密度相对纤维骨架密度过高，初始孔隙率必须至少保留 8%")
         if not self.feltMesh and loading_height(self) * 100.0 > self.height * 82.0:
             raise ValueError("装填高度超出炉膛有效区域，请减少层数、厚度或层间距")
-        if self.solverMode == "axisymmetric" and any(abs(v) > 1.0e-9 for v in (self.inletX, self.inletZ, self.outletX, self.outletZ)):
+        max_opening = min(self.diameter, self.height) / 2 if self.route == "side" else self.diameter / 2
+        if max(self.inletOpeningMm, self.outletOpeningMm) > max_opening:
+            raise ValueError(f"端口开口尺寸不能超过 {max_opening:g} mm")
+        if self.solverMode == "axisymmetric" and (self.route == "side" or any(abs(v) > 1.0e-9 for v in (self.inletX, self.inletZ, self.outletX, self.outletZ))):
             raise ValueError("偏心进出气口不能用轴对称求解表示，请使用自动或全三维求解")
         if self.layout == "tube" and not self.feltMesh:
             outer = self.diameter * self.loadingDiameter / 100.0
@@ -175,6 +201,7 @@ class ArrangementObject(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     id: str
+    label: Optional[str] = Field(default=None, max_length=40)
     kind: Literal["felt", "tray", "post", "baffle", "heater-tube", "coil", "electrode"]
     shape: Literal["cylinder", "annulus", "box", "grate-disc", "grate-box"]
     role: Literal["porous", "solid", "heater", "electrode"]
