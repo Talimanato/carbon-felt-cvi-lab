@@ -69,10 +69,11 @@ def test_process_ramp_and_boundary_changes_land_on_exact_times():
     )
     steps = process_steps(cfg)
     assert cfg.hours == 8
-    assert [step.start for step in steps] == [0, 1, 2, 4, 6, 8]
-    assert [step.config.temperature for step in steps] == [900, 1000, 1050, 1050, 1050, 1050]
-    assert [step.config.pressure for step in steps] == [10, 10, 20, 20, 20, 20]
-    assert [step.config.flow for step in steps] == [1, 1, 3, 3, 3, 3]
+    assert [step.start for step in steps] == [0, 1, 2, 2, 4, 6, 8]
+    assert [step.config.temperature for step in steps] == [900, 1000, 1100, 1050, 1050, 1050, 1050]
+    assert [step.config.pressure for step in steps] == [10, 10, 10, 20, 20, 20, 20]
+    assert [step.config.flow for step in steps] == [1, 1, 1, 3, 3, 3, 3]
+    assert steps[2].ramp_endpoint and steps[2].end == steps[2].start
 
 
 def test_schedule_rejects_overridden_sweep_parameters():
