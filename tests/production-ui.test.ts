@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import { PROCESS_RECIPES, simulate, validateConfig } from '../src/model.ts';
 import { escapeHtml } from '../src/ui/dom.ts';
 import { generateEngineeringReportHtml } from '../src/ui/report.ts';
+import { stagePosition } from '../src/stage-time.ts';
+
+test('process jumps use the left limit before the boundary and the right limit at the boundary', () => {
+  const times = [0, 1, 1, 3];
+  assert.equal(stagePosition(times, 0.75), 0.75);
+  assert.equal(stagePosition(times, 1), 2);
+  assert.equal(stagePosition(times, 2), 2.5);
+});
 
 test('escapeHtml safely neutralizes HTML injection characters', () => {
   const dirty = `<script>alert("xss")</script>'&"`;

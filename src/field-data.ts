@@ -1,5 +1,6 @@
 import type { Simulation, VoxelFields } from './model';
 import { sampleVoxelTrilinear } from './scene';
+import { stagePosition } from './stage-time';
 
 export const FIELD_LABELS = {
   density: '密度 (g/cm³)',
@@ -15,13 +16,13 @@ export type Point = [number, number, number];
 function atTime(stages: Float32Array[] | undefined, times: number[] | undefined, hour: number, duration: number): Float32Array | undefined {
   if (!stages?.length) return undefined;
   if (stages.length === 1 || duration <= 0) return stages[0];
-  const stageTime = (i: number) => times?.length === stages.length ? times[i] : duration * i / (stages.length - 1);
-  let upper = stages.findIndex((_, i) => stageTime(i) >= hour);
-  if (upper < 0) upper = stages.length - 1;
-  const lower = Math.max(0, upper - 1);
-  const alpha = Math.min(1, Math.max(0, (hour - stageTime(lower)) / (stageTime(upper) - stageTime(lower) || 1)));
+  const position = times?.length === stages.length
+    ? stagePosition(times, hour)
+    : Math.min(1, Math.max(0, hour / duration)) * (stages.length - 1);
+  const lower = Math.floor(position);
+  const upper = Math.ceil(position);
+  const alpha = position - lower;
   if (alpha === 0) return stages[lower];
-  if (alpha === 1) return stages[upper];
   return stages[lower].map((value, i) => value + alpha * (stages[upper][i] - value));
 }
 
