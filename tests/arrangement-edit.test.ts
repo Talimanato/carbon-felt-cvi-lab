@@ -23,6 +23,9 @@ test('oversized custom pieces are resized instead of being silently clipped by t
   assert.ok((resized.diameter ?? 0) <= small.diameter);
   assert.ok(Math.hypot(resized.x, resized.z) + (resized.diameter ?? 0) / 2 <= small.diameter / 2);
   assert.ok(result.issues.some(issue => issue.message.includes('缩放')));
+  const restored = constrainArrangement(moved, { ...DEFAULT, diameter: 1300 }).objects.find(item => item.id === felt.id)!;
+  assert.equal(restored.diameter, 1200);
+  assert.equal(moved.find(item => item.id === felt.id)!.x, 500);
 });
 
 

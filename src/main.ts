@@ -139,7 +139,6 @@ let formRevision = 0;
 let simRunCounter = 0;
 let activeSimAbort: AbortController | null = null;
 let activeSweepAbort: AbortController | null = null;
-let arrangementBasis = arrangementKey(storedConfig);
 let selectedObjectId = arrangement.find(item => item.role === 'porous')?.id ?? arrangement[0]?.id ?? '';
 let selectedSensorIndex = 0;
 
@@ -392,7 +391,7 @@ function editableObjects(config: Config): ArrangementObject[] {
     && (!config.feltMesh.length || (item.role !== 'porous' && item.kind !== 'tray' && item.kind !== 'post')));
 }
 
-function syncArrangementEditor(config: Config, notices: string[] = []): void {
+function syncArrangementEditor(config: Config): void {
   const sel = element<HTMLSelectElement>('#arrangement-object');
   const objects = editableObjects(config);
   sel.innerHTML = objects
@@ -446,7 +445,7 @@ function syncArrangementEditor(config: Config, notices: string[] = []): void {
   }
 
   const { issues } = constrainArrangement(arrangement, config);
-  element('#arrangement-issues').textContent = [...new Set([...notices, ...issues.map(i => i.message)])].join('；');
+  element('#arrangement-issues').textContent = [...new Set(issues.map(i => i.message))].join('；');
   scene?.setSelectedObject(selectedObjectId);
 }
 
@@ -1012,7 +1011,6 @@ function applyConfigState(
   clearCurrentResultForConfigChange();
   storedConfig = cfg;
   manualHoldHours = restoredHoldHours(opts?.manualHoldHours ?? manualHoldHours, cfg);
-  arrangementBasis = arrangementKey(cfg);
   arrangement = arr ? arr : generateArrangement(cfg);
   dirty = true;
   element('#form-error').hidden = true;
@@ -1054,18 +1052,13 @@ function onFormChanged(ev?: Event): void {
   try {
     const cfg = readConfig();
     const followsPreset = arrangementFollowsPreset(storedConfig);
-    const newArrKey = arrangementKey(cfg);
-    if (newArrKey !== arrangementBasis && followsPreset) {
-      arrangementBasis = newArrKey;
+    if (arrangementKey(cfg) !== arrangementKey(storedConfig) && followsPreset) {
       arrangement = generateArrangement(cfg);
-      syncArrangementEditor(cfg);
     }
     if (JSON.stringify(cfg) !== JSON.stringify(storedConfig)) clearCurrentResultForConfigChange();
     const prevHeating = storedConfig.heatingMode;
     storedConfig = cfg;
-    const constrained = constrainArrangement(arrangement, cfg);
-    arrangement = constrained.objects;
-    syncArrangementEditor(cfg, constrained.issues.map(issue => issue.message));
+    syncArrangementEditor(cfg);
     syncSensorEditor(cfg);
     if (cfg.heatingMode !== prevHeating) {
       emView = cfg.heatingMode === 'ecvi' ? 'j' : 'b';
@@ -1272,9 +1265,8 @@ function applyArrangementEdit(next: ArrangementObject[]): void {
   cancelPlacement();
   formRevision++;
   clearCurrentResultForConfigChange();
-  const { objects, issues } = constrainArrangement(next, storedConfig);
-  arrangement = objects;
-  syncArrangementEditor(storedConfig, issues.map(issue => issue.message));
+  arrangement = next;
+  syncArrangementEditor(storedConfig);
   dirty = true;
   syncPreviewGeometry(storedConfig);
   updateFrame();
@@ -1307,7 +1299,6 @@ document.querySelectorAll<HTMLInputElement>('[data-arr-field]').forEach(input =>
   });
 });
 element('#arrangement-reset').addEventListener('click', () => {
-  arrangementBasis = arrangementKey(storedConfig);
   applyArrangementEdit(generateArrangement(storedConfig));
   toast('已按当前预设重建内部碳毡与工装排布');
 });
@@ -1485,11 +1476,14 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-place]'
         : storedConfig.sensorPoints[selectedSensorIndex];
       if (!item) return;
       const axis = element<HTMLSelectElement>(`#${target}-placement-plane`).value as keyof SpatialPoint;
-      surface = { axis, mm: item[axis] };
+      const effective = target === 'object'
+        ? effectiveArrangementFor(storedConfig).find(object => object.id === selectedObjectId) ?? item
+        : item;
+      surface = { axis, mm: effective[axis] };
       camera = axis === 'y' ? 'top' : axis === 'z' ? 'front' : 'side';
-      instruction = `在炉膛内点选新位置 · 保持 ${axis.toUpperCase()} = ${Number(item[axis].toFixed(2))} mm`;
+      instruction = `在炉膛内点选新位置 · 保持 ${axis.toUpperCase()} = ${Number(effective[axis].toFixed(2))} mm`;
       apply = target === 'object'
-        ? point => applyArrangementEdit(moveArrangementObject(arrangement, selectedObjectId, point))
+        ? point => applyArrangementEdit(moveArrangementObject(arrangement, selectedObjectId, { ...point, [axis]: item[axis] }))
         : editSelectedSensor;
     } else {
       const inlet = target === 'inlet';
