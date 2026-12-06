@@ -1,11 +1,12 @@
 import type { Config } from '../model.ts';
-import { boundaryCoordinates, type FlowBoundary } from './lbm.ts';
+import { boundaryPorts, type FlowBoundary } from './lbm.ts';
 
 export interface TransportGrid {
   nx: number;
   ny: number;
   nz: number;
   solid: Uint8Array;
+  solidFraction?: Uint8Array;
   porous: Uint8Array;
   velocity: ArrayLike<number>;
 }
@@ -61,8 +62,7 @@ export function solveSpeciesTransport(
   const concentration = new Float32Array(count);
   const next = new Float32Array(count);
   const dt = 0.18;
-  const inlet = boundaryCoordinates(grid, boundary, true);
-  const outlet = boundaryCoordinates(grid, boundary, false);
+  const { inlet, outlet } = boundaryPorts(grid, boundary);
 
   const applyBoundary = (field: Float32Array): void => {
     for (const [x, y, z] of inlet) {
