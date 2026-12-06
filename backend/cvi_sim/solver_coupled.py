@@ -1060,6 +1060,8 @@ def run_simulation(
             if two_scale:
                 sub_diagnostics[-1]["carbonEfficiency"] = stage_species.carbon_efficiency * 100.0
             break
+        if stage.ramp_endpoint:
+            continue
 
         # Sub-step integration of densification over dt_macro_s with adaptive S_v(eps) feedback
         n_sub = 12
@@ -1146,7 +1148,8 @@ def run_simulation(
                 "meanSubgridEffectiveness": float(np.mean((spec_res.effectiveness if spec_res.effectiveness is not None else np.ones_like(spec_res.thiele))[porous_mask])) if np.any(porous_mask) else 1.0,
             })
 
-        if stages[step_idx + 1].discontinuity:
+        next_stage = stages[step_idx + 1]
+        if next_stage.discontinuity:
             # Bracket a process jump with left and right limits at the same hour.
             # The previous process conditions stay in effect up to the operation.
             record_stage(stage.end, micro_sub, em_res, flow_prev, therm_res, stage_species,
