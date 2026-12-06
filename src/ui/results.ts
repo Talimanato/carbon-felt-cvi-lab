@@ -9,6 +9,7 @@ import {
   type SweepResult,
 } from '../model';
 import { escapeHtml, icon } from './dom';
+import { stagePosition } from '../stage-time';
 
 export interface SweepFormState {
   parameter: string;
@@ -131,7 +132,12 @@ export function profileChart(result: Simulation, frameIndex: number): string {
   if (!profiles || profiles.length === 0) {
     return `<div class="compare-empty"><p>当前计算核（${result.engine === 'worker-reduced' ? '离线精简核' : '无剖面输出'}）未返回单层厚向结壳剖面，请连接 Python FVM 后端运行。</p></div>`;
   }
-  const idx = Math.min(profiles.length - 1, Math.max(0, Math.round((frameIndex / 60) * (profiles.length - 1))));
+  const times = result.voxel?.stageTimes;
+  const hour = result.frames[frameIndex]?.time ?? result.config.hours;
+  const position = times?.length === profiles.length
+    ? stagePosition(times, hour)
+    : Math.min(1, Math.max(0, frameIndex / 60)) * (profiles.length - 1);
+  const idx = Math.round(position);
   const prof = profiles[idx];
   if (prof.positions.length < 2) {
     return `<div class="compare-empty"><p>网格分辨率偏粗，可将“网格密度”调至标准或精细以查看单层表面-芯部厚度梯度。</p></div>`;
