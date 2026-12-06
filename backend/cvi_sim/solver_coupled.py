@@ -970,9 +970,11 @@ def run_simulation(
             profile_rate = np.zeros_like(rho_felt_kg)
             for preform, rate in zip(preforms, preform_rates(config, preforms, eps0)):
                 profile_rate[preform.mask] = preform.project(rate)
+            total_c_rate = float(np.sum(profile_rate * felt_vol)) / M_CARBON
             stage_species = replace(
                 spec_res, r_c=profile_rate * grid.porous_frac / M_CARBON,
-                total_c_rate=float(np.sum(profile_rate * felt_vol)) / M_CARBON,
+                total_c_rate=total_c_rate,
+                carbon_efficiency=total_c_rate / max(spec_res.inlet_c_flux, 1e-20),
             )
         rate_factor = M_CARBON * 1000.0
         outlet_rate = spec_res.outlet_c_flux
@@ -997,7 +999,7 @@ def run_simulation(
                 "pressureDropPa": flow_prev.pressure_drop_pa,
                 "massImbalance": flow_prev.mass_imbalance,
                 "reynolds": flow_prev.reynolds_number,
-                "carbonEfficiency": spec_res.carbon_efficiency * 100.0,
+                "carbonEfficiency": stage_species.carbon_efficiency * 100.0,
                 "meanThiele": float(np.mean(th_p)) if th_p.size else 0.0,
                 "maxThiele": float(np.max(th_p)) if th_p.size else 0.0,
                 "feltMeanTempC": therm_res.felt_mean_c,
@@ -1129,7 +1131,10 @@ def run_simulation(
                 "pressureDropPa": flow_prev.pressure_drop_pa,
                 "massImbalance": flow_prev.mass_imbalance,
                 "reynolds": flow_prev.reynolds_number,
-                "carbonEfficiency": spec_res.carbon_efficiency * 100.0,
+                "carbonEfficiency": (
+                    step_mass_g / max(inlet_c_rate_g_s * dt_sub, 1e-20)
+                    if two_scale and dt_sub > 0 else stage_species.carbon_efficiency
+                ) * 100.0,
                 "meanThiele": float(np.mean(th_p)) if th_p.size else 0.0,
                 "maxThiele": float(np.max(th_p)) if th_p.size else 0.0,
                 "feltMeanTempC": therm_res.felt_mean_c,
