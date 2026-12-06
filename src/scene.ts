@@ -989,7 +989,6 @@ export class FurnaceScene {
 
   setLoading(config: Config, _cells: Cell[], arrangement: ArrangementObject[] = []): void {
     this.config = { ...config };
-    this.emView = config.heatingMode === 'ecvi' ? 'j' : 'b';
     this.clearGroup(this.shellGroup);
     this.clearGroup(this.hardwareGroup);
     this.clearGroup(this.porousGroup);
