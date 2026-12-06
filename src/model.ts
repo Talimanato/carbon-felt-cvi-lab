@@ -8,7 +8,15 @@ export type Layout = keyof typeof LAYOUT_NAMES;
 export type Route = 'bottom' | 'top' | 'side';
 export type Gas = 'methane' | 'propane' | 'argon';
 export type HeatingMode = 'resistance' | 'induction' | 'ecvi';
-export type SensorLayout = 'none' | 'wall' | 'load' | 'distributed' | 'custom';
+export type SensorLayout = 'none' | 'wall' | 'load' | 'distributed' | 'custom' | 'points';
+export const MAX_SENSOR_POINTS = 24;
+
+export interface SensorPoint {
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+}
 export type SolverMode = 'auto' | 'axisymmetric' | '3d';
 export type GridResolution = 'fast' | 'standard' | 'fine';
 export type KineticScaleSource = 'nominal' | 'manual' | 'calibrated';
@@ -63,6 +71,11 @@ export interface Config {
   coilFrequency: number;
   electrodeCurrent: number;
   sensorLayout: SensorLayout;
+  sensorPoints: SensorPoint[];
+  inletOpeningMm: number;
+  outletOpeningMm: number;
+  inletRadiusMm: number;
+  outletRadiusMm: number;
   inletX: number; inletY: number; inletZ: number;
   outletX: number; outletY: number; outletZ: number;
   sensor1X: number; sensor1Y: number; sensor1Z: number;
@@ -403,7 +416,8 @@ export const DEFAULT: Config = {
   temperature: 1050, pressure: 10, hours: 60, schedule: [], feltMesh: [],
   gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance', radiationMode: 'default',
   coilCurrent: 350, coilFrequency: 20, electrodeCurrent: 80,
-  sensorLayout: 'wall', sensorAccuracy: 2,
+  sensorLayout: 'wall', sensorPoints: [], sensorAccuracy: 2,
+  inletOpeningMm: 0, outletOpeningMm: 0, inletRadiusMm: 0, outletRadiusMm: 0,
   inletX: 0, inletY: 0, inletZ: 0, outletX: 0, outletY: 0, outletZ: 0,
   sensor1X: 234, sensor1Y: 0, sensor1Z: 0,
   sensor2X: 0, sensor2Y: 0, sensor2Z: 0,
@@ -525,6 +539,7 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   diffusivityRadial: [0.05, 3], diffusivityAxial: [0.05, 3],
   inletX: [-700, 700], inletY: [-1000, 1000], inletZ: [-700, 700],
   outletX: [-700, 700], outletY: [-1000, 1000], outletZ: [-700, 700],
+  inletOpeningMm: [0, 700], outletOpeningMm: [0, 700], inletRadiusMm: [0, 700], outletRadiusMm: [0, 700],
   sensor1X: [-700, 700], sensor1Y: [-1000, 1000], sensor1Z: [-700, 700],
   sensor2X: [-700, 700], sensor2Y: [-1000, 1000], sensor2Z: [-700, 700],
   sensor3X: [-700, 700], sensor3Y: [-1000, 1000], sensor3Z: [-700, 700],
@@ -582,7 +597,7 @@ export function validateConfig(value: unknown): Config {
     || !['resistance', 'induction', 'ecvi'].includes(config.heatingMode)
     || !['default', 'surface'].includes(config.radiationMode)
     || !['coupled', 'two-scale'].includes(config.couplingMode)
-    || !['none', 'wall', 'load', 'distributed', 'custom'].includes(config.sensorLayout)
+    || !['none', 'wall', 'load', 'distributed', 'custom', 'points'].includes(config.sensorLayout)
     || !['auto', 'axisymmetric', '3d'].includes(config.solverMode)
     || !['fast', 'standard', 'fine'].includes(config.gridResolution)
     || !['nominal', 'manual', 'calibrated'].includes(config.kineticScaleSource)) {
@@ -599,6 +614,32 @@ export function validateConfig(value: unknown): Config {
     const outer = config.diameter * config.loadingDiameter / 100;
     if (outer - 2 * config.thickness < 20) throw new Error('竖直圆筒壁厚过大，内径必须至少保留 20 mm');
   }
+  if (config.solverMode === 'axisymmetric' && (config.route === 'side'
+    || [config.inletX, config.inletZ, config.outletX, config.outletZ].some(value => Math.abs(value) > 1e-9))) {
+    throw new Error('侧壁或偏心端口需要自动或全三维求解');
+  }
+  const maxOpening = config.route === 'side' ? Math.min(config.diameter, config.height) / 2 : config.diameter / 2;
+  for (const port of ['inlet', 'outlet'] as const) {
+    if (config[`${port}OpeningMm`] > maxOpening) throw new Error(`${port === 'inlet' ? '进气口' : '出气口'}开口尺寸不能超过 ${maxOpening} mm`);
+  }
+  if (!Array.isArray(config.sensorPoints) || config.sensorPoints.length > MAX_SENSOR_POINTS) {
+    throw new Error(`自定义测点最多 ${MAX_SENSOR_POINTS} 个`);
+  }
+  const labels = new Set<string>();
+  config.sensorPoints = config.sensorPoints.map(point => {
+    const label = typeof point?.label === 'string' ? point.label.trim() : '';
+    if (!label || [...label].length > 24 || /[\u0000-\u001f\u007f]/.test(label) || labels.has(label)) {
+      throw new Error('测点名称须唯一，且为 1–24 个可显示字符');
+    }
+    const { x, y, z } = point;
+    if (![x, y, z].every(Number.isFinite)) throw new Error('请填写测点的三个坐标');
+    if (Math.abs(x) > 700 || Math.abs(y) > 1000 || Math.abs(z) > 700) throw new Error('测点坐标超出工作台允许范围');
+    if (config.sensorLayout === 'points' && (Math.hypot(x, z) > config.diameter / 2 || Math.abs(y) > config.height / 2)) {
+      throw new Error(`测点「${label}」超出炉膛，请移动测点或调整炉体尺寸`);
+    }
+    labels.add(label);
+    return { label, x, y, z };
+  });
   return config;
 }
 
@@ -610,6 +651,52 @@ export function loadingHeight(config: Config): number {
   if (config.layout === 'tube') return config.tubeHeight;
   const count = layerCount(config);
   return count * config.thickness + (count - 1) * config.gap;
+}
+
+export function sensorPositions(config: Config): SensorPoint[] {
+  const { sensorLayout: layout } = config;
+  if (layout === 'points') return config.sensorPoints;
+  if (layout === 'custom') {
+    return [
+      { label: '自定义1', x: config.sensor1X, y: config.sensor1Y, z: config.sensor1Z },
+      { label: '自定义2', x: config.sensor2X, y: config.sensor2Y, z: config.sensor2Z },
+      { label: '自定义3', x: config.sensor3X, y: config.sensor3Y, z: config.sensor3Z },
+    ];
+  }
+  const points: SensorPoint[] = [];
+  const offsets = [-0.34, 0, 0.34];
+  if (layout === 'wall' || layout === 'distributed') {
+    offsets.forEach((offset, index) =>
+      points.push({ label: `壁面${index + 1}`, x: config.diameter * 0.39, y: offset * config.height, z: 0 }));
+  }
+  if (layout === 'load' || layout === 'distributed') {
+    offsets.forEach((offset, index) =>
+      points.push({ label: `装填${index + 1}`, x: 0, y: offset * loadingHeight(config), z: 0 }));
+  }
+  return points;
+}
+
+export function portGeometry(config: Config, port: 'inlet' | 'outlet') {
+  const radius = config.diameter / 2;
+  const halfHeight = config.height / 2;
+  const opening = config[`${port}OpeningMm`];
+  const clamp = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value));
+  if (config.route === 'side') {
+    const halfY = opening || 0.30 * config.height;
+    const halfZ = opening || 0.26 * radius;
+    const y = clamp(config[`${port}Y`], halfHeight - halfY);
+    const z = clamp(config[`${port}Z`], radius - halfZ);
+    const sign = port === 'inlet' ? -1 : 1;
+    return { x: sign * Math.sqrt(Math.max(0, radius ** 2 - z ** 2)), y, z, halfY, halfZ, sign, ring: 0 };
+  }
+  const halfZ = opening || 0.24 * radius;
+  const x = config[`${port}X`];
+  const z = config[`${port}Z`];
+  const distance = Math.hypot(x, z);
+  const scale = distance ? Math.min(1, (radius - halfZ) / distance) : 1;
+  const sign = (config.route === 'bottom') === (port === 'inlet') ? -1 : 1;
+  const ring = !opening && !distance && config.solverMode === 'axisymmetric' ? config[`${port}RadiusMm`] : 0;
+  return { x: x * scale, y: sign * halfHeight, z: z * scale, halfY: 0, halfZ, sign, ring };
 }
 
 export function isRack(config: Config): boolean {

@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LatticeBoltzmannFlow, type FlowBoundary } from '../src/physics/lbm.ts';
+import { boundaryCoordinates, LatticeBoltzmannFlow, type FlowBoundary } from '../src/physics/lbm.ts';
+import { createSensorReadings } from '../src/physics/sensors.ts';
 import { normalizeVelocityForTransport, precursorInletValue, solveSpeciesTransport } from '../src/physics/transport.ts';
 import { boundaryForRoute, voxelizeFurnace } from '../src/physics/voxelize.ts';
-import { DEFAULT } from '../src/model.ts';
+import { DEFAULT, portGeometry, sensorPositions, validateConfig } from '../src/model.ts';
 
 function flowField(steps = 80) {
   const grid = voxelizeFurnace(DEFAULT, 18, 28, 18);
@@ -45,4 +46,47 @@ test('zero-precursor atmospheres produce a zero species field', () => {
   });
   assert.equal(result.mean, 0);
   assert.equal(result.porousMean, 0);
+});
+
+test('end-face inlet and outlet use independent circular openings on opposite planes', () => {
+  const config = validateConfig({ ...DEFAULT, route: 'top', inletX: 290, inletOpeningMm: 100,
+    outletZ: -75, outletOpeningMm: 40 });
+  const grid = voxelizeFurnace(config, 30, 30, 30, []);
+  const boundary = boundaryForRoute(config.route, config);
+  const inlet = boundaryCoordinates(grid, boundary, true);
+  const outlet = boundaryCoordinates(grid, boundary, false);
+  assert.equal(portGeometry(config, 'inlet').x, 200);
+  assert.ok(inlet.length > outlet.length && outlet.length > 0);
+  assert.ok(inlet.every(([x, y, z]) => y === 29 && Math.hypot(x * 20 + 10 - 500, z * 20 + 10 - 300) <= 100));
+  assert.ok(outlet.every(([x, y, z]) => y === 0 && Math.hypot(x * 20 + 10 - 300, z * 20 + 10 - 225) <= 40));
+});
+
+test('side ports use a rectangular projected window at the cylinder wall', () => {
+  const config = validateConfig({ ...DEFAULT, route: 'side', inletY: 440, inletZ: 290, inletOpeningMm: 80 });
+  const grid = voxelizeFurnace(config, 30, 45, 30, []);
+  const points = boundaryCoordinates(grid, boundaryForRoute(config.route, config), true);
+  assert.equal(portGeometry(config, 'inlet').y, 370);
+  assert.equal(portGeometry(config, 'inlet').z, 220);
+  assert.equal(points.length, 64);
+  for (const [x, y, z] of points) {
+    assert.ok(y >= 37 && z >= 22);
+    const offset = (z * grid.ny + y) * grid.nx;
+    assert.ok(grid.solid.slice(offset, offset + x).every(Boolean));
+    assert.equal(grid.solid[offset + x], 0);
+  }
+});
+
+test('named points round-trip and sample their edited voxel offline', () => {
+  const point = { label: '芯部', x: -70, y: 40, z: 25 };
+  const source = { ...DEFAULT, sensorLayout: 'points', sensorPoints: [point] };
+  const config = validateConfig(JSON.parse(JSON.stringify(source)));
+  const grid = voxelizeFurnace(config, 12, 18, 12, []);
+  const cells = grid.solid.length;
+  const temperature = Float32Array.from({ length: cells }, (_, i) => i);
+  const [reading] = createSensorReadings(config, grid, new Float32Array(cells * 3), new Float32Array(cells), temperature);
+  assert.deepEqual(sensorPositions(config), [point]);
+  assert.equal(reading.label, point.label);
+  assert.equal(reading.truth, (6 * 18 + 9) * 12 + 4);
+  assert.throws(() => validateConfig({ ...source, sensorPoints: [point, { ...point, label: ' 芯部 ' }] }), /名称须唯一/);
+  assert.throws(() => validateConfig({ ...source, sensorPoints: [{ ...point, x: 300 }] }), /超出炉膛/);
 });

@@ -1,4 +1,4 @@
-import { loadingHeight, type Config, type SensorReading } from '../model.ts';
+import { sensorPositions, type Config, type SensorReading } from '../model.ts';
 import type { VoxelGrid } from './voxelize.ts';
 
 function index(nx: number, ny: number, x: number, y: number, z: number): number {
@@ -12,25 +12,8 @@ function deterministicNoise(seed: number): number {
 // Virtual measurements: position selects which voxel is sampled; accuracy creates a bounded,
 // deterministic reading error. Sensor noise never alters the underlying physical fields.
 export function createSensorReadings(config: Config, grid: VoxelGrid, velocity: Float32Array, concentration: Float32Array, temperature: Float32Array): SensorReading[] {
-  if (config.sensorLayout === 'none') return [];
   const radius = config.diameter / 2;
-  const positions: { label: string; x: number; y: number; z: number }[] = [];
-  const loadHeight = loadingHeight(config);
-  const wallYs = [-0.34, 0, 0.34].map(fraction => fraction * config.height);
-  const loadYs = [-0.34, 0, 0.34].map(fraction => fraction * loadHeight);
-  if (config.sensorLayout === 'wall' || config.sensorLayout === 'distributed') {
-    wallYs.forEach((y, index) => positions.push({ label: '壁面' + (index + 1), x: radius * 0.78, y, z: 0 }));
-  }
-  if (config.sensorLayout === 'load' || config.sensorLayout === 'distributed') {
-    loadYs.forEach((y, index) => positions.push({ label: '装填' + (index + 1), x: 0, y, z: 0 }));
-  }
-  if (config.sensorLayout === 'custom') {
-    positions.push(
-      { label: '自定义1', x: config.sensor1X, y: config.sensor1Y, z: config.sensor1Z },
-      { label: '自定义2', x: config.sensor2X, y: config.sensor2Y, z: config.sensor2Z },
-      { label: '自定义3', x: config.sensor3X, y: config.sensor3Y, z: config.sensor3Z },
-    );
-  }
+  const positions = sensorPositions(config);
   const readings: SensorReading[] = [];
   for (const [positionIndex, position] of positions.entries()) {
     const x = Math.max(0, Math.min(grid.nx - 1, Math.floor((position.x + radius) / grid.dx)));

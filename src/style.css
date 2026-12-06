@@ -292,6 +292,21 @@ button.active, .top-actions button[aria-expanded=true] { background: var(--activ
 .arrangement-editor { display: grid; gap: 10px; }
 .arrangement-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .arrangement-editor .text-button { justify-self: start; }
+.spatial-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-bottom: 8px; }
+.spatial-tabs button { min-height: 36px; padding: 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--control); font-size: 12px; }
+.spatial-tabs button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--active); }
+.spatial-controls, .spatial-placement-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.spatial-controls { grid-template-columns: 1fr; }
+.spatial-placement-controls .text-button { margin-bottom: 8px; }
+.spatial-port { padding: 8px; margin: 9px 0; min-width: 0; border: 1px solid var(--line); border-radius: 8px; }
+.spatial-port legend { padding-inline: 4px; font-size: 12px; }
+.spatial-port .study-actions, #sensor-position .field-grid + .spatial-placement-controls { margin-top: 8px; }
+.spatial-shortcut { position: absolute; left: 14px; top: 58px; z-index: 3; }
+.viewport-wrap:has(.spatial-shortcut) .furnace-label { top: 99px; }
+#viewport .placing { cursor: crosshair; }
+.placement-banner { position: absolute; top: 105px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 10px; width: max-content; max-width: calc(100% - 28px); padding: 8px 10px; border-radius: 10px; font-size: 12px; }
+.placement-banner button { flex: none; }
+.viewport-wrap:has(.placement-banner:not([hidden])) .spatial-shortcut { display: none; }
 
 /* Viewport controls */
 .viewer-toolbar {
