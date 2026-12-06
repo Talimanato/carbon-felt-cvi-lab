@@ -1014,14 +1014,19 @@ export class FurnaceScene {
     this.requestRender();
   }
 
-  setSimulation(sim: Simulation): void {
+  setSimulation(sim: Simulation | null): void {
     this.simulation = sim;
-    this.sensorList = sim.sensors ?? [];
+    if (!sim) {
+      this.lastFrame = null;
+      this.lastFrameIndex = 0;
+    }
+    this.sensorList = sim?.sensors ?? [];
     this.buildSensorProbes(this.sensorList);
     this.buildEmFieldOverlay();
-    this.setFlow(sim.flow, sim.voxel, sim.config);
+    this.setFlow(sim?.flow, sim?.voxel, sim?.config);
     this.diagnosticKey = undefined;
     this.rebuildDiagnosticOverlay();
+    this.updateSliceTexture();
     this.requestRender();
   }
 
@@ -2204,6 +2209,8 @@ export class FurnaceScene {
   private updateSliceTexture(): void {
     if (!this.sliceMesh || !this.sliceDataTex || this.sliceAxis === 'none') return;
     const sim = this.simulation;
+    this.sliceMesh.visible = Boolean(sim?.voxel);
+    if (!sim?.voxel) return;
     const range = fieldBounds(sim, this.lastMode, this.speciesView, this.lastFrameIndex, this.emView);
     const useNativeSlice2d =
       this.lastMode !== 'deposition' &&

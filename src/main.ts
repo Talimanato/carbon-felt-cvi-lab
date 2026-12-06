@@ -902,11 +902,19 @@ function syncPreviewGeometry(config: Config, effectiveArrangement = effectiveArr
 function clearCurrentResultForConfigChange(): void {
   if (!result) return;
   result = null;
+  resultArrangement = null;
+  scene?.setSimulation(null);
+  syncSubbars();
   needsSceneReset = true;
   frameIndex = 0;
   playing = false;
   element<HTMLButtonElement>('#play').innerHTML = icon('play');
   element('#result-meta').textContent = '未运行';
+  if (!activeSimAbort) {
+    const status = element('#calculation-status');
+    status.textContent = '参数已更新 · 准备求解';
+    status.classList.remove('pending');
+  }
 }
 
 function applyConfigState(
