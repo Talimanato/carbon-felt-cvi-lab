@@ -572,7 +572,7 @@ function renderResults(): void {
   }
 
   if (view === 'compare') {
-    element('#pin-baseline')?.addEventListener('click', () => {
+    host.querySelector<HTMLButtonElement>('#pin-baseline')?.addEventListener('click', () => {
       const currentResult = result;
       if (!currentResult) return;
       baselineConfig = { ...currentResult.config };
@@ -583,7 +583,7 @@ function renderResults(): void {
       renderResults();
       toast('已将当前耦合求解工况设为对照基准 A');
     });
-    element('#clear-baseline')?.addEventListener('click', () => {
+    host.querySelector<HTMLButtonElement>('#clear-baseline')?.addEventListener('click', () => {
       baselineConfig = null;
       baselineArrangement = null;
       baseline = null;
