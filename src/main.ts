@@ -41,6 +41,7 @@ import { colormapCssGradient, type ColormapName } from './scene-textures';
 import { generateArrangement, type ArrangementObject } from './arrangement';
 import {
   constrainArrangement,
+  MAX_ARRANGEMENT_VALUE,
   moveArrangementObject,
   sanitizeArrangement,
   updateArrangementForPreset,
@@ -1272,10 +1273,11 @@ document.querySelectorAll<HTMLInputElement>('[data-arr-field]').forEach(input =>
     if (!selectedObjectId) return;
     const field = input.dataset.arrField as keyof ArrangementObject;
     const val = input.valueAsNumber;
-    if (!Number.isFinite(val) || (input.min && val < Number(input.min)) || (input.max && val > Number(input.max))
+    if (!Number.isFinite(val) || Math.abs(val) > MAX_ARRANGEMENT_VALUE
+      || (input.min && val < Number(input.min)) || (input.max && val > Number(input.max))
       || (field === 'spokes' && !Number.isInteger(val))) {
       syncArrangementEditor(storedConfig);
-      toast('请输入在允许范围内的构件尺寸');
+      toast('请输入在允许范围内的构件数值');
       return;
     }
     applyArrangementEdit(moveArrangementObject(arrangement, selectedObjectId, { [field]: val }));
