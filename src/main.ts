@@ -833,6 +833,14 @@ function updateBaselineCount(): void {
 }
 
 function updateFrame(): void {
+  const pressure = element<HTMLButtonElement>('[data-view="pressure"]');
+  pressure.disabled = !result?.voxel?.pressureStages?.length;
+  pressure.title = pressure.disabled ? '压强云图需要 Python FVM 仿真结果' : '';
+  if (pressure.disabled && mode === 'pressure') {
+    mode = 'density';
+    selectViewTab(mode);
+    applyAutoSliceAndColormap();
+  }
   element<HTMLInputElement>('#timeline').value = String(frameIndex);
   if (!result || result.frames.length === 0) {
     element('#current-time').textContent = '0.0';
@@ -1081,6 +1089,7 @@ async function startSimulation(savedJob?: string): Promise<void> {
       : `${engineTag} · ${elapsedLabel}`) + reductionLabel;
     resultMeta.title = sim.solverWarnings?.join('\n') ?? '';
     scene?.setSimulation(sim);
+    syncSubbars();
     scene?.setSensors(sim.sensors, sensorsVisible);
     scene?.setStreamlinesVisible(streamlinesVisible);
 
@@ -1381,8 +1390,24 @@ function syncSubbars(): void {
   element('#em-subbar').hidden = !showEm;
   const options = document.querySelector<HTMLDetailsElement>('#scene-options');
   if (options && (showSpecies || showEm)) options.open = true;
+  const voxel = result?.voxel;
+  const available = { b: true, j: Boolean(voxel?.jMagStages?.length), q: Boolean(voxel?.emPowerStages?.length) };
+  if (result && !available[emView]) {
+    emView = 'b';
+    scene?.setEmView(emView);
+  }
   document.querySelectorAll<HTMLButtonElement>('[data-em]').forEach(b => {
+    b.disabled = !available[b.dataset.em as EmView];
+    b.title = b.disabled ? '此电磁量需要 Python FVM 仿真结果' : '';
     b.classList.toggle('active', b.dataset.em === emView);
+  });
+}
+
+function selectViewTab(viewMode: ViewMode): void {
+  document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(button => {
+    const selected = button.dataset.view === viewMode;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-selected', String(selected));
   });
 }
 
@@ -1416,11 +1441,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(btn => {
       return toast('沉积速率云图需要先完成 Python FVM 仿真。');
     }
     mode = btn.dataset.view as ViewMode;
-    document.querySelectorAll('[data-view]').forEach(b => {
-      const act = b === btn;
-      b.classList.toggle('active', act);
-      b.setAttribute('aria-selected', String(act));
-    });
+    selectViewTab(mode);
     if (mode === 'magnetic') {
       emView = storedConfig.heatingMode === 'ecvi' ? 'j' : 'b';
       scene?.setEmView(emView);

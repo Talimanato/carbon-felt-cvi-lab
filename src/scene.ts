@@ -1946,11 +1946,11 @@ export class FurnaceScene {
     }
     if (mode === 'magnetic') {
       if (cfg.heatingMode === 'resistance') return 0;
-      if (this.emView === 'j' && voxel.jMagStages?.length) {
-        return interpolateStageValue(voxel.jMagStages, frameIdx, trilinear, 0);
+      if (this.emView === 'j') {
+        return interpolateStageValue(voxel.jMagStages, frameIdx, trilinear, Number.NaN);
       }
-      if (this.emView === 'q' && voxel.emPowerStages?.length) {
-        return interpolateStageValue(voxel.emPowerStages, frameIdx, trilinear, 0);
+      if (this.emView === 'q') {
+        return interpolateStageValue(voxel.emPowerStages, frameIdx, trilinear, Number.NaN);
       }
       if (voxel.bMagStages?.length) {
         return interpolateStageValue(voxel.bMagStages, frameIdx, trilinear, 0);
