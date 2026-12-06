@@ -91,7 +91,7 @@ let result: Simulation | null = null;
 let needsSceneReset = false;
 let baseline: Simulation | null = null;
 let baselineGeneration = 0;
-let sweepResult: SweepResult | null = null;
+let sweepSnapshot: { result: SweepResult; manualHoldHours: number } | null = null;
 const sweepState: SweepFormState = {
   parameter: 'temperature',
   minValue: 950,
@@ -537,7 +537,7 @@ function renderResults(): void {
     return;
   }
   if (view === 'sweep') {
-    host.innerHTML = sweepPanel(sweepResult, sweepState);
+    host.innerHTML = sweepPanel(sweepSnapshot?.result ?? null, sweepState);
     bindSweepEvents();
     return;
   }
@@ -784,7 +784,8 @@ function bindSweepEvents(): void {
     renderResults();
     try {
       const cfg = readConfig();
-      sweepResult = await runSweep(
+      const sweepHoldHours = manualHoldHours;
+      const sweepResult = await runSweep(
         cfg,
         sweepState.parameter,
         sweepState.minValue,
@@ -806,7 +807,8 @@ function bindSweepEvents(): void {
         },
         sweepAbort.signal,
       );
-      const label = SWEEP_PARAMS.find(p => p.value === sweepResult!.parameter)?.label ?? sweepResult.parameter;
+      sweepSnapshot = { result: sweepResult, manualHoldHours: sweepHoldHours };
+      const label = SWEEP_PARAMS.find(p => p.value === sweepResult.parameter)?.label ?? sweepResult.parameter;
       toast(`参数扫描完成：推荐 ${label} = ${sweepResult.points[sweepResult.recommendedIndex]?.value}`);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
@@ -829,10 +831,12 @@ function bindSweepEvents(): void {
   document.querySelectorAll<HTMLElement>('[data-sweep-index]').forEach(row => {
     row.addEventListener('click', () => {
       const idx = Number(row.dataset.sweepIndex);
-      const pt = sweepResult?.points[idx];
-      if (!pt || !sweepResult) return;
-      applyConfigState(validateConfig(pt.config));
-      const label = SWEEP_PARAMS.find(p => p.value === sweepResult!.parameter)?.label ?? sweepResult.parameter;
+      if (!sweepSnapshot) return;
+      const { result: sweepResult, manualHoldHours: sweepHoldHours } = sweepSnapshot;
+      const pt = sweepResult.points[idx];
+      if (!pt) return;
+      applyConfigState(validateConfig(pt.config), undefined, { manualHoldHours: sweepHoldHours });
+      const label = SWEEP_PARAMS.find(p => p.value === sweepResult.parameter)?.label ?? sweepResult.parameter;
       toast(`已载入 ${label} = ${pt.value}，正在执行完整耦合求解`);
       startSimulation();
     });
@@ -931,11 +935,12 @@ function clearCurrentResultForConfigChange(): void {
 function applyConfigState(
   cfg: Config,
   arr?: ArrangementObject[],
-  opts?: { resetViewOverrides?: boolean; recipeId?: string },
+  opts?: { resetViewOverrides?: boolean; recipeId?: string; manualHoldHours?: number },
 ): void {
   formRevision++;
   clearCurrentResultForConfigChange();
   storedConfig = cfg;
+  manualHoldHours = restoredHoldHours(opts?.manualHoldHours ?? manualHoldHours, cfg);
   arrangementBasis = arrangementKey(cfg);
   arrangement = arr ? arr : generateArrangement(cfg);
   dirty = true;
@@ -1305,9 +1310,8 @@ element('#add-process-segment').addEventListener('click', () => {
     const { pressure, flow, temperature } = previous ?? config;
     config.schedule.push({ hours, pressure, flow, temperature, ramp: false, flip: false, stripDepthMm: 0 });
     const scheduled = validateConfig(config);
-    if (!previous) manualHoldHours = config.hours;
     window.clearTimeout(formInputTimer);
-    applyConfigState(scheduled, arrangement);
+    applyConfigState(scheduled, arrangement, { manualHoldHours: previous ? manualHoldHours : config.hours });
     element('#process-segments').querySelector<HTMLInputElement>('fieldset:last-child input')?.focus();
   } catch (err) {
     toast((err as Error).message);
@@ -1389,8 +1393,7 @@ element<HTMLInputElement>('#file-input').addEventListener('change', async e => {
     const parsed = JSON.parse(await file.text());
     const cfg = validateConfig(parsed.config ?? parsed);
     const customArr = sanitizeArrangement(parsed.arrangement) ?? undefined;
-    manualHoldHours = restoredHoldHours(parsed.manualHoldHours, cfg);
-    applyConfigState(cfg, customArr, { resetViewOverrides: true });
+    applyConfigState(cfg, customArr, { resetViewOverrides: true, manualHoldHours: restoredHoldHours(parsed.manualHoldHours, cfg) });
     toast('已导入外部工况配置；点击「运行耦合仿真」开始计算');
   } catch {
     toast('导入失败：JSON 格式或字段范围不合法');
