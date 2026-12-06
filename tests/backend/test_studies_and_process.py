@@ -6,13 +6,13 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from backend.cvi_sim.config import Config, generate_arrangement
-from backend.cvi_sim.geometry import build_3d_grid
+from backend.cvi_sim.config import Config, SweepRequest, generate_arrangement
+from backend.cvi_sim.geometry import GAS, OUTSIDE, POROUS, build_3d_grid
 from backend.cvi_sim.mechanism import GasMechanism
 from backend.cvi_sim.mesh_import import validate_surface_mesh, voxelize_surface
 from backend.cvi_sim.process import process_steps
 from backend.cvi_sim.radiation import build_surface_radiation
-from backend.cvi_sim.solver_coupled import run_simulation
+from backend.cvi_sim.solver_coupled import _distance_to_cell_surface, run_simulation
 from backend.cvi_sim.studies import INPUT_BOUNDS, UncertaintyRequest, grid_estimate, run_uncertainty
 
 
@@ -41,6 +41,9 @@ def test_two_scale_preserves_baseline_carbon_residual_during_fine_integration():
     assert len(profile["density"]) == 48
     assert profile["density"][0] > profile["density"][24]
     assert result["frames"][-1]["gain"] == pytest.approx(final["depositedG"])
+    assert result["diagnostics"]["carbonEfficiencyPct"] == pytest.approx(
+        100 * final["depositionRateGps"] / final["inletRateGps"], abs=0.0051,
+    )
 
 
 def test_gci_infers_order_with_unequal_refinement_ratios():
@@ -72,6 +75,21 @@ def test_process_ramp_and_boundary_changes_land_on_exact_times():
     assert [step.config.flow for step in steps] == [1, 1, 3, 3, 3, 3]
 
 
+def test_schedule_rejects_overridden_sweep_parameters():
+    segment = {"hours": 1, "temperature": 1100, "pressure": 20, "flow": 4}
+    with pytest.raises(ValidationError, match="工艺时间表控制"):
+        SweepRequest(config=Config(schedule=[segment]), parameter="temperature", minValue=900, maxValue=1000)
+    SweepRequest(config=Config(schedule=[{**segment, "ramp": True}]),
+                 parameter="temperature", minValue=900, maxValue=1000)
+
+
+def test_stripping_resolves_axial_and_radial_surface_distances():
+    distance = _distance_to_cell_surface(np.ones((3, 7), dtype=bool), (6.0, 2.0))
+    assert distance[0, 3] == 3.0
+    assert distance[1, 0] == 1.0
+    assert distance[1, 3] == 7.0
+
+
 def test_closed_stl_surface_has_correct_occupied_volume():
     vertices = [(-1,-1,-1), (1,-1,-1), (1,1,-1), (-1,1,-1),
                 (-1,-1,1), (1,-1,1), (1,1,1), (-1,1,1)]
@@ -86,6 +104,10 @@ def test_closed_stl_surface_has_correct_occupied_volume():
     np.testing.assert_array_equal(fill, expected)
     with pytest.raises(ValueError, match="未封闭"):
         validate_surface_mesh(triangles[:-9], 10, 10)
+    cfg = Config(layout="stack", feltMesh=[30 * coord for coord in triangles], gridResolution="fast")
+    grid = build_3d_grid(cfg, generate_arrangement(cfg))
+    assert grid.layer_centers_m == [0.0]
+    np.testing.assert_array_equal(np.unique(grid.owner_layer[grid.region == POROUS]), [0])
 
 
 def test_cycle_simulation_keeps_carbon_book_and_field_diagnostics_consistent():
@@ -139,3 +161,14 @@ def test_surface_radiation_view_factors_are_closed_reciprocal_and_isothermal():
     _, warm_source, _ = model.linearize(temperatures, 1000.0)
     assert (warm_source - source).max() > 1.0
     assert residual < 1e-9
+
+
+def test_lateral_radiation_ports_only_include_x_normal_faces():
+    cfg = Config(route="side", gridResolution="fast", radiationMode="surface")
+    grid = build_3d_grid(cfg, generate_arrangement(cfg))
+    model = build_surface_radiation(grid, ray_count=4, route=cfg.route)
+    exterior = np.pad(grid.region == OUTSIDE, ((0, 0), (0, 0), (1, 1)), constant_values=True)
+    gas_inlets = np.count_nonzero(grid.inlet_mask & (grid.region == GAS) & exterior[:, :, :-2])
+    gas_outlets = np.count_nonzero(grid.outlet_mask & (grid.region == GAS) & exterior[:, :, 2:])
+    assert gas_inlets > 0 and gas_outlets > 0
+    assert np.count_nonzero(model.ports) == gas_inlets + gas_outlets
