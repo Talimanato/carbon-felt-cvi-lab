@@ -38,6 +38,13 @@ export function verticalSizeOf(item: ArrangementObject): number {
   return item.thickness ?? item.height ?? 0;
 }
 
+export function arrangementPositionFits(
+  item: ArrangementObject, point: Pick<ArrangementObject, 'x' | 'y' | 'z'>, config: Config,
+): boolean {
+  return maxRadialExtent(item, point.x, point.z) <= config.diameter / 2 + 1e-6
+    && Math.abs(point.y) <= Math.max(0, (config.height - verticalSizeOf(item)) / 2);
+}
+
 // Projects the authored geometry into the current furnace for preview and solving.
 export function constrainArrangement(objects: ArrangementObject[], config: Config): ArrangementEditResult {
   const radius = config.diameter / 2;

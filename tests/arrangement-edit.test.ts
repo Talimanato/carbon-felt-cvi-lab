@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateArrangement } from '../src/arrangement.ts';
-import { constrainArrangement, moveArrangementObject, sanitizeArrangement, updateArrangementForPreset } from '../src/physics/arrangement-edit.ts';
+import { arrangementPositionFits, constrainArrangement, moveArrangementObject, sanitizeArrangement, updateArrangementForPreset } from '../src/physics/arrangement-edit.ts';
 import { DEFAULT } from '../src/model.ts';
 
 test('free arrangement edits are clamped inside the furnace', () => {
@@ -100,4 +100,15 @@ test('renamed preset fixtures retain their names while the loading geometry foll
 
   const moved = moveArrangementObject(restored, 'tray-0', { y: 10 });
   assert.equal(updateArrangementForPreset(moved, DEFAULT, next), moved);
+});
+
+test('placement can retain the fitted X of a fixture previously clipped at the side wall', () => {
+  const original = { ...generateArrangement(DEFAULT)[0], diameter: 200, x: 400, z: 80 };
+  const [fitted] = constrainArrangement([original], DEFAULT).objects;
+  const pick = { x: fitted.x, y: fitted.y, z: 0 };
+  assert.ok(arrangementPositionFits(fitted, pick, DEFAULT));
+  assert.ok(!arrangementPositionFits(fitted, { ...pick, z: 100 }, DEFAULT));
+  const [moved] = constrainArrangement([{ ...original, ...pick }], DEFAULT).objects;
+  assert.equal(moved.x, fitted.x);
+  assert.equal(moved.z, 0);
 });
