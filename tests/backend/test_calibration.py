@@ -7,7 +7,7 @@ from backend.cvi_sim.calibration import (
     fit_kinetic_scale,
     simulation_validation_metadata,
 )
-from backend.cvi_sim.config import Config
+from backend.cvi_sim.config import Config, KINETIC_MODEL_VERSION
 
 
 def fake_sim_runner(cfg, arrangement, cancel_event):
@@ -70,7 +70,7 @@ def test_density_and_relative_gain_points_are_converted_to_mass_gain():
 def test_validation_metadata_distinguishes_nominal_manual_and_calibrated():
     nominal = simulation_validation_metadata(Config())
     manual = simulation_validation_metadata(Config(kineticScale=1.4))
-    calibrated = simulation_validation_metadata(Config(kineticScale=1.0, kineticScaleSource="calibrated"))
+    calibrated = simulation_validation_metadata(Config(kineticScale=1.0, kineticScaleSource="calibrated", kineticScaleModelVersion=KINETIC_MODEL_VERSION))
     assert nominal["quantitativeStatus"] == "uncalibrated-nominal-model"
     assert manual["quantitativeStatus"] == "manual-adjusted-unvalidated"
     assert calibrated["quantitativeStatus"] == "single-factor-calibrated"
@@ -190,3 +190,34 @@ def test_literature_benchmark_endpoint_and_kinetic_validation():
         "points": [{"timeHours": 10.0, "massGainG": 1.0, "meanDensity": 0.3}],
     })
     assert bad.status_code == 422
+
+
+def test_calibration_accepts_high_density_allowed_by_pyrocarbon_density():
+    from backend.cvi_sim.calibration import CalibrationPoint, CalibrationRequest
+    from backend.cvi_sim.config import Config
+
+    cfg = Config(initialDensity=0.1, fiberDensity=2.3, pyrocarbonDensity=2.25)
+    req = CalibrationRequest(config=cfg, points=[CalibrationPoint(timeHours=10.0, meanDensity=2.11)])
+    assert req.points[0].meanDensity == 2.11
+
+
+def test_calibration_rejects_density_above_texture_cap():
+    from backend.cvi_sim.calibration import CalibrationPoint, CalibrationRequest
+    from backend.cvi_sim.config import Config
+
+    cfg = Config(initialDensity=0.2, fiberDensity=1.8, pyrocarbonDensity=2.1)
+    with pytest.raises(ValueError, match="致密化上限"):
+        CalibrationRequest(config=cfg, points=[CalibrationPoint(timeHours=10.0, meanDensity=2.15)])
+
+
+def test_calibration_rejects_density_above_closed_porosity_cap():
+    from backend.cvi_sim.calibration import CalibrationPoint, CalibrationRequest
+    from backend.cvi_sim.config import Config
+    from backend.cvi_sim.materials import EPS_CLOSED
+
+    cfg = Config(initialDensity=0.1, fiberDensity=2.3, pyrocarbonDensity=2.25)
+    eps0 = 1.0 - cfg.initialDensity / cfg.fiberDensity
+    cap = cfg.initialDensity + cfg.pyrocarbonDensity * (eps0 - EPS_CLOSED)
+    CalibrationRequest(config=cfg, points=[CalibrationPoint(timeHours=10.0, meanDensity=cap)])
+    with pytest.raises(ValueError, match="残余孔隙率"):
+        CalibrationRequest(config=cfg, points=[CalibrationPoint(timeHours=10.0, meanDensity=cap + 0.01)])

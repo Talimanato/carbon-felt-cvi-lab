@@ -15,11 +15,14 @@ GridResolution = Literal["fast", "standard", "fine"]
 KineticScaleSource = Literal["nominal", "manual", "calibrated"]
 
 
+KINETIC_MODEL_VERSION = "methane-li2008-split-v3"
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     diameter: float = Field(default=600.0, ge=30.0, le=1400.0)
-    height: float = Field(default=900.0, ge=80.0, le=2000.0)
+    height: float = Field(default=900.0, ge=50.0, le=2000.0)
     layout: Layout = "stack"
     layers: int = Field(default=6, ge=1, le=12)
     thickness: float = Field(default=35.0, ge=10.0, le=80.0)
@@ -33,7 +36,8 @@ class Config(BaseModel):
     columns: int = Field(default=3, ge=2, le=4)
     stagger: float = Field(default=40.0, ge=0.0, le=50.0)
     initialDensity: float = Field(default=0.20, ge=0.10, le=0.60)
-    fiberDensity: float = Field(default=2.10, ge=1.50, le=2.30)
+    fiberDensity: float = Field(default=1.80, ge=1.50, le=2.30)
+    pyrocarbonDensity: float = Field(default=2.10, ge=1.40, le=2.25)
     fiberRadiusUm: float = Field(default=4.5, ge=2.0, le=15.0)
     route: Route = "bottom"
     gas: Gas = "methane"
@@ -50,6 +54,11 @@ class Config(BaseModel):
     coilFrequency: float = Field(default=20.0, ge=1.0, le=100.0)
     electrodeCurrent: float = Field(default=80.0, ge=0.0, le=500.0)
     sensorLayout: SensorLayout = "wall"
+    # Axisymmetric radial port positions [mm]. Zero keeps the default central nozzle;
+    # positive values represent an annular port centered at that radius. These are
+    # primarily needed for small literature reactors with side/annular feed channels.
+    inletRadiusMm: float = Field(default=0.0, ge=0.0, le=700.0)
+    outletRadiusMm: float = Field(default=0.0, ge=0.0, le=700.0)
     inletX: float = Field(default=0.0, ge=-700.0, le=700.0)
     inletY: float = Field(default=0.0, ge=-1000.0, le=1000.0)
     inletZ: float = Field(default=0.0, ge=-700.0, le=700.0)
@@ -72,6 +81,24 @@ class Config(BaseModel):
     # factor instead of silently treating the nominal constants as universal truth.
     kineticScale: float = Field(default=1.0, ge=0.02, le=50.0)
     kineticScaleSource: KineticScaleSource = "nominal"
+    # Version of the heterogeneous mechanism used when a coefficient was calibrated.
+    # Saved cases without this field predate the Li split-species/no-direct-methane
+    # mechanism and must not keep the misleading "calibrated" provenance.
+    kineticScaleModelVersion: str = "legacy"
+    # Multiplier on the literature ratio-inhibition coefficients a_i in
+    # I_i=a_i/(a_i+[H2]/[precursor]). Values below 1 strengthen hydrogen inhibition;
+    # values above 1 weaken it. This is a literature-uncertainty parameter, not a
+    # user process control, and is primarily used by cross-paper validation.
+    hydrogenInhibitionScale: float = Field(default=1.0, ge=0.1, le=10.0)
+    # Multiplier on the reduced surface-reaction activation temperatures used for
+    # cross-temperature literature inversion. 1 preserves the published constants.
+    surfaceActivationScale: float = Field(default=1.0, ge=0.5, le=1.5)
+    # Surface-assisted methane activation multiplier. Hu et al. (Science China
+    # Materials 2019) show that pyrocarbon deposition/active sites enhance methane
+    # consumption; a purely homogeneous mechanism therefore misses the dominant
+    # initiation path inside a high-area felt. 1 uses the calibrated nominal
+    # surface-assisted contribution; 0 leaves only homogeneous GRI-Mech initiation.
+    methaneActivationScale: float = Field(default=1.0, ge=0.0, le=10.0)
 
     # New multiphysics backend controls
     solverMode: SolverMode = "auto"
@@ -80,6 +107,15 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def validate_loading_height(self) -> "Config":
+        if (
+            self.gas == "methane"
+            and self.kineticScaleSource == "calibrated"
+            and self.kineticScaleModelVersion != KINETIC_MODEL_VERSION
+        ):
+            # Preserve the numeric coefficient as an explicit manual tuning value, but
+            # do not present an old-model inverse fit as calibration of the current
+            # split-species methane mechanism.
+            self.kineticScaleSource = "manual"
         if self.initialDensity / self.fiberDensity >= 0.92:
             raise ValueError("初始密度相对纤维骨架密度过高，初始孔隙率必须至少保留 8%")
         if loading_height(self) * 100.0 > self.height * 82.0:

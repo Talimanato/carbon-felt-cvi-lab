@@ -8,8 +8,9 @@ from typing import Any, Callable, Literal, Optional
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .config import ArrangementObject, Config, generate_arrangement
+from .config import ArrangementObject, Config, KINETIC_MODEL_VERSION, generate_arrangement
 from .geometry import build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
+from .materials import EPS_CLOSED
 from .runtime import SimulationCancelledError
 
 CalibrationMetric = Literal["massGainG", "relativeMassGainPct", "meanDensity"]
@@ -22,7 +23,7 @@ class CalibrationPoint(BaseModel):
     timeHours: float = Field(ge=0.0, le=500.0)
     massGainG: Optional[float] = Field(default=None, ge=0.0)
     relativeMassGainPct: Optional[float] = Field(default=None, ge=0.0)
-    meanDensity: Optional[float] = Field(default=None, ge=0.0, le=2.1)
+    meanDensity: Optional[float] = Field(default=None, ge=0.0)
     weight: float = Field(default=1.0, gt=0.0, le=100.0)
 
     @model_validator(mode="after")
@@ -57,9 +58,13 @@ class CalibrationRequest(BaseModel):
             raise ValueError("标定点时间不能重复")
         if not any(t > 0.0 for t in times):
             raise ValueError("至少需要一个 timeHours > 0 的标定点")
+        initial_porosity = max(0.0, 1.0 - self.config.initialDensity / max(self.config.fiberDensity, 1.0e-9))
+        max_bulk_density = self.config.initialDensity + self.config.pyrocarbonDensity * max(initial_porosity - EPS_CLOSED, 0.0)
         for p in self.points:
             if p.meanDensity is not None and p.meanDensity < self.config.initialDensity:
                 raise ValueError("meanDensity 标定点低于初始密度，物理上不可用于增密标定")
+            if p.meanDensity is not None and p.meanDensity > max_bulk_density + 1.0e-9:
+                raise ValueError("meanDensity 标定点超过求解器在 6% 闭口残余孔隙率下可达到的致密化上限")
         return self
 
 
@@ -332,7 +337,12 @@ def fit_kinetic_scale(
     else:
         quality = "poor-fit-do-not-use-quantitatively"
 
-    final_config = Config(**{**raw, "kineticScale": best["scale"], "kineticScaleSource": "calibrated"})
+    final_config = Config(**{
+        **raw,
+        "kineticScale": best["scale"],
+        "kineticScaleSource": "calibrated",
+        "kineticScaleModelVersion": KINETIC_MODEL_VERSION,
+    })
     warnings = [
         "单参数 kineticScale 只能在相近炉型、温度、压力、流量和碳毡结构内使用，不能外推为通用动力学常数",
         "若论文缺少炉膛/装填尺寸、流量换算、初始密度和增重曲线，拟合结果会吸收几何与边界条件误差",
@@ -349,6 +359,7 @@ def fit_kinetic_scale(
     return {
         "status": "ok",
         "kineticScale": round(float(best["scale"]), 5),
+        "kineticScaleModelVersion": KINETIC_MODEL_VERSION,
         "quality": quality,
         "objective": round(float(best["cost"]), 6),
         "rmseG": round(rmse_g, 4),

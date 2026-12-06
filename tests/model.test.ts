@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT, LAYOUT_NAMES, createCells, simulate, validateConfig, SOLID_DENSITY, SECTORS, type Config, type Layout } from '../src/model.ts';
+import { CURRENT_KINETIC_MODEL_VERSION, DEFAULT, LAYOUT_NAMES, createCells, simulate, validateConfig, SECTORS, type Config, type Layout } from '../src/model.ts';
 
 test('deposited mass matches volume-weighted density gain and never exceeds supplied carbon', () => {
   for (const route of ['bottom', 'top', 'side'] as const) {
@@ -11,7 +11,7 @@ test('deposited mass matches volume-weighted density gain and never exceeds supp
           sum + (frame.densities[index] - result.config.initialDensity) * cell.volume, 0);
         assert.ok(Math.abs(gain - frame.gain) < 1e-7);
         assert.ok(frame.gain <= frame.suppliedCarbon + 1e-7);
-        assert.ok(frame.densities.every(density => density >= DEFAULT.initialDensity && density <= SOLID_DENSITY + 1e-9));
+        assert.ok(frame.densities.every(density => density >= DEFAULT.initialDensity && density <= DEFAULT.pyrocarbonDensity + 1e-9));
         assert.ok(frame.concentrations.every(value => value >= 0 && value <= DEFAULT.fraction / 100));
       }
     }
@@ -73,7 +73,7 @@ test('long, hot, rich runs remain finite and pore-limited', () => {
   for (const frame of result.frames) {
     assert.ok(Number.isFinite(frame.mean));
     assert.ok(frame.gain >= previousGain);
-    assert.ok(frame.densities.every(density => density <= SOLID_DENSITY + 1e-9));
+    assert.ok(frame.densities.every(density => density <= DEFAULT.pyrocarbonDensity + 1e-9));
     assert.ok(frame.gain <= frame.suppliedCarbon + 1e-7);
     previousGain = frame.gain;
   }
@@ -148,7 +148,12 @@ test('kinetic calibration factor scales offline densification without breaking c
   assert.ok(high.gain <= high.suppliedCarbon + 1e-7);
 });
 
-test('kinetic scale provenance is validated and preserved', () => {
-  assert.equal(validateConfig({ ...DEFAULT, kineticScaleSource: 'calibrated' }).kineticScaleSource, 'calibrated');
+test('kinetic scale provenance is validated and legacy methane calibration is downgraded', () => {
+  assert.equal(validateConfig({ ...DEFAULT, kineticScaleSource: 'calibrated' }).kineticScaleSource, 'manual');
+  assert.equal(validateConfig({
+    ...DEFAULT,
+    kineticScaleSource: 'calibrated',
+    kineticScaleModelVersion: CURRENT_KINETIC_MODEL_VERSION,
+  }).kineticScaleSource, 'calibrated');
   assert.throws(() => validateConfig({ ...DEFAULT, kineticScaleSource: 'invented' }), /不支持的选项/);
 });

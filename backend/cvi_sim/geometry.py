@@ -22,15 +22,13 @@ GRATE = 10
 
 
 def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -> bool:
-    if config.solverMode == "axisymmetric":
-        return config.route != "side"
     if config.solverMode == "3d":
         return False
     if config.route == "side":
         return False
     if any(abs(v) > 1.0e-9 for v in (config.inletX, config.inletZ, config.outletX, config.outletZ)):
         return False
-    if config.layout in ("rack", "staggered", "tube"):
+    if config.layout in ("rack", "staggered"):
         return False
     porous_items = [item for item in arrangement if item.role == "porous"]
     if not porous_items:
@@ -45,12 +43,13 @@ def is_axisymmetric_case(config: Config, arrangement: list[ArrangementObject]) -
     # and grate spokes are intentionally non-axisymmetric; treating them as rings in RZ would
     # change both the flow obstacle area and the conductive support paths. They can still be
     # approximated only when the user explicitly selects the reduced axisymmetric solver.
-    hardware = [item for item in arrangement if item.role != "porous"]
-    for item in hardware:
-        if item.shape not in ("cylinder", "annulus"):
-            return False
-        if math.hypot(item.x, item.z) > 1.0:
-            return False
+    if config.solverMode != "axisymmetric":
+        hardware = [item for item in arrangement if item.role != "porous"]
+        for item in hardware:
+            if item.shape not in ("cylinder", "annulus"):
+                return False
+            if math.hypot(item.x, item.z) > 1.0:
+                return False
     return True
 
 
@@ -215,12 +214,47 @@ def build_axisymmetric_grid(
         region[shell_mask] = SOLID_GRAPHITE
         solid_frac[shell_mask] = 1.0
 
+    # Axisymmetric solid cylindrical plates supplied in the arrangement. These are
+    # used for impermeable bottom/top support plates in small literature reactors;
+    # annular sleeves retain the specialized loop above for backwards compatibility.
+    for item in objects:
+        if item.role != "solid" or item.shape != "cylinder":
+            continue
+        r_out_s = (item.diameter or 0.0) / 2000.0
+        y0s = item.y / 1000.0
+        t_m = (item.height or item.thickness or 2.0) / 1000.0
+        y_lo_s, y_hi_s = y0s - t_m / 2.0, y0s + t_m / 2.0
+        y_overlap = np.maximum(0.0, np.minimum(y_faces[1:], y_hi_s) - np.maximum(y_faces[:-1], y_lo_s)) / dy
+        r2_overlap = np.maximum(0.0, np.minimum(r_faces[1:] ** 2, r_out_s ** 2) - r_faces[:-1] ** 2) / np.maximum(r_faces[1:] ** 2 - r_faces[:-1] ** 2, 1e-18)
+        if math.hypot(item.x, item.z) > 1.0:
+            # A cylindrical plate in an RZ grid is by definition centered. Off-axis
+            # posts are discrete 3-D hardware and must never be remapped to the axis.
+            continue
+        frac = y_overlap[:, None] * r2_overlap[None, :]
+        plate_mask = frac > 0.05
+        porous_overlap = plate_mask & (region == POROUS)
+        # Plate and felt occupy disjoint subvolumes in a mixed contact cell. Cap the
+        # felt fraction by the volume not occupied by graphite rather than scaling the
+        # two fractions independently; scaling would invent free gas that is not present.
+        porous_frac[porous_overlap] = np.minimum(
+            porous_frac[porous_overlap],
+            np.maximum(1.0 - frac[porous_overlap], 0.0),
+        )
+        owner_layer[porous_overlap & (porous_frac <= 1.0e-6)] = -1
+        solid_frac[plate_mask] = np.maximum(solid_frac[plate_mask], frac[plate_mask])
+        solid_only = plate_mask & ~(porous_overlap & (porous_frac > 1.0e-6))
+        region[solid_only] = SOLID_GRAPHITE
+
     # Mode-specific furnace hardware
     load_h_m = loading_height(config) / 1000.0
     if config.heatingMode == "resistance":
         heaters = [item for item in objects if item.role == "heater"]
         if heaters:
-            r_h = float(np.mean([math.hypot(h.x, h.z) for h in heaters])) / 1000.0
+            centered_annulus = next((h for h in heaters if h.shape == "annulus" and math.hypot(h.x, h.z) <= 1.0), None)
+            if centered_annulus is not None:
+                r_h = ((centered_annulus.diameter or 0.0) + (centered_annulus.innerDiameter or 0.0)) / 4000.0
+            else:
+                r_h = float(np.mean([math.hypot(h.x, h.z) for h in heaters])) / 1000.0
             h_half = float(np.mean([(h.height or config.height * 0.78) for h in heaters])) / 2000.0
             y_h_center = float(np.mean([h.y for h in heaters])) / 1000.0
         else:
@@ -277,26 +311,52 @@ def build_axisymmetric_grid(
     inlet_mask = np.zeros((ny, nr), dtype=bool)
     outlet_mask = np.zeros((ny, nr), dtype=bool)
     r_nozzle = max(2.0 * dr, 0.24 * r_furnace)
-    nozzle_r = r_centers <= r_nozzle
-    if not np.any(nozzle_r):
-        nozzle_r[0] = True
+    inlet_radius = config.inletRadiusMm / 1000.0
+    outlet_radius = config.outletRadiusMm / 1000.0
+    if inlet_radius > 0.0:
+        inlet_nozzle_r = np.abs(r_centers - min(inlet_radius, r_furnace)) <= max(dr * 1.05, 0.001)
+    else:
+        inlet_nozzle_r = r_centers <= r_nozzle
+    if outlet_radius > 0.0:
+        outlet_nozzle_r = np.abs(r_centers - min(outlet_radius, r_furnace)) <= max(dr * 1.05, 0.001)
+    else:
+        outlet_nozzle_r = r_centers <= r_nozzle
+    permeable_port = (region == GAS) | (region == POROUS) | (region == GRATE) | (region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)
+    inlet_nozzle_r &= permeable_port[0 if config.route == "bottom" else -1]
+    outlet_nozzle_r &= permeable_port[-1 if config.route == "bottom" else 0]
+    if not np.any(inlet_nozzle_r):
+        row = permeable_port[0 if config.route == "bottom" else -1]
+        if inlet_radius > 0.0 and np.any(row):
+            nearest = int(np.argmin(np.where(row, np.abs(r_centers - inlet_radius), 1.0e9)))
+            inlet_nozzle_r[nearest] = True
+        elif np.any(row):
+            nearest = int(np.argmin(np.where(row, np.abs(r_centers), 1.0e9)))
+            inlet_nozzle_r[nearest] = True
+    if not np.any(outlet_nozzle_r):
+        row = permeable_port[-1 if config.route == "bottom" else 0]
+        if outlet_radius > 0.0 and np.any(row):
+            nearest = int(np.argmin(np.where(row, np.abs(r_centers - outlet_radius), 1.0e9)))
+            outlet_nozzle_r[nearest] = True
+        elif np.any(row):
+            nearest = int(np.argmin(np.where(row, np.abs(r_centers), 1.0e9)))
+            outlet_nozzle_r[nearest] = True
 
     if config.route == "bottom":
-        inlet_mask[0, nozzle_r] = True
-        outlet_mask[-1, nozzle_r] = True
+        inlet_mask[0, inlet_nozzle_r] = True
+        outlet_mask[-1, outlet_nozzle_r] = True
         y_dist = max(-height / 2.0 + 2.5 * dy, -load_h_m / 2.0 - config.thickness / 2000.0 - 0.04 * height)
         iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
         dist_mask = (np.arange(nr) < int(0.86 * nr)) & (region[iy_dist] == GAS)
         region[iy_dist, dist_mask] = DISTRIBUTOR
     else:  # 'top'
-        inlet_mask[-1, nozzle_r] = True
-        outlet_mask[0, nozzle_r] = True
+        inlet_mask[-1, inlet_nozzle_r] = True
+        outlet_mask[0, outlet_nozzle_r] = True
         y_dist = min(height / 2.0 - 2.5 * dy, load_h_m / 2.0 + config.thickness / 2000.0 + 0.04 * height)
         iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
         dist_mask = (np.arange(nr) < int(0.86 * nr)) & (region[iy_dist] == GAS)
         region[iy_dist, dist_mask] = DISTRIBUTOR
 
-    inlet_area = float(np.sum(area_y[0, nozzle_r]))
+    inlet_area = float(np.sum(area_y[0 if config.route == "bottom" else -1, inlet_nozzle_r]))
 
     return CylindricalGrid(
         nr=nr,
