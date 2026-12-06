@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateArrangement } from '../src/arrangement.ts';
-import { arrangementPositionFits, constrainArrangement, moveArrangementObject, sanitizeArrangement, updateArrangementForPreset } from '../src/physics/arrangement-edit.ts';
+import { arrangementPositionFits, constrainArrangement, copyArrangementHeight, moveArrangementObject, sanitizeArrangement, updateArrangementForPreset } from '../src/physics/arrangement-edit.ts';
 import { DEFAULT } from '../src/model.ts';
 
 test('free arrangement edits are clamped inside the furnace', () => {
@@ -111,4 +111,15 @@ test('placement can retain the fitted X of a fixture previously clipped at the s
   const [moved] = constrainArrangement([{ ...original, ...pick }], DEFAULT).objects;
   assert.equal(moved.x, fitted.x);
   assert.equal(moved.z, 0);
+});
+
+test('fixture copy starts below the fitted top position after the chamber shrinks', () => {
+  const config = { ...DEFAULT, height: 240 };
+  const tray = { ...generateArrangement(DEFAULT).find(item => item.kind === 'tray')!, thickness: 40, y: 380 };
+  const [fitted] = constrainArrangement([tray], config).objects;
+  assert.equal(fitted.y, 100);
+  const y = copyArrangementHeight(fitted, config);
+  assert.equal(y, 55);
+  assert.equal(constrainArrangement([{ ...tray, y: y! }], config).objects[0].y, 55);
+  assert.equal(copyArrangementHeight({ ...tray, thickness: 240, y: 0 }, config), undefined);
 });

@@ -45,6 +45,14 @@ export function arrangementPositionFits(
     && Math.abs(point.y) <= Math.max(0, (config.height - verticalSizeOf(item)) / 2);
 }
 
+export function copyArrangementHeight(item: ArrangementObject, config: Config): number | undefined {
+  const size = verticalSizeOf(item);
+  const limit = (config.height - size) / 2;
+  const step = Math.max(5, size) + 5;
+  return [Math.min(limit, item.y + step), Math.max(-limit, item.y - step)]
+    .find(y => Math.abs(y - item.y) >= Math.max(size, 1));
+}
+
 // Projects the authored geometry into the current furnace for preview and solving.
 export function constrainArrangement(objects: ArrangementObject[], config: Config): ArrangementEditResult {
   const radius = config.diameter / 2;
