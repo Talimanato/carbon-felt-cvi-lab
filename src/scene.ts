@@ -883,14 +883,15 @@ export class FurnaceScene {
     const range = fieldBounds(sim, this.lastMode, this.speciesView, this.lastFrameIndex, this.emView);
     const dummyPiece = this.pieces[0];
     const activeNum = dummyPiece
-      ? this.sampleFieldAtPoint(this.lastMode, xMm, yMm, zMm, dummyPiece, range)
+      ? this.sampleFieldAtPoint(this.lastMode, xMm, yMm, zMm, range)
       : range.min;
 
-    const density = dummyPiece ? this.sampleFieldAtPoint('density', xMm, yMm, zMm, dummyPiece, range) : undefined;
-    const porosity = dummyPiece ? this.sampleFieldAtPoint('porosity', xMm, yMm, zMm, dummyPiece, range) : undefined;
-    const temperature = dummyPiece ? this.sampleFieldAtPoint('temperature', xMm, yMm, zMm, dummyPiece, range) : undefined;
-    const pressure = dummyPiece ? this.sampleFieldAtPoint('pressure', xMm, yMm, zMm, dummyPiece, range) : undefined;
-    const speed = dummyPiece ? this.sampleFieldAtPoint('flow', xMm, yMm, zMm, dummyPiece, range) : undefined;
+    const density = dummyPiece ? this.sampleFieldAtPoint('density', xMm, yMm, zMm, range) : undefined;
+    const porosity = dummyPiece ? this.sampleFieldAtPoint('porosity', xMm, yMm, zMm, range) : undefined;
+    const temperature = dummyPiece ? this.sampleFieldAtPoint('temperature', xMm, yMm, zMm, range) : undefined;
+    const pressure = dummyPiece && voxel?.pressureStages?.length
+      ? this.sampleFieldAtPoint('pressure', xMm, yMm, zMm, range) : undefined;
+    const speed = dummyPiece ? this.sampleFieldAtPoint('flow', xMm, yMm, zMm, range) : undefined;
     const cfg = sim.config ?? this.config;
     const c1 = voxel.c1Stages?.length
       ? interpolateStageValue(
@@ -1877,7 +1878,6 @@ export class FurnaceScene {
     xMm: number,
     yMm: number,
     zMm: number,
-    piece: FieldPiece,
     range: FieldRange,
   ): number {
     const sim = this.simulation;
@@ -1976,7 +1976,6 @@ export class FurnaceScene {
       const base = ((iz * f.ny + iy) * f.nx + ix) * 3;
       return Math.hypot(f.velocity[base] ?? 0, f.velocity[base + 1] ?? 0, f.velocity[base + 2] ?? 0);
     }
-    void piece;
     return 0;
   }
 
@@ -2079,7 +2078,7 @@ export class FurnaceScene {
         } else if (mode === 'magnetic' && this.config.heatingMode === 'resistance') {
           tmpColor.copy(neutralSlate);
         } else {
-          const val = this.sampleFieldAtPoint(mode, vx, vy, vz, piece, range);
+          const val = this.sampleFieldAtPoint(mode, vx, vy, vz, range);
           const norm = this.normalizePerceptual(val, range, mode);
           sampleColormapColor(norm, this.colormap, tmpColor);
         }
@@ -2290,6 +2289,8 @@ export class FurnaceScene {
               a => sampleVoxelTrilinear(a, voxel.nx, voxel.ny, voxel.nz, widthMm, heightMm, xMm, yMm, zMm),
               range.min,
             );
+          } else {
+            val = this.sampleFieldAtPoint(this.lastMode, xMm, yMm, zMm, range);
           }
         }
 
