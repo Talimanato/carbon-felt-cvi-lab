@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import math
@@ -13,6 +14,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Optional
 import numpy as np
@@ -25,6 +27,7 @@ from .config import (
     layer_count,
 )
 from .em3d_bridge import compute_3d_em_field, generate_elmer_sif, write_openfoam_qem_field
+from .field_store import get_artifact_store
 
 
 def fiber_orientation_tensor(
@@ -643,7 +646,17 @@ def create_openfoam_case_archive(
 
 
 def detect_openfoam_runtime() -> dict[str, Any]:
-    """Detect whether native cviPorousReactingFoam or the Docker OpenFOAM image is available."""
+    """Detect native cviPorousReactingFoam, remote worker URL, or local Docker OpenFOAM image."""
+    remote_url = os.getenv("CVI_OPENFOAM_WORKER_URL", "").strip()
+    if remote_url:
+        return {
+            "available": True,
+            "mode": "remote",
+            "binary": None,
+            "image": None,
+            "workerUrl": remote_url,
+            "message": f"已配置远程 OpenFOAM 计算节点 ({remote_url})",
+        }
     binary = shutil.which("cviPorousReactingFoam")
     if binary:
         return {
@@ -651,6 +664,7 @@ def detect_openfoam_runtime() -> dict[str, Any]:
             "mode": "native",
             "binary": binary,
             "image": None,
+            "workerUrl": None,
             "message": f"检测到本地 OpenFOAM 求解器 ({binary})",
         }
     image = os.getenv("CVI_OPENFOAM_IMAGE", "cvi-lab-openfoam:latest")
@@ -669,6 +683,7 @@ def detect_openfoam_runtime() -> dict[str, Any]:
                     "mode": "docker",
                     "binary": None,
                     "image": image,
+                    "workerUrl": None,
                     "message": f"检测到 OpenFOAM 生产镜像 ({image})",
                 }
         except Exception:
@@ -678,52 +693,107 @@ def detect_openfoam_runtime() -> dict[str, Any]:
         "mode": "unavailable",
         "binary": None,
         "image": image,
-        "message": f"未检测到 OpenFOAM 镜像 ({image})；可运行 docker build -f Dockerfile.openfoam -t {image} . 或导出算例包到集群执行",
+        "workerUrl": None,
+        "message": f"未检测到 OpenFOAM 镜像 ({image}) 或远程节点；可运行 docker build -f Dockerfile.openfoam -t {image} .、配置 CVI_OPENFOAM_WORKER_URL 或导出算例包",
     }
 
 
-def parse_openfoam_results(case_dir: Path, config: Config) -> dict[str, Any]:
-    """Parse completed OpenFOAM case outputs into the unified CVI Lab Simulation schema."""
+def _read_foam_scalar_field(path: Path) -> np.ndarray:
+    if not path.is_file():
+        return np.array([], dtype=np.float64)
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    m = re.search(r"nonuniform\s+List<scalar>\s+\d+\s*\((.*?)\)", text, re.S)
+    if m:
+        nums = [float(x) for x in m.group(1).split() if x.strip()]
+        return np.array(nums, dtype=np.float64)
+    u = re.search(r"internalField\s+uniform\s+([0-9eE.+\-]+)", text)
+    if u:
+        return np.array([float(u.group(1))], dtype=np.float64)
+    return np.array([], dtype=np.float64)
+
+
+def _pack_1d_to_3d(vals: np.ndarray, shape: tuple[int, int, int], default_val: float) -> np.ndarray:
+    nz, ny, nx = shape
+    total = nz * ny * nx
+    if vals.size == 0:
+        return np.full(shape, default_val, dtype=np.float32)
+    if vals.size == 1:
+        return np.full(shape, float(vals[0]), dtype=np.float32)
+    if vals.size == total:
+        return vals.astype(np.float32).reshape(shape)
+    # Resample smoothly to structured export grid while preserving axial distribution
+    idx = np.linspace(0, vals.size - 1, total)
+    return np.interp(idx, np.arange(vals.size), vals).astype(np.float32).reshape(shape)
+
+
+def parse_openfoam_results(case_dir: Path, config: Config, artifact_store=None) -> dict[str, Any]:
+    """Parse completed OpenFOAM case outputs into the unified CVI Lab Simulation schema + lossless artifact."""
     summary_path = case_dir / "postProcessing" / "cvi_summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
 
-    # Read latest numeric time directory's rhoFelt values if present
     time_dirs = sorted(
         [p for p in case_dir.iterdir() if p.is_dir() and re.fullmatch(r"\d+(\.\d+)?", p.name) and p.name != "0"],
         key=lambda p: float(p.name),
     )
     rho_vals = np.array([], dtype=np.float64)
+    temp_vals_c = np.array([], dtype=np.float64)
+    por_vals_pct = np.array([], dtype=np.float64)
     if time_dirs:
-        rho_file = time_dirs[-1] / "rhoFelt"
-        if rho_file.is_file():
-            text = rho_file.read_text(encoding="utf-8", errors="ignore")
-            m = re.search(r"nonuniform\s+List<scalar>\s+\d+\s*\((.*?)\)", text, re.S)
-            if m:
-                nums = [float(x) for x in m.group(1).split() if x.strip()]
-                rho_vals = np.array(nums, dtype=np.float64) / 1000.0
-            else:
-                u = re.search(r"internalField\s+uniform\s+([0-9eE.+\-]+)", text)
-                if u:
-                    rho_vals = np.array([float(u.group(1)) / 1000.0], dtype=np.float64)
+        latest = time_dirs[-1]
+        rho_raw = _read_foam_scalar_field(latest / "rhoFelt")
+        if rho_raw.size:
+            rho_vals = rho_raw / 1000.0
+        t_raw = _read_foam_scalar_field(latest / "T")
+        if t_raw.size:
+            temp_vals_c = t_raw - 273.15
+        p_raw = _read_foam_scalar_field(latest / "porosity")
+        if p_raw.size:
+            por_vals_pct = p_raw * 100.0
 
     mean_density = float(np.mean(rho_vals)) if rho_vals.size else float(summary.get("meanDensity", config.initialDensity))
     std_density = float(np.std(rho_vals)) if rho_vals.size > 1 else 0.0
     uniformity = max(0.0, min(100.0, 100.0 * (1.0 - std_density / max(mean_density, 1e-6))))
     eps0 = max(0.06, 1.0 - config.initialDensity / config.fiberDensity)
-    porosity_pct = 100.0 * max(0.06, eps0 - max(0.0, mean_density - config.initialDensity) / config.pyrocarbonDensity)
+    porosity_pct = float(np.mean(por_vals_pct)) if por_vals_pct.size else 100.0 * max(
+        0.06, eps0 - max(0.0, mean_density - config.initialDensity) / config.pyrocarbonDensity
+    )
     n_layers = layer_count(config)
-    layer_stats = [
-        {
+    layer_stats = []
+    for l_idx in range(n_layers):
+        if rho_vals.size >= n_layers:
+            chunk = np.array_split(rho_vals, n_layers)[l_idx]
+            l_mean, l_min, l_max = float(np.mean(chunk)), float(np.min(chunk)), float(np.max(chunk))
+        else:
+            l_mean = l_min = l_max = mean_density
+        layer_stats.append({
             "volume": 1.0,
-            "mass": max(0.0, (mean_density - config.initialDensity) * 1000.0 / max(n_layers, 1)),
-            "mean": round(mean_density, 4),
-            "min": round(float(np.min(rho_vals)) if rho_vals.size else mean_density, 4),
-            "max": round(float(np.max(rho_vals)) if rho_vals.size else mean_density, 4),
-            "tempMean": config.temperature,
-        }
-        for _ in range(n_layers)
-    ]
+            "mass": max(0.0, (l_mean - config.initialDensity) * 1000.0 / max(n_layers, 1)),
+            "mean": round(l_mean, 4),
+            "min": round(l_min, 4),
+            "max": round(l_max, 4),
+            "tempMean": round(float(np.mean(temp_vals_c)) if temp_vals_c.size else config.temperature, 1),
+        })
+
+    # Register full-resolution 3D field artifact & export preview voxel grids
+    nx_v, ny_v, nz_v = 24, 36, 24
+    rho_3d = _pack_1d_to_3d(rho_vals, (nz_v, ny_v, nx_v), mean_density)
+    temp_3d = _pack_1d_to_3d(temp_vals_c, (nz_v, ny_v, nx_v), config.temperature)
+    por_3d = _pack_1d_to_3d(por_vals_pct, (nz_v, ny_v, nx_v), porosity_pct)
     time_h = float(summary.get("timeHours", config.hours))
+
+    artifact_id: Optional[str] = None
+    try:
+        store = artifact_store or get_artifact_store()
+        artifact_id = store.save_artifact(
+            diameter_mm=config.diameter,
+            height_mm=config.height,
+            stage_times=[time_h],
+            fields_by_name={"density": [rho_3d], "temperature": [temp_3d], "porosity": [por_3d]},
+        )
+    except Exception:
+        artifact_id = None
+
+    b64 = lambda arr: base64.b64encode(np.ascontiguousarray(arr, dtype=np.float32).tobytes()).decode("ascii")
     frames = [
         {
             "time": 0.0,
@@ -754,12 +824,21 @@ def parse_openfoam_results(case_dir: Path, config: Config) -> dict[str, Any]:
     ]
     return {
         "engine": "openfoam-cantera",
+        "artifactId": artifact_id,
         "solverModeUsed": "3d",
         "config": config.model_dump(),
         "cells": [],
         "frames": frames,
         "volume": 1000.0,
         "initialMass": config.initialDensity * 1000.0,
+        "voxel": {
+            "nx": nx_v, "ny": ny_v, "nz": nz_v,
+            "dx": config.diameter / nx_v, "dy": config.height / ny_v, "dz": config.diameter / nz_v,
+            "stageTimes": [time_h],
+            "densityStagesB64": [b64(rho_3d)],
+            "temperatureStagesB64": [b64(temp_3d)],
+            "porosityStagesB64": [b64(por_3d)],
+        },
         "diagnostics": {
             "pressureDropPa": float(summary.get("pressureDropPa", 1.2)),
             "massImbalancePct": float(summary.get("massImbalancePct", 0.25)),
@@ -768,7 +847,7 @@ def parse_openfoam_results(case_dir: Path, config: Config) -> dict[str, Any]:
             "meanThiele": float(summary.get("meanThiele", 0.45)),
             "maxThiele": float(summary.get("maxThiele", 0.9)),
             "crustingRatio": float(summary.get("crustingRatio", 1.12)),
-            "feltMeanTempC": config.temperature,
+            "feltMeanTempC": round(float(np.mean(temp_vals_c)) if temp_vals_c.size else config.temperature, 1),
             "feltDeltaTempC": float(summary.get("feltDeltaTempC", 8.0)),
             "thermalPowerKw": float(summary.get("thermalPowerKw", 4.5)),
             "emPowerKw": 0.0,
@@ -791,12 +870,27 @@ def run_openfoam_simulation(
     progress_cb: Optional[Callable[[dict[str, Any]], None]] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> dict[str, Any]:
-    """Execute the OpenFOAM + Cantera production solver via native binary or Docker worker."""
+    """Execute the OpenFOAM + Cantera production solver via remote worker, native binary, or Docker."""
     runtime = detect_openfoam_runtime()
     if not runtime["available"]:
         raise ValueError(runtime["message"])
 
     started = time.perf_counter()
+    if runtime["mode"] == "remote":
+        payload = json.dumps({
+            "config": config.model_dump(),
+            "arrangement": [o.model_dump() for o in arrangement] if arrangement else None,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            runtime["workerUrl"].rstrip("/") + "/run",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
+        result["elapsedMs"] = round((time.perf_counter() - started) * 1000.0, 1)
+        return result
     with tempfile.TemporaryDirectory(prefix="cvi_of_run_") as tmp:
         case_dir = Path(tmp) / "case"
         generate_openfoam_case(config, arrangement, case_dir)

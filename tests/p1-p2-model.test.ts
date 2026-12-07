@@ -70,3 +70,27 @@ test('P2 pulse P-CVI and true geometric de-crusting schedule segments validate c
   assert.equal(cfg.schedule[1].regeometryStrip, true);
   assert.equal(cfg.hours, 80);
 });
+
+test('P0 wide-window thermal, enthalpy, texture-density, and adaptive-step fields validate cleanly', () => {
+  const cfg = validateConfig({
+    ...DEFAULT,
+    zoneTemperatures: [1030, 1070, 1050],
+    wallInsulationU: 3.2,
+    includeReactionEnthalpy: true,
+    textureDensityCoupling: true,
+    adaptiveTimeStepping: true,
+  });
+  assert.deepEqual(cfg.zoneTemperatures, [1030, 1070, 1050]);
+  assert.equal(cfg.wallInsulationU, 3.2);
+  assert.equal(cfg.includeReactionEnthalpy, true);
+  assert.equal(cfg.textureDensityCoupling, true);
+  assert.equal(cfg.adaptiveTimeStepping, true);
+
+  // Invalid 2-element zoneTemperatures should throw a clear validation error
+  assert.throws(() => {
+    validateConfig({
+      ...DEFAULT,
+      zoneTemperatures: [1000, 1050] as unknown as [number, number, number],
+    });
+  }, /多温区温度/);
+});

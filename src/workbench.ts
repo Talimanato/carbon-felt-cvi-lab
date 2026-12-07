@@ -300,11 +300,15 @@ function solverControls(config: Config): string {
     <div class="study-actions">
       <label class="checkbox-inline"><input type="checkbox" name="em3dEnabled" ${config.em3dEnabled ? 'checked' : ''} /> 启用 3D 电磁/Elmer 耦合</label>
       <label class="checkbox-inline"><input type="checkbox" name="computeMechanics" ${config.computeMechanics ? 'checked' : ''} /> 附带残余应力与翘曲分析</label>
+      <label class="checkbox-inline"><input type="checkbox" name="textureDensityCoupling" ${config.textureDensityCoupling ? 'checked' : ''} /> 热解碳织构-密度耦合</label>
+      <label class="checkbox-inline"><input type="checkbox" name="adaptiveTimeStepping" ${config.adaptiveTimeStepping ? 'checked' : ''} /> 自适应宏观步长</label>
+      <label class="checkbox-inline"><input type="checkbox" name="includeReactionEnthalpy" ${config.includeReactionEnthalpy ? 'checked' : ''} /> 计入裂解反应焓</label>
     </div>`;
 
   const physics = `<div class="field-grid">
       ${numeric(config, '沉积动力学系数', 'kineticScale', '×', 0.02, 50, 0.01)}
       ${numeric(config, '重力加速度', 'gravity', 'm/s²', 0, 20, 0.01)}
+      ${numeric(config, '炉壁保温传热系数', 'wallInsulationU', 'W/m²K', 0.5, 80, 0.5)}
     </div>
     ${select(config, 'FVM 辐射模式', 'radiationMode', [['default', '随求解维度自动'], ['surface', '面对面辐射 (3D)']])}
     <p class="field-hint">面对面辐射假定气体透明，内壁温度取炉温设定值。使用在线 Python FVM。</p>

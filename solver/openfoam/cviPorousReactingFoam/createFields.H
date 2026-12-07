@@ -20,6 +20,12 @@ const scalar kineticScale = cviProperties.getOrDefault<scalar>("kineticScale", 1
 const scalar forchheimerBeta = cviProperties.getOrDefault<scalar>("forchheimerBeta", 0.0);
 const word precursorName = cviProperties.getOrDefault<word>("precursor", "CH4");
 const fileName mechanismYaml = cviProperties.getOrDefault<fileName>("mechanismYaml", "");
+const word fiberOrientation = cviProperties.getOrDefault<word>("fiberOrientation", "isotropic");
+const scalar permRadial = cviProperties.getOrDefault<scalar>("permeabilityRadial", 1.0);
+const scalar permAxial = cviProperties.getOrDefault<scalar>("permeabilityAxial", 1.0);
+const scalar diffRadial = cviProperties.getOrDefault<scalar>("diffusivityRadial", 1.0);
+const scalar diffAxial = cviProperties.getOrDefault<scalar>("diffusivityAxial", 1.0);
+const bool radiationEnabled = cviProperties.getOrDefault<bool>("radiationEnabled", true);
 
 volScalarField p
 (

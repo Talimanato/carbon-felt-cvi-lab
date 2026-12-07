@@ -140,10 +140,25 @@ export class ProductionPanels {
       ${vtuBtn ? `<div class="study-actions">${vtuBtn}</div>` : ''}
       <details class="prod-panel">
         <summary>多目标工艺优化 (Pareto / 高斯过程)</summary>
-        <p class="field-hint">联合优化温度、压力与流量，在目标密度、均匀度、低结壳和低碳耗间自动搜索 Pareto 前沿。</p>
+        <p class="field-hint">勾选 2–5 个优化变量并设置上下限，在目标密度、均匀度、低结壳与低碳耗间自动搜索 Pareto 前沿。</p>
         <div class="field-grid">
           <label class="field"><span>目标密度 (g/cm³)</span><input id="opt-target-density" type="number" step="0.05" min="0.3" max="1.95" value="1.20" /></label>
           <label class="field"><span>评估预算 (次)</span><input id="opt-budget" type="number" step="1" min="6" max="32" value="10" /></label>
+        </div>
+        <div class="opt-var-grid">
+          ${[
+            ['temperature', '温度 °C', 960, 1140, true],
+            ['pressure', '压力 kPa', 4, 25, true],
+            ['flow', '流量 SLM', 5, 35, true],
+            ['fraction', '碳源 %', 20, 70, false],
+            ['gap', '层距 mm', 20, 70, false],
+            ['bore', '气道 %', 20, 45, false],
+            ['hours', '时长 h', 40, 160, false],
+          ].map(([k, lbl, lo, hi, checked]) => `<div class="opt-var-row">
+            <label class="checkbox-inline"><input type="checkbox" data-opt-var="${k}" ${checked ? 'checked' : ''} /> ${lbl}</label>
+            <input type="number" step="any" data-opt-min="${k}" value="${lo}" aria-label="${lbl}下限" />
+            <input type="number" step="any" data-opt-max="${k}" value="${hi}" aria-label="${lbl}上限" />
+          </div>`).join('')}
         </div>
         <div class="study-actions">
           <button type="button" class="text-button" id="opt-run" ${sim ? '' : 'disabled'}>运行 Pareto 优化</button>
@@ -164,6 +179,10 @@ export class ProductionPanels {
         <div class="field-grid">
           <label class="field"><span>炉次名称</span><input id="twin-run-name" value="炉次-2026-01" /></label>
           <label class="field"><span>设备编号</span><input id="twin-furnace-id" value="CVI-01" /></label>
+        </div>
+        <div class="study-actions">
+          <label class="text-button">导入 PLC CSV <input type="file" id="twin-plc-file" accept=".csv,.txt" hidden /></label>
+          <label class="text-button">导入质检 CSV <input type="file" id="twin-qc-file" accept=".csv,.txt" hidden /></label>
         </div>
         <label class="field"><span>PLC 工艺日志 CSV</span><textarea id="twin-plc-csv" rows="4">${SAMPLE_PLC_CSV}</textarea></label>
         <label class="field"><span>分层质检密度 CSV</span><textarea id="twin-qc-csv" rows="3">${SAMPLE_QC_CSV}</textarea></label>
@@ -212,11 +231,15 @@ export class ProductionPanels {
       try {
         const targetDensity = Number(host.querySelector<HTMLInputElement>('#opt-target-density')?.value ?? 1.2);
         const budget = Number(host.querySelector<HTMLInputElement>('#opt-budget')?.value ?? 10);
-        const vars = [
-          { name: 'temperature', minValue: 960, maxValue: 1140 },
-          { name: 'pressure', minValue: 4, maxValue: 25 },
-          { name: 'flow', minValue: 5, maxValue: 35 },
-        ];
+        const vars = Array.from(host.querySelectorAll<HTMLInputElement>('[data-opt-var]:checked')).map(cb => {
+          const name = cb.dataset.optVar!;
+          const minValue = Number(host.querySelector<HTMLInputElement>(`[data-opt-min="${name}"]`)?.value ?? 0);
+          const maxValue = Number(host.querySelector<HTMLInputElement>(`[data-opt-max="${name}"]`)?.value ?? 1);
+          return { name, minValue, maxValue };
+        });
+        if (vars.length < 2 || vars.length > 5) {
+          throw new Error('请勾选 2 至 5 个优化变量');
+        }
         this.optimization = await runOptimization(sim.config, arrangement ?? undefined, vars, budget, targetDensity);
         optOut.innerHTML = renderParetoChart(this.optimization);
         bindApplyOpt();
@@ -260,6 +283,18 @@ export class ProductionPanels {
         /* backend offline */
       }
     };
+
+    const bindCsvUpload = (inputId: string, textareaId: string) => {
+      host.querySelector<HTMLInputElement>(inputId)?.addEventListener('change', async ev => {
+        const file = (ev.currentTarget as HTMLInputElement).files?.[0];
+        if (!file) return;
+        const ta = host.querySelector<HTMLTextAreaElement>(textareaId);
+        if (ta) ta.value = await file.text();
+        (ev.currentTarget as HTMLInputElement).value = '';
+      });
+    };
+    bindCsvUpload('#twin-plc-file', '#twin-plc-csv');
+    bindCsvUpload('#twin-qc-file', '#twin-qc-csv');
 
     host.querySelector<HTMLButtonElement>('#twin-refresh-btn')?.addEventListener('click', () => {
       void refreshArchive();

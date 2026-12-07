@@ -13,12 +13,14 @@ from typing import Any, Literal, Optional
 import numpy as np
 
 
+from .persistence import default_writable_dir
+
+
 class FieldArtifactStore:
     """Stores full-resolution 3D/2D simulation fields on disk without forced 24x36x24 downsampling."""
 
     def __init__(self, root: Optional[Path] = None, max_artifacts: int = 20) -> None:
-        default_root = Path(os.getenv("CVI_ARTIFACT_DIR", str(Path(__file__).resolve().parents[2] / ".cvi_artifacts")))
-        self.root = Path(root) if root is not None else default_root
+        self.root = Path(root) if root is not None else default_writable_dir("CVI_ARTIFACT_DIR", ".cvi_artifacts")
         self.max_artifacts = max(1, int(max_artifacts))
         self._lock = threading.Lock()
 

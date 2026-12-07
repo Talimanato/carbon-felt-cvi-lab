@@ -25,7 +25,8 @@ from .field_store import get_artifact_store
 from .materials import EPS_CLOSED, R_GAS, felt_microstructure, felt_surface_area, mixture_gas_properties
 from .mechanics import analyze_thermo_mechanics
 from .mechanism import GasMechanism
-from .p2_physics import compute_soot_risk, pulse_cvi_effective_factors
+from .p0_physics import texture_coupled_pyrocarbon_density
+from .p2_physics import apply_geometric_strip, compute_soot_risk, pulse_cvi_effective_factors
 from .preform import Preform, build_preforms, preform_rates
 from .process import flip_loading_state, process_steps
 from .runtime import SimulationCancelledError
@@ -906,19 +907,38 @@ def run_simulation(
         if stage.flip or stage.strip_depth_mm:
             # Remove visibly resolved near-surface deposit, then rotate the retained material.
             removed_g = 0.0
-            if stage.strip_depth_mm and strip_depth_mm is not None:
-                strip = porous_mask & (strip_depth_mm <= stage.strip_depth_mm)
-                if not np.any(strip):
-                    raise ValueError("去积碳深度小于当前网格能分辨的范围，请细化网格或增大深度")
-                removed_g = float(np.sum((rho_felt_kg[strip] - rho0_kg) * felt_vol[strip]) * 1000)
-                rho_felt_kg[strip] = rho0_kg
-                cumulative_removed_g += removed_g
+            if stage.strip_depth_mm:
+                if stage.regeometry_strip:
+                    spacing_m = (grid.dy, grid.dr) if use_rz else (grid.dz, grid.dy, grid.dx)
+                    cell_vol_arr = grid.vol if use_rz else np.full_like(rho_felt_kg, grid.cell_vol)
+                    stripped = apply_geometric_strip(
+                        porous_mask, grid.porous_frac, rho_felt_kg, grid.owner_layer,
+                        cell_vol_arr, spacing_m, stage.strip_depth_mm, rho0_kg, regeometry=True,
+                    )
+                    if stripped["strippedCellCount"] == 0:
+                        raise ValueError("去积碳深度小于当前网格能分辨的范围，请细化网格或增大深度")
+                    porous_mask = stripped["porousMask"]
+                    grid.porous_frac[:] = stripped["porousFrac"]
+                    grid.owner_layer[:] = stripped["ownerLayer"]
+                    rho_felt_kg = stripped["densityKgM3"]
+                    felt_vol = cell_vol_arr * grid.porous_frac
+                    total_felt_vol_m3 = max(float(np.sum(felt_vol)), 1.0e-12)
+                    removed_g = float(stripped["removedCarbonG"])
+                    cumulative_removed_g += removed_g
+                elif strip_depth_mm is not None:
+                    strip = porous_mask & (strip_depth_mm <= stage.strip_depth_mm)
+                    if not np.any(strip):
+                        raise ValueError("去积碳深度小于当前网格能分辨的范围，请细化网格或增大深度")
+                    removed_g = float(np.sum((rho_felt_kg[strip] - rho0_kg) * felt_vol[strip]) * 1000)
+                    rho_felt_kg[strip] = rho0_kg
+                    cumulative_removed_g += removed_g
             if stage.flip:
                 rho_felt_kg = flip_loading_state(rho_felt_kg).copy()
             eps = np.where(porous_mask, np.clip(eps0 - (rho_felt_kg - rho0_kg) / rho_pyc_kg, EPS_CLOSED, 0.96), 1.0)
             allocation_thiele = None
             stage_operations.append({"timeHours": stage.start, "flipped": stage.flip,
-                                     "stripDepthMm": stage.strip_depth_mm, "removedG": removed_g})
+                                     "stripDepthMm": stage.strip_depth_mm, "removedG": removed_g,
+                                     "regeometryStrip": stage.regeometry_strip})
         if stage.discontinuity:
             mean, uniformity, gain, porosity = compute_scalar_summary(rho_felt_kg / 1000)
             sub_times.append(stage.start)
@@ -1142,7 +1162,12 @@ def run_simulation(
                 rho_felt_kg += d_rho
             cumulative_outlet_g += step_outlet_g
             cumulative_deposited_g += step_mass_g
-            eps = np.where(porous_mask, np.clip(eps0 - (rho_felt_kg - rho0_kg) / rho_pyc_kg, EPS_CLOSED, 0.96), 1.0)
+            if config.textureDensityCoupling:
+                c2_tot = spec_res.c2 + (spec_res.c5 if spec_res.c5 is not None else 0.0)
+                rho_pyc_local = texture_coupled_pyrocarbon_density(c2_tot, spec_res.c3, spec_res.c4, config.pyrocarbonDensity, enabled=True) * 1000.0
+            else:
+                rho_pyc_local = rho_pyc_kg
+            eps = np.where(porous_mask, np.clip(eps0 - (rho_felt_kg - rho0_kg) / rho_pyc_local, EPS_CLOSED, 0.96), 1.0)
 
             # Record smooth trajectory point
             rho_g_sub = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
@@ -1157,6 +1182,12 @@ def run_simulation(
 
             micro_sub = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
             record_frame_diagnostics(rho_g_sub, temp_c_now, micro_sub.kappa, stage_species.carbon_efficiency)
+            if stage.target_mean_density is not None and mean_d >= stage.target_mean_density:
+                stage_operations.append({"timeHours": round(sub_t, 3), "flipped": False, "stripDepthMm": 0.0, "removedG": 0.0, "targetStop": True})
+                break
+
+        if stage.target_mean_density is not None and sub_means and sub_means[-1] >= stage.target_mean_density:
+            break
 
         if stages[step_idx + 1].discontinuity:
             # Bracket a process jump with left and right limits at the same hour.

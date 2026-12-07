@@ -41,10 +41,37 @@ forAll(mesh.C(), celli)
     const scalar epsRate = rMass / pyrocarbonDensity;
     if (epsRate > maxEpsRate) maxEpsRate = epsRate;
 
-    // Kozeny-Carman permeability update (isotropic base scaled by orientation)
-    const scalar kappa = Foam::max(1e-15, 1.8e-10 * Foam::pow(eps, 3.0) / Foam::sqr(Foam::max(1e-3, 1.0 - eps)));
-    kappaInv[celli] = symmTensor(1.0/kappa, 0, 0, 1.0/kappa, 0, 1.0/kappa);
-    dEffField[celli] = Foam::max(1e-7, 2.0e-4 * Foam::pow(openFrac, 1.785));
+    // Kozeny-Carman anisotropic permeability tensor update based on fiberOrientation
+    const scalar kappaBase = Foam::max(1e-15, 1.8e-10 * Foam::pow(eps, 3.0) / Foam::sqr(Foam::max(1e-3, 1.0 - eps)));
+    const scalar kr = Foam::max(1e-15, kappaBase * permRadial);
+    const scalar ky = Foam::max(1e-15, kappaBase * permAxial);
+    if (fiberOrientation == "cylindrical-radial")
+    {
+        const vector& cc = mesh.C()[celli];
+        const scalar rMag = Foam::hypot(cc.x(), cc.z());
+        const scalar ct = rMag > 1e-12 ? cc.x() / rMag : 1.0;
+        const scalar st = rMag > 1e-12 ? cc.z() / rMag : 0.0;
+        const scalar invKr = 1.0 / kr;
+        const scalar invKt = 1.0 / ky;
+        kappaInv[celli] = symmTensor(
+            invKr * ct * ct + invKt * st * st,
+            0.0,
+            (invKr - invKt) * ct * st,
+            invKt,
+            0.0,
+            invKr * st * st + invKt * ct * ct
+        );
+    }
+    else if (fiberOrientation == "planar-xy" || fiberOrientation == "axial-y")
+    {
+        kappaInv[celli] = symmTensor(1.0 / kr, 0.0, 0.0, 1.0 / ky, 0.0, 1.0 / kr);
+    }
+    else
+    {
+        kappaInv[celli] = symmTensor(1.0 / kappaBase, 0.0, 0.0, 1.0 / kappaBase, 0.0, 1.0 / kappaBase);
+    }
+    const scalar dScale = 0.5 * (diffRadial + diffAxial);
+    dEffField[celli] = Foam::max(1e-7, 2.0e-4 * dScale * Foam::pow(openFrac, 1.785));
 
     // Soot risk proxy from PAH supersaturation & high T
     const scalar tempExcess = Foam::max(0.0, (Tk - 1340.0) / 160.0);

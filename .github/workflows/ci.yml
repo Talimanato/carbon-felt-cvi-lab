@@ -33,3 +33,16 @@ jobs:
           cache: "pip"
       - run: pip install -r backend/requirements.txt
       - run: pytest -v
+
+  vv-regression:
+    name: P0-P3 V&V, OpenFOAM Case & Vercel Config Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - run: pip install numpy fastapi pydantic
+      - run: python3 -m py_compile api/index.py backend/app.py backend/cvi_sim/*.py
+      - run: python3 -m unittest tests/backend/test_p0_physics_and_calibration.py tests/backend/test_p1_openfoam_and_artifacts.py tests/backend/test_p2_production_loop.py tests/backend/test_p3_platform_and_vercel.py -v

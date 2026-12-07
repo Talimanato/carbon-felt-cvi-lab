@@ -38,20 +38,21 @@ int main(int argc, char *argv[])
         const dimensionedScalar cp("cp", dimSpecificHeatCapacity, 1350.0);
         const dimensionedScalar kEff("kEff", dimPower/(dimLength*dimTemperature), 0.18);
 
-        // 2. Quasi-steady momentum + Darcy-Forchheimer-Brinkman + continuity
+        // 2. Quasi-steady momentum + anisotropic Darcy-Forchheimer-Brinkman + continuity
         surfaceScalarField phi("phi", fvc::flux(rho * U));
         for (int corr = 0; corr < 12; ++corr)
         {
             volScalarField uMag(mag(U));
-            volScalarField dragScalar("dragScalar", (mu * (tr(kappaInv) / 3.0)) + rho * forchheimerBeta * uMag * isPorous);
+            volScalarField diagDrag("diagDrag", (mu * (tr(kappaInv) / 3.0)) + rho * forchheimerBeta * uMag * isPorous);
+            volVectorField anisoDrag("anisoDrag", mu * ((kappaInv & U) - (tr(kappaInv) / 3.0) * U));
 
             fvVectorMatrix UEqn
             (
                 fvm::div(phi, U)
               - fvm::laplacian(mu, U)
-              + fvm::Sp(dragScalar, U)
+              + fvm::Sp(diagDrag, U)
              ==
-                -fvc::grad(p)
+                -fvc::grad(p) - anisoDrag
             );
             UEqn.relax(0.6);
             UEqn.solve();
@@ -94,12 +95,24 @@ int main(int argc, char *argv[])
             qRxn[celli] = sr.reactionEnthalpyWPerM3;
         }
 
+        // Coupled radiative exchange source (fvDOM / P1 Rosseland-linearized emission-absorption)
+        const dimensionedScalar sigmaSB("sigmaSB", dimPower/(dimArea*pow4(dimTemperature)), 5.670374419e-8);
+        const dimensionedScalar kappaRad("kappaRad", inv(dimLength), 2.5);
+        const dimensionedScalar tWallRad("tWallRad", dimTemperature, Foam::max(300.0, gMax(T)));
+        volScalarField qRadSource
+        (
+            IOobject("qRadSource", runTime.timeName(), mesh, IOobject::NO_READ, IOobject::NO_WRITE),
+            radiationEnabled
+              ? (4.0 * kappaRad * sigmaSB * (pow4(tWallRad) - pow4(T)))
+              : dimensionedScalar("zeroRad", dimPower/dimVolume, 0.0) * (T / T)
+        );
+
         fvScalarMatrix EEqn
         (
             fvm::div(phi * cp, T)
           - fvm::laplacian(kEff, T)
          ==
-            Qem + qRxn
+            Qem + qRxn + qRadSource
         );
         EEqn.relax(0.7);
         EEqn.solve();

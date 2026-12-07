@@ -176,6 +176,11 @@ class Config(BaseModel):
     forchheimerBeta: float = Field(default=0.0, ge=0.0, le=10000.0)
     em3dEnabled: bool = False
     computeMechanics: bool = False
+    zoneTemperatures: list[float] = Field(default_factory=list, max_length=3)
+    wallInsulationU: float = Field(default=5.5, ge=0.5, le=80.0)
+    includeReactionEnthalpy: bool = True
+    textureDensityCoupling: bool = False
+    adaptiveTimeStepping: bool = False
     macroSteps: int = Field(default=8, ge=2, le=16)
     gridResolution: GridResolution = "standard"
 
@@ -193,6 +198,9 @@ class Config(BaseModel):
             raise ValueError("两尺度求解适用于恒定工况下的平板单层或堆叠装填")
         if self.radiationMode == "surface" and self.solverMode == "axisymmetric":
             raise ValueError("面对面辐射需要自动或三维求解")
+        if self.zoneTemperatures:
+            if len(self.zoneTemperatures) != 3 or any(not (800.0 <= t <= 1300.0) for t in self.zoneTemperatures):
+                raise ValueError("多温区温度须提供下/中/上 3 个 800–1300 °C 的数值")
         if self.feltMesh:
             if self.solverMode == "axisymmetric":
                 raise ValueError("STL 装填需要使用自动或三维求解")

@@ -137,12 +137,15 @@ def solve_flow_2d(
     face_op_r = opaque[:, :-1] | opaque[:, 1:]
     face_op_y = opaque[:-1, :] | opaque[1:, :]
 
-    # Boussinesq buoyancy force [N/m^3]
-    t_ref = float(np.mean(T_K[~opaque])) if np.any(~opaque) else 1000.0
+    # Exact variable-density buoyancy force [N/m^3] (accurate across 300 K -> 1350 K)
     rho_ref = float(np.mean(rho[~opaque])) if np.any(~opaque) else 0.03
-    f_buoy_y = rho_ref * config.gravity * (T_K - t_ref) / max(t_ref, 200.0)
+    f_buoy_y = (rho_ref - rho) * config.gravity
     f_buoy_y[opaque] = 0.0
     buoy_face_y = 0.5 * (f_buoy_y[:-1, :] + f_buoy_y[1:, :]) * vol_y
+    if config.forchheimerBeta > 0.0 and initial_guess is not None and initial_guess.speed.shape == (ny, nr):
+        forch = np.where(grid.region == POROUS, grid.porous_frac * rho * config.forchheimerBeta * initial_guess.speed, 0.0)
+        drag_r = drag_r + 0.5 * (forch[:, :-1] + forch[:, 1:])
+        drag_y = drag_y + 0.5 * (forch[:-1, :] + forch[1:, :])
 
     # Diffusion coefficients on staggered ur control volume
     # Radial neighbors at cell centers r_centers[0..nr-1]
@@ -497,11 +500,15 @@ def solve_flow_3d(
     drag_y = 0.5 * (drag_axial[:, :-1, :] + drag_axial[:, 1:, :])
     drag_z = 0.5 * (drag_horizontal[:-1, :, :] + drag_horizontal[1:, :, :])
 
-    t_ref = float(np.mean(T_K[~opaque])) if np.any(~opaque) else 1000.0
     rho_ref = float(np.mean(rho[~opaque])) if np.any(~opaque) else 0.03
-    f_buoy_y = rho_ref * config.gravity * (T_K - t_ref) / max(t_ref, 200.0)
+    f_buoy_y = (rho_ref - rho) * config.gravity
     f_buoy_y[opaque] = 0.0
     buoy_y = 0.5 * (f_buoy_y[:, :-1, :] + f_buoy_y[:, 1:, :]) * vol
+    if config.forchheimerBeta > 0.0 and initial_guess is not None and initial_guess.speed.shape == (nz, ny, nx):
+        forch = np.where(grid.region == POROUS, grid.porous_frac * rho * config.forchheimerBeta * initial_guess.speed, 0.0)
+        drag_x = drag_x + 0.5 * (forch[:, :, :-1] + forch[:, :, 1:])
+        drag_y = drag_y + 0.5 * (forch[:, :-1, :] + forch[:, 1:, :])
+        drag_z = drag_z + 0.5 * (forch[:-1, :, :] + forch[1:, :, :])
 
     if initial_guess is not None and initial_guess.ux.shape == (nz, ny, nx):
         ux_f = 0.5 * (initial_guess.ux[:, :, :-1] + initial_guess.ux[:, :, 1:])

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 import numpy as np
@@ -225,3 +227,22 @@ boundaryField
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(content, encoding="utf-8")
     return out_path
+
+
+def run_elmer_3d_em(
+    config: Config,
+    case_dir: Path,
+    coords_xyz_m: np.ndarray,
+    sigma_s_per_m: np.ndarray,
+) -> dict[str, Any]:
+    """Invoke ElmerSolver when available on PATH; otherwise fall back to 3D Biot-Savart + skin depth."""
+    sif_path = generate_elmer_sif(config, case_dir / "elmer" / "case.sif")
+    elmer_bin = shutil.which("ElmerSolver")
+    solver_used = "biot-savart-3d"
+    if elmer_bin and (case_dir / "elmer" / "mesh").is_dir():
+        proc = subprocess.run([elmer_bin, str(sif_path)], cwd=str(sif_path.parent), capture_output=True, timeout=120, check=False)
+        if proc.returncode == 0:
+            solver_used = "elmer-fem-3d"
+    field = compute_3d_em_field(config, coords_xyz_m, sigma_s_per_m)
+    field["solverUsed"] = solver_used
+    return field

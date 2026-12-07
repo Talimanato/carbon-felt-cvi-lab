@@ -12,12 +12,14 @@ from pathlib import Path
 from typing import Any, Optional
 
 
+from .persistence import default_writable_dir
+
+
 class TwinStore:
     """Thread-safe SQLite store for digital twin furnace runs and equipment calibration records."""
 
     def __init__(self, db_path: Optional[Path] = None) -> None:
-        default_path = Path(os.getenv("CVI_TWIN_DB", str(Path(__file__).resolve().parents[2] / ".cvi_twin.db")))
-        self.db_path = Path(db_path) if db_path is not None else default_path
+        self.db_path = Path(db_path) if db_path is not None else default_writable_dir("CVI_TWIN_DB", ".cvi_twin.db")
         self._lock = threading.Lock()
         self._initialized = False
 

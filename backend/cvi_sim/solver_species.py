@@ -25,6 +25,7 @@ from .geometry import (
 from .materials import R_GAS, FeltMicrostructure, GasMixtureFields
 from .diagnostics import relative_residual
 from .mechanism import GasMechanism
+from .p0_physics import norinaga_c2h2_aromatization_rate
 
 M_CARBON = 0.012011  # kg/mol
 
@@ -45,6 +46,7 @@ class SpeciesResult:
     c5: np.ndarray | None = None       # C2H2 acetylene intermediate [mol/m^3]
     thiele_allocation: np.ndarray | None = None  # pre-effectiveness Thiele for subgrid mass allocation
     outlet_c_flux: float = 0.0  # mol C/s evaluated at the outlet boundary
+    reaction_enthalpy_w_m3: np.ndarray | None = None
     residuals: list[dict[str, float]] = field(default_factory=list)
 
 
@@ -206,24 +208,11 @@ def _norinaga_c2h2_yield(T_K: np.ndarray) -> np.ndarray:
 
 
 def _norinaga_c2h2_aromatic_rate(T_K: np.ndarray, pressure_kpa: float, c_c2h2: np.ndarray) -> np.ndarray:
-    """Linearized apparent C2H2 aromatic-formation coefficient [1/s].
-
-    The detailed mechanism is nonlinear. At each temperature the rate is anchored
-    at x_C2H2=0.01; the concentration-independent initiation fraction is fitted
-    from the detailed mechanism at each temperature (about 26-34%).
-    """
-    T = np.asarray(T_K)
-    k01 = np.exp(np.interp(T, NORINAGA_C2H4_T_K, np.log(NORINAGA_C2H2_K01_S)))
-    # At fixed C2H2 mole fraction the detailed rate scales nearly linearly with
-    # pressure at 1343 K (fitted exponent ~1.00), unlike the weaker C2H4 law.
-    pressure_factor = np.clip(pressure_kpa / 30.0, 0.2, 5.0)
-    k01 = k01 * pressure_factor
-    c_ref_mol_m3 = 0.01 * max(pressure_kpa * 1000.0, 100.0) / (R_GAS * np.maximum(T, 300.0))
-    init_frac = np.interp(T, NORINAGA_C2H4_T_K, NORINAGA_C2H2_INIT_FRAC)
-    a_init = init_frac * k01
-    c_ref_kmol_m3 = np.maximum(c_ref_mol_m3 / 1000.0, 1.0e-12)
-    b_assoc = (1.0 - init_frac) * k01 / c_ref_kmol_m3
-    return a_init + b_assoc * np.maximum(c_c2h2, 0.0) / 1000.0
+    """2D (T, log x_C2H2) tabulated C2H2 aromatization rate [1/s] with pressure scaling."""
+    T = np.asarray(T_K, dtype=np.float64)
+    c_tot = max(pressure_kpa * 1000.0, 100.0) / (R_GAS * np.maximum(T, 300.0))
+    x_c2h2 = np.maximum(c_c2h2, 0.0) / np.maximum(c_tot, 1.0e-9)
+    return norinaga_c2h2_aromatization_rate(T, pressure_kpa, x_c2h2)
 
 
 def _reaction_rates(

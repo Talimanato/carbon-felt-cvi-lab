@@ -122,6 +122,11 @@ export interface Config {
   forchheimerBeta: number;
   em3dEnabled: boolean;
   computeMechanics: boolean;
+  zoneTemperatures: number[];
+  wallInsulationU: number;
+  includeReactionEnthalpy: boolean;
+  textureDensityCoupling: boolean;
+  adaptiveTimeStepping: boolean;
   macroSteps: number;
   gridResolution: GridResolution;
 }
@@ -547,6 +552,8 @@ export const DEFAULT: Config = {
   solverMode: 'auto', solverEngine: 'python-fvm', radiationModel: 'auto', fiberOrientation: 'isotropic',
   assemblyParts: [], openfoamParallelProcs: 4, openfoamMeshTargetCells: 250000,
   openfoamTurbulence: 'laminar', forchheimerBeta: 0, em3dEnabled: false, computeMechanics: false,
+  zoneTemperatures: [], wallInsulationU: 5.5, includeReactionEnthalpy: true,
+  textureDensityCoupling: false, adaptiveTimeStepping: false,
   couplingMode: 'coupled', macroSteps: 8, gridResolution: 'standard',
   permeabilityRadial: 1, permeabilityAxial: 1, diffusivityRadial: 1, diffusivityAxial: 1,
 };
@@ -674,6 +681,7 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   coilCurrent: [0, 1200], coilFrequency: [1, 100], electrodeCurrent: [0, 500], sensorAccuracy: [0.1, 10],
   kineticScale: [0.02, 50], macroSteps: [2, 16],
   openfoamParallelProcs: [1, 64], openfoamMeshTargetCells: [10000, 5000000], forchheimerBeta: [0, 10000],
+  wallInsulationU: [0.5, 80],
   permeabilityRadial: [0.05, 10], permeabilityAxial: [0.05, 10],
   diffusivityRadial: [0.05, 3], diffusivityAxial: [0.05, 3],
   inletX: [-700, 700], inletY: [-1000, 1000], inletZ: [-700, 700],
@@ -748,8 +756,14 @@ export function validateConfig(value: unknown): Config {
   if (!Array.isArray(config.assemblyParts) || config.assemblyParts.length > 32) {
     throw new Error('多部件装配体最多支持 32 个构件');
   }
-  if (typeof config.em3dEnabled !== 'boolean' || typeof config.computeMechanics !== 'boolean') {
-    throw new Error('三维电磁和热-力学开关必须为布尔值');
+  if (typeof config.em3dEnabled !== 'boolean' || typeof config.computeMechanics !== 'boolean'
+    || typeof config.includeReactionEnthalpy !== 'boolean' || typeof config.textureDensityCoupling !== 'boolean'
+    || typeof config.adaptiveTimeStepping !== 'boolean') {
+    throw new Error('三维电磁、热-力学和 P0 物理开关必须为布尔值');
+  }
+  if (!Array.isArray(config.zoneTemperatures) || (config.zoneTemperatures.length !== 0 && config.zoneTemperatures.length !== 3)
+    || config.zoneTemperatures.some(t => typeof t !== 'number' || !Number.isFinite(t) || t < 800 || t > 1300)) {
+    throw new Error('多温区温度须为空或包含下/中/上 3 个 800–1300 °C 的数值');
   }
   if (typeof config.layout !== 'string' || !Object.hasOwn(LAYOUT_NAMES, config.layout)
     || !['bottom', 'top', 'side'].includes(config.route)

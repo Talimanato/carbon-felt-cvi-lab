@@ -20,3 +20,6 @@ venv/
 .cvi_twin.db
 .cvi_twin.db-wal
 .cvi_twin.db-shm
+.cvi_platform.db
+.cvi_platform.db-wal
+.cvi_platform.db-shm

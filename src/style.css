@@ -579,6 +579,9 @@ button.active, .top-actions button[aria-expanded=true] { background: var(--activ
 .pareto-dot { fill: rgba(148, 163, 184, .55); }
 .pareto-dot.is-pareto { fill: #38bdf8; }
 .pareto-dot.is-best { fill: #fbbf24; stroke: #fff; stroke-width: 1.2; }
+.opt-var-grid { display: grid; gap: 5px; margin: 8px 0; }
+.opt-var-row { display: grid; grid-template-columns: minmax(84px, 1fr) 64px 64px; gap: 5px; align-items: center; }
+.opt-var-row input[type="number"] { height: 26px; padding: 0 5px; font-size: 11px; background: var(--control); border: 1px solid var(--line); border-radius: 6px; }
 .arrangement-editor { display: grid; gap: 10px; }
 .arrangement-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .arrangement-editor .text-button { justify-self: start; }

@@ -8,6 +8,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from .config import ArrangementObject, SimulationRequest
+from .persistence import get_platform_store
 from .runtime import SimulationCancelledError, SimulationRuntime
 
 
@@ -64,6 +65,10 @@ class JobRegistry:
             self.prune()
             self.jobs[job.id] = job
         try:
+            get_platform_store().upsert_job(job.id, "queued")
+        except Exception:
+            pass
+        try:
             runtime.executor.submit(self.run, runtime, job, work)
         except RuntimeError:
             runtime.release_slot()
@@ -85,12 +90,20 @@ class JobRegistry:
                 if job.cancel.is_set():
                     raise SimulationCancelledError("作业已取消")
                 job.state = "running"
+            try:
+                get_platform_store().upsert_job(job.id, "running")
+            except Exception:
+                pass
             result = work(job, on_progress)
             with self.lock:
                 if job.cancel.is_set():
                     raise SimulationCancelledError("作业已取消")
                 job.result = result
                 job.state = "complete"
+            try:
+                get_platform_store().upsert_job(job.id, "complete", progress=job.progress)
+            except Exception:
+                pass
         except SimulationCancelledError:
             runtime.record_outcome(cancelled=True)
             with self.lock:
@@ -102,6 +115,10 @@ class JobRegistry:
             with self.lock:
                 job.state = "failed"
                 job.error = str(error) if isinstance(error, ValueError) else "后台作业求解失败"
+            try:
+                get_platform_store().upsert_job(job.id, "failed", error=job.error)
+            except Exception:
+                pass
         finally:
             with self.lock:
                 job.finished = monotonic()

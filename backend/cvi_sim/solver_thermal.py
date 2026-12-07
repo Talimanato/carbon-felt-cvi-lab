@@ -64,6 +64,14 @@ def _radiative_opaque_mask(region: np.ndarray) -> np.ndarray:
     )
 
 
+def _zone_heater_temperature_k(config: Config, ny: int) -> np.ndarray:
+    """Return axial heater setpoint profile [K] of shape (ny,) supporting 3-zone control."""
+    if len(config.zoneTemperatures) == 3:
+        z_k = np.array(config.zoneTemperatures, dtype=np.float64) + 273.15 + 18.0
+        return np.interp(np.linspace(0.0, 2.0, ny), np.array([0.0, 1.0, 2.0]), z_k)
+    return np.full(ny, config.temperature + 273.15 + 18.0, dtype=np.float64)
+
+
 def solve_thermal_2d(
     config: Config,
     grid: CylindricalGrid,
@@ -74,6 +82,7 @@ def solve_thermal_2d(
     q_em: Optional[np.ndarray] = None,
     initial_T_k: Optional[np.ndarray] = None,
     newton_iters: int = 8,
+    q_rxn: Optional[np.ndarray] = None,
 ) -> ThermalResult:
     """Simultaneous coupled 2D-RZ FVM Newton solver for Energy (T) and P1 Radiation (G)."""
     ny, nr = grid.ny, grid.nr
@@ -91,7 +100,9 @@ def solve_thermal_2d(
         T = np.full((ny, nr), t_set_k - 15.0, dtype=np.float64)
         T[grid.inlet_mask] = t_in_k
 
-    q_src = q_em if q_em is not None else np.zeros((ny, nr), dtype=np.float64)
+    q_src = q_em.copy() if q_em is not None else np.zeros((ny, nr), dtype=np.float64)
+    if q_rxn is not None and config.includeReactionEnthalpy:
+        q_src = q_src + q_rxn
 
     k_eff = _build_k_eff(grid.region, grid.porous_frac, gas.k_g, k_felt)
     k_e = 2.0 * k_eff[:, :-1] * k_eff[:, 1:] / np.maximum(k_eff[:, :-1] + k_eff[:, 1:], 1.0e-12)
@@ -147,11 +158,12 @@ def solve_thermal_2d(
         u_wall = 55.0
         t_wall_ext = t_set_k
     else:
-        u_wall = 5.5
+        u_wall = float(config.wallInsulationU)
         t_wall_ext = t_amb_k
 
     heater_fixed = (grid.region == HEATER) if config.heatingMode == "resistance" else np.zeros((ny, nr), dtype=bool)
-    t_heater = t_set_k + 18.0
+    t_heater_profile = _zone_heater_temperature_k(config, ny)
+    t_heater = float(np.mean(t_heater_profile))
     fixed_t = heater_fixed | grid.inlet_mask
 
     ua_r = u_wall * grid.area_r[:, -1]
@@ -343,6 +355,7 @@ def solve_thermal_3d(
     initial_T_k: Optional[np.ndarray] = None,
     picard_iters: int = 6,
     surface_radiation: SurfaceRadiation | None = None,
+    q_rxn: Optional[np.ndarray] = None,
 ) -> ThermalResult:
     """3D implicit FVM energy solver with Rosseland or surface exchange in the cavity."""
     nz, ny, nx = grid.nz, grid.ny, grid.nx
@@ -361,7 +374,9 @@ def solve_thermal_3d(
         T[grid.inlet_mask] = t_in_k
         T[out_mask] = t_amb_k
 
-    q_src = q_em if q_em is not None else np.zeros((nz, ny, nx), dtype=np.float64)
+    q_src = q_em.copy() if q_em is not None else np.zeros((nz, ny, nx), dtype=np.float64)
+    if q_rxn is not None and config.includeReactionEnthalpy:
+        q_src = q_src + q_rxn
     rad_opaque = _radiative_opaque_mask(grid.region)
 
     k_base = _build_k_eff(grid.region, grid.porous_frac, gas.k_g, k_felt)
@@ -381,7 +396,7 @@ def solve_thermal_3d(
         u_wall = 55.0
         t_wall_ext = t_set_k
     else:
-        u_wall = 5.5
+        u_wall = float(config.wallInsulationU)
         t_wall_ext = t_amb_k
 
     ua_wall = np.zeros((nz, ny, nx), dtype=np.float64)

@@ -9,6 +9,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .config import ArrangementObject, Config, KINETIC_MODEL_VERSION, generate_arrangement
+from .p0_physics import multi_param_regularized_calibration
 from .geometry import build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 from .materials import EPS_CLOSED
 from .runtime import SimulationCancelledError
@@ -454,6 +455,82 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
             "增重曲线或至少终点密度/孔隙率",
             "气体流量标况定义与论文单位换算",
         ],
+    }
+
+
+class MultiCalibrationRequest(CalibrationRequest):
+    fitActivationScale: bool = True
+    fitPyrocarbonDensity: bool = True
+    regWeight: float = Field(default=1.0e-2, ge=0.0, le=10.0)
+
+
+def fit_multi_parameters(
+    request: MultiCalibrationRequest,
+    sim_runner: Optional[SimRunner] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> dict[str, Any]:
+    """Regularized multi-parameter inverse calibration over [kineticScale, surfaceActivationScale, pyrocarbonDensity]."""
+    if sim_runner is None:
+        from .solver_coupled import run_simulation
+
+        def default_runner(cfg: Config, arr: Optional[list[ArrangementObject]], ce: Optional[threading.Event]) -> dict[str, Any]:
+            return run_simulation(cfg, arr, cancel_event=ce)
+
+        sim_runner = default_runner
+
+    max_time = max(p.timeHours for p in request.points)
+    raw = request.config.model_dump()
+    raw["hours"] = max_time
+    raw["gridResolution"] = "fast"
+    raw["macroSteps"] = min(4, max(2, request.config.macroSteps))
+    arrangement = request.arrangement
+
+    names = ["kineticScale"]
+    initial = [float(request.config.kineticScale)]
+    bounds: list[tuple[float, float]] = [(request.minScale, request.maxScale)]
+    if request.fitActivationScale:
+        names.append("surfaceActivationScale")
+        initial.append(float(request.config.surfaceActivationScale))
+        bounds.append((0.85, 1.15))
+    if request.fitPyrocarbonDensity:
+        names.append("pyrocarbonDensity")
+        initial.append(float(request.config.pyrocarbonDensity))
+        bounds.append((1.55, 2.20))
+
+    def eval_residuals(vec: np.ndarray) -> np.ndarray:
+        if cancel_event is not None and cancel_event.is_set():
+            raise SimulationCancelledError("多参数标定已中止")
+        patch = {name: float(val) for name, val in zip(names, vec)}
+        cfg = Config(**{**raw, **patch})
+        arr = arrangement if arrangement is not None else generate_arrangement(cfg)
+        sim = sim_runner(cfg, arr, cancel_event)
+        _, _, pred, target, norm_err = _cost_and_rows(sim, request.points)
+        return norm_err
+
+    fitted = multi_param_regularized_calibration(
+        eval_residuals,
+        np.array(initial, dtype=np.float64),
+        bounds,
+        reg_weight=request.regWeight,
+        max_iters=12,
+    )
+    param_map = dict(zip(names, fitted["params"]))
+    ci_map = dict(zip(names, fitted["ci95"]))
+    calibrated_cfg = request.config.model_copy(
+        update={
+            **param_map,
+            "kineticScaleSource": "calibrated",
+            "kineticScaleModelVersion": KINETIC_MODEL_VERSION,
+        }
+    )
+    return {
+        "status": "ok",
+        "parameters": param_map,
+        "ci95": ci_map,
+        "rmseNormalized": fitted["rmse"],
+        "iterations": fitted["iterations"],
+        "converged": fitted["converged"],
+        "calibratedConfig": calibrated_cfg.model_dump(),
     }
 
 
