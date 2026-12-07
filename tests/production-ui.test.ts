@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { PROCESS_RECIPES, simulate, validateConfig } from '../src/model.ts';
 import { escapeHtml } from '../src/ui/dom.ts';
 import { generateEngineeringReportHtml } from '../src/ui/report.ts';
@@ -85,4 +87,34 @@ test('generateEngineeringReportHtml emits escaped metrics, layer summary, and sn
   assert.ok(html.includes('11.20 V'));
   assert.equal(html.includes('<script>alert(1)</script>'), false);
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+});
+
+test('light theme tokens and top quick-switch sidebar step tabs are configured cleanly', () => {
+  const root = resolve(import.meta.dirname, '..');
+  const html = readFileSync(resolve(root, 'index.html'), 'utf8');
+  const css = readFileSync(resolve(root, 'src/style.css'), 'utf8');
+  const workbench = readFileSync(resolve(root, 'src/workbench.ts'), 'utf8');
+  const scene = readFileSync(resolve(root, 'src/scene.ts'), 'utf8');
+
+  // Light theme declarations across HTML, CSS, and 3D studio scene
+  assert.ok(html.includes('<meta name="color-scheme" content="light" />'));
+  assert.ok(css.includes('color-scheme: light;'));
+  assert.ok(css.includes('--backdrop: #edf2f8;'));
+  assert.ok(css.includes('--surface: #ffffff;'));
+  assert.ok(css.includes('[hidden]:not([hidden="until-found"])'));
+  assert.equal(scene.includes("new THREE.Color('#09111b')"), false);
+  assert.ok(scene.includes("new THREE.Color('#eaf0f6')"));
+
+  // Top pinned 4-step switcher above scrollable config form, with recipe inside step 1
+  const headerIdx = workbench.indexOf('<div class="config-header">');
+  const tablistIdx = workbench.indexOf('<div class="config-tablist"');
+  const formIdx = workbench.indexOf('<form id="config-form"');
+  assert.ok(headerIdx > 0 && tablistIdx > headerIdx && formIdx > tablistIdx);
+  assert.equal(workbench.includes('config-pinned'), false);
+  assert.ok(workbench.includes('data-config-tab="process"'));
+  assert.ok(workbench.includes('data-config-tab="loading"'));
+  assert.ok(workbench.includes('data-config-tab="spatial"'));
+  assert.ok(workbench.includes('data-config-tab="solver"'));
+  assert.ok(workbench.includes('hidden="until-found"'));
+  assert.ok(workbench.indexOf('id="process-recipe"') < headerIdx);
 });

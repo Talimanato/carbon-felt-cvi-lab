@@ -1463,8 +1463,14 @@ function editSelectedSensor(patch: Partial<SensorPoint>): void {
 }
 
 const CONFIG_TABS: ConfigTab[] = ['process', 'loading', 'spatial', 'solver'];
+const CONFIG_TAB_SUBTITLES: Record<ConfigTab, string> = {
+  process: '1/4 · 配方、炉温与气氛工艺',
+  loading: '2/4 · 炉体尺寸、碳毡装填与微结构',
+  spatial: '3/4 · 炉内构件、进出口与测点布置',
+  solver: '4/4 · 求解引擎、网格与高级物理',
+};
 
-function showConfigTab(tab: ConfigTab, focusTab = false): void {
+function showConfigTab(tab: ConfigTab, focusTab = false, resetScroll = true): void {
   activeConfigTab = tab;
   document.querySelectorAll<HTMLButtonElement>('[data-config-tab]').forEach(button => {
     const selected = button.dataset.configTab === tab;
@@ -1472,10 +1478,24 @@ function showConfigTab(tab: ConfigTab, focusTab = false): void {
     button.tabIndex = selected ? 0 : -1;
     if (selected && focusTab) button.focus();
   });
+  const subtitle = document.querySelector<HTMLElement>('#config-step-subtitle');
+  if (subtitle) subtitle.textContent = CONFIG_TAB_SUBTITLES[tab];
   for (const key of CONFIG_TABS) {
-    element(`#config-panel-${key}`).hidden = key !== tab;
+    const panel = element(`#config-panel-${key}`);
+    if (key === tab) panel.removeAttribute('hidden');
+    else panel.setAttribute('hidden', 'until-found');
+  }
+  if (resetScroll) {
+    const form = document.querySelector<HTMLElement>('#config-form');
+    if (form) form.scrollTop = 0;
   }
   syncSpatialVisuals?.();
+}
+
+for (const key of CONFIG_TABS) {
+  element(`#config-panel-${key}`).addEventListener('beforematch', () => {
+    showConfigTab(key, false, false);
+  });
 }
 
 const configTablist = element('.config-tablist');

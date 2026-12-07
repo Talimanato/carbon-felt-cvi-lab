@@ -17,7 +17,7 @@ export function meshSection(stats: NonNullable<SimulationDiagnostics['meshStats'
     const y = -height / 2 + j * dy;
     positions.push(left, y, 0, radius, y, 0);
   }
-  return lineSegments(positions, '#8cd6ff');
+  return lineSegments(positions, '#0369a1');
 }
 
 function lineSegments(positions: number[], color: string): THREE.LineSegments {
@@ -95,5 +95,5 @@ export function velocityArrows(grid: VoxelFields, velocity: Float32Array, refere
       }
     }
   }
-  return lineSegments(positions, '#75f3d8');
+  return lineSegments(positions, '#0d9488');
 }

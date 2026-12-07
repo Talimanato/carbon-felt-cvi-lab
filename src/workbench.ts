@@ -155,6 +155,14 @@ function stlControls(): string {
 }
 
 function processControls(config: Config): string {
+  const recipe = `<label class="field prominent-field">
+      <span>快速预设工况</span>
+      <select id="process-recipe">
+        <option value="">自定义工况</option>
+        ${PROCESS_RECIPES.map(r => `<option value="${escapeHtml(r.id)}" title="${escapeHtml(r.description)}">${escapeHtml(r.name)}</option>`).join('')}
+      </select>
+    </label>`;
+
   const core = `<div class="subsection-title">核心工艺窗口</div>
     <div class="field-grid two-emphasis">
       ${numeric(config, '炉控温度', 'temperature', '°C', 800, 1300, 'any')}
@@ -194,7 +202,7 @@ function processControls(config: Config): string {
       <input type="file" id="mechanism-file" accept=".yaml,.yml" hidden></div>
     <p class="field-hint" id="mechanism-status" role="status"></p>`;
 
-  return `${core}${gas}${heating}${advancedBlock('多周期 / 工艺时间表', schedule, '升温 / 翻转 / 去积碳')}${advancedBlock('自定义气相反应机理', mechanism, 'Cantera YAML')}`;
+  return `${recipe}${core}${gas}${heating}${advancedBlock('多周期 / 工艺时间表', schedule, '升温 / 翻转 / 去积碳')}${advancedBlock('自定义气相反应机理', mechanism, 'Cantera YAML')}`;
 }
 
 function spatialControls(config: Config): string {
@@ -336,48 +344,43 @@ export function renderApp(config: Config): void {
       </header>
 
       <aside id="settings-panel" class="config-panel sidebar-panel" aria-labelledby="settings-heading">
-        <div class="panel-heading">
-          <div><h2 id="settings-heading">工况配置</h2><small>分步配置 · 底部运行</small></div>
-          <div class="panel-actions">
-            <button id="import" class="icon-button" type="button" title="导入工况" aria-label="导入工况">${icon('upload')}</button>
-            <button id="export-config" class="icon-button" type="button" title="保存工况" aria-label="保存工况">${icon('download')}</button>
-            <button id="defaults" class="icon-button" type="button" title="恢复默认" aria-label="恢复默认">${icon('reset')}</button>
-            <button id="close-settings" class="icon-button" type="button" title="收起工况" aria-label="收起工况">${icon('close')}</button>
+        <div class="config-header">
+          <div class="panel-heading">
+            <div><h2 id="settings-heading">工况配置</h2><small id="config-step-subtitle">1/4 · 配方、炉温与气氛工艺</small></div>
+            <div class="panel-actions">
+              <button id="import" class="icon-button" type="button" title="导入工况" aria-label="导入工况">${icon('upload')}</button>
+              <button id="export-config" class="icon-button" type="button" title="保存工况" aria-label="保存工况">${icon('download')}</button>
+              <button id="defaults" class="icon-button" type="button" title="恢复默认" aria-label="恢复默认">${icon('reset')}</button>
+              <button id="close-settings" class="icon-button" type="button" title="收起工况" aria-label="收起工况">${icon('close')}</button>
+            </div>
+          </div>
+          <div class="config-tablist" role="tablist" aria-label="工况配置主步骤">
+            <button type="button" role="tab" id="config-tab-process" aria-selected="true" tabindex="0" data-config-tab="process"><span class="tab-step-num" aria-hidden="true">1</span><span class="tab-step-label">工艺</span></button>
+            <button type="button" role="tab" id="config-tab-loading" aria-selected="false" tabindex="-1" data-config-tab="loading"><span class="tab-step-num" aria-hidden="true">2</span><span class="tab-step-label">装填</span></button>
+            <button type="button" role="tab" id="config-tab-spatial" aria-selected="false" tabindex="-1" data-config-tab="spatial"><span class="tab-step-num" aria-hidden="true">3</span><span class="tab-step-label">布置</span></button>
+            <button type="button" role="tab" id="config-tab-solver" aria-selected="false" tabindex="-1" data-config-tab="solver"><span class="tab-step-num" aria-hidden="true">4</span><span class="tab-step-label">求解</span></button>
           </div>
         </div>
         <form id="config-form" class="config-form">
-          <div class="config-pinned">
-            <label class="field prominent-field">
-              <span>快速预设工况</span>
-              <select id="process-recipe">
-                <option value="">自定义工况</option>
-                ${PROCESS_RECIPES.map(r => `<option value="${escapeHtml(r.id)}" title="${escapeHtml(r.description)}">${escapeHtml(r.name)}</option>`).join('')}
-              </select>
-            </label>
-            <div id="config-summary-strip" class="config-summary-strip" aria-live="polite"></div>
-          </div>
-          <div class="config-tablist" role="tablist" aria-label="工况配置分类">
-            <button type="button" role="tab" id="config-tab-process" aria-controls="config-panel-process" aria-selected="true" tabindex="0" data-config-tab="process">工艺</button>
-            <button type="button" role="tab" id="config-tab-loading" aria-controls="config-panel-loading" aria-selected="false" tabindex="-1" data-config-tab="loading">装填</button>
-            <button type="button" role="tab" id="config-tab-spatial" aria-controls="config-panel-spatial" aria-selected="false" tabindex="-1" data-config-tab="spatial">布置</button>
-            <button type="button" role="tab" id="config-tab-solver" aria-controls="config-panel-solver" aria-selected="false" tabindex="-1" data-config-tab="solver">求解</button>
-          </div>
           <div class="config-tab-panels">
             <section id="config-panel-process" role="tabpanel" aria-labelledby="config-tab-process">
               <div class="config-tab-body">${processControls(config)}</div>
             </section>
-            <section id="config-panel-loading" role="tabpanel" aria-labelledby="config-tab-loading" hidden>
+            <section id="config-panel-loading" role="tabpanel" aria-labelledby="config-tab-loading" hidden="until-found">
               <div class="config-tab-body">${loadingControls(config)}</div>
             </section>
-            <section id="config-panel-spatial" role="tabpanel" aria-labelledby="config-tab-spatial" hidden>
+            <section id="config-panel-spatial" role="tabpanel" aria-labelledby="config-tab-spatial" hidden="until-found">
               <div class="config-tab-body">${spatialControls(config)}</div>
             </section>
-            <section id="config-panel-solver" role="tabpanel" aria-labelledby="config-tab-solver" hidden>
+            <section id="config-panel-solver" role="tabpanel" aria-labelledby="config-tab-solver" hidden="until-found">
               <div class="config-tab-body">${solverControls(config)}</div>
             </section>
           </div>
         </form>
-        <div class="panel-footer-note">修改参数会自动标记为待重算；按 Ctrl/⌘ + Enter 可直接运行。</div>
+        <div class="panel-footer-note">
+          <div id="config-summary-strip" class="config-summary-strip" aria-live="polite"></div>
+          <span>修改自动标为待重算 · Ctrl/⌘ + Enter 运行</span>
+        </div>
       </aside>
 
       <section class="viewport-stage" aria-label="三维炉膛工作区">

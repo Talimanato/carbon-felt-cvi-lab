@@ -75,13 +75,13 @@ export interface FieldRange {
 
 const SCALE = 1 / 600;
 
-function makeLabelSprite(text: string, color = '#dbeafe'): THREE.Sprite {
+function makeLabelSprite(text: string, color = '#0f172a'): THREE.Sprite {
   const canvas = document.createElement('canvas');
   canvas.width = 256; canvas.height = 64;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = 'rgba(8, 15, 30, 0.72)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = 'rgba(125, 180, 255, 0.55)';
+  ctx.strokeStyle = 'rgba(2, 132, 199, 0.48)';
   ctx.strokeRect(1, 1, canvas.width - 2, canvas.height - 2);
   ctx.fillStyle = color;
   ctx.font = '600 26px Inter, sans-serif';
@@ -611,8 +611,8 @@ export class FurnaceScene {
 
     container.appendChild(this.renderer.domElement);
 
-    this.scene.background = new THREE.Color('#09111b');
-    this.scene.fog = new THREE.FogExp2('#09111b', 0.085);
+    this.scene.background = new THREE.Color('#eaf0f6');
+    this.scene.fog = new THREE.FogExp2('#eaf0f6', 0.045);
 
     this.camera = new THREE.PerspectiveCamera(
       36,
@@ -676,14 +676,14 @@ export class FurnaceScene {
     this.envTex = this.pmrem.fromScene(roomEnv, 0.035).texture;
     roomEnv.dispose();
     this.scene.environment = this.envTex;
-    this.scene.environmentIntensity = 0.72;
+    this.scene.environmentIntensity = 0.85;
 
     this.textures = createProceduralPbrTextures();
 
-    const hemi = new THREE.HemisphereLight('#c4daf2', '#121923', 0.58);
+    const hemi = new THREE.HemisphereLight('#ffffff', '#cbd5e1', 0.95);
     this.scene.add(hemi);
 
-    const key = new THREE.DirectionalLight('#f4f7fb', 1.65);
+    const key = new THREE.DirectionalLight('#ffffff', 1.45);
     key.position.set(2.4, 3.4, 2.6);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
@@ -696,7 +696,7 @@ export class FurnaceScene {
     key.shadow.bias = -0.0005;
     this.scene.add(key);
 
-    const rim = new THREE.DirectionalLight('#60a5fa', 0.68);
+    const rim = new THREE.DirectionalLight('#38bdf8', 0.45);
     rim.position.set(-2.5, 1.2, -2.0);
     this.scene.add(rim);
 
@@ -708,7 +708,7 @@ export class FurnaceScene {
         composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
         composer.setSize(w, h);
         composer.addPass(new RenderPass(this.scene, this.camera));
-        const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.22, 0.42, 0.88);
+        const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.12, 0.35, 0.94);
         composer.addPass(bloom);
         composer.addPass(new OutputPass());
         this.composer = composer;
@@ -720,18 +720,18 @@ export class FurnaceScene {
     }
 
     this.vesselWallMat = new THREE.MeshStandardMaterial({
-      color: '#98a6b8',
-      metalness: 0.88,
+      color: '#64748b',
+      metalness: 0.85,
       roughness: 0.30,
       roughnessMap: this.textures.brushedMetalRoughness,
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.16,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
 
     this.insulationMat = new THREE.MeshStandardMaterial({
-      color: '#2d333d',
+      color: '#475569',
       metalness: 0.08,
       roughness: 0.88,
       roughnessMap: this.textures.graphiteRoughness,
@@ -1475,7 +1475,7 @@ export class FurnaceScene {
     const floorY = baseY - 0.145;
     const plinth = new THREE.Mesh(
       new THREE.CylinderGeometry(flangeR * 1.35, flangeR * 1.42, 0.025, 64),
-      new THREE.MeshStandardMaterial({ color: '#111924', metalness: 0.45, roughness: 0.72 }),
+      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.25, roughness: 0.65 }),
     );
     plinth.position.y = floorY;
     plinth.receiveShadow = true;
@@ -1483,7 +1483,7 @@ export class FurnaceScene {
 
     const floorRing = new THREE.Mesh(
       new THREE.RingGeometry(flangeR * 1.46, flangeR * 1.49, 72),
-      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.22, side: THREE.DoubleSide }),
+      new THREE.MeshBasicMaterial({ color: '#0284c7', transparent: true, opacity: 0.28, side: THREE.DoubleSide }),
     );
     floorRing.rotation.x = -Math.PI / 2;
     floorRing.position.y = floorY + 0.015;
@@ -1550,9 +1550,9 @@ export class FurnaceScene {
       outCone.rotation.z = -Math.PI / 2;
       outCone.position.set(outlet.x * SCALE - 0.10, outlet.y * SCALE, outlet.z * SCALE);
 
-      const inTag = makeLabelSprite('进气口', '#bbf7d0');
+      const inTag = makeLabelSprite('进气口', '#047857');
       inTag.position.set(shellX(inlet, 0.13), inlet.y * SCALE + 0.045, inlet.z * SCALE);
-      const outTag = makeLabelSprite('出气口', '#fecaca');
+      const outTag = makeLabelSprite('出气口', '#b91c1c');
       outTag.position.set(shellX(outlet, 0.13), outlet.y * SCALE + 0.045, outlet.z * SCALE);
       markPort('inlet', inletStub, inCollar, inTag);
       markPort('outlet', outletStub, outCollar, outTag);
@@ -1587,9 +1587,9 @@ export class FurnaceScene {
       outCone.position.set(outlet.x * SCALE, isBottomIn ? h * 0.5 - jetLen * 0.42 : -h * 0.5 + jetLen * 0.42, outlet.z * SCALE);
       if (!isBottomIn) outCone.rotation.x = Math.PI;
 
-      const inTag = makeLabelSprite('进气口', '#bbf7d0');
+      const inTag = makeLabelSprite('进气口', '#047857');
       inTag.position.set(inlet.x * SCALE + 0.055, inY, inlet.z * SCALE);
-      const outTag = makeLabelSprite('出气口', '#fecaca');
+      const outTag = makeLabelSprite('出气口', '#b91c1c');
       outTag.position.set(outlet.x * SCALE + 0.055, outY, outlet.z * SCALE);
       markPort('inlet', bottomIsInlet ? botStub : topStub, inCollar, inTag);
       markPort('outlet', bottomIsInlet ? topStub : botStub, outCollar, outTag);
@@ -2360,7 +2360,7 @@ export class FurnaceScene {
       new THREE.Vector3(-hw, hh, 0),
     ];
     const borderGeo = new THREE.BufferGeometry().setFromPoints(borderPts);
-    const borderMat = new THREE.LineBasicMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.72 });
+    const borderMat = new THREE.LineBasicMaterial({ color: '#0284c7', transparent: true, opacity: 0.75 });
     const border = new THREE.LineLoop(borderGeo, borderMat);
 
     const offsetR = this.sliceOffset * (this.config.diameter * 0.48) * SCALE;
@@ -2811,8 +2811,8 @@ export class FurnaceScene {
     const dir = new THREE.Vector3();
     const up = new THREE.Vector3(0, 1, 0);
     const col = new THREE.Color();
-    const inletCol = new THREE.Color('#67e8f9');
-    const exhaustCol = new THREE.Color('#fbbf24');
+    const inletCol = new THREE.Color('#0284c7');
+    const exhaustCol = new THREE.Color('#d97706');
     const spdRef = Math.max(this.tracerCharSpeed * 2.4, 0.005);
 
     for (let i = 0; i < count; i++) {
@@ -2905,7 +2905,7 @@ export class FurnaceScene {
         stem.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), stemEnd.clone().sub(stemStart).normalize());
         this.sensorGroup.add(stem);
       }
-      const tag = makeLabelSprite(label, '#bae6fd');
+      const tag = makeLabelSprite(label, '#0369a1');
       tag.userData.spatialSelection = tip.userData.spatialSelection;
       tag.position.copy(stemEnd).add(new THREE.Vector3(0, 0.025 + (sensorTagIndex % 3) * 0.024, (sensorTagIndex % 2 ? -1 : 1) * 0.018));
       sensorTagIndex++;
