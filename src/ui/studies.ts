@@ -3,6 +3,7 @@ import { meshStudyTable, type MeshStudy } from "./mesh-study.ts";
 import type { Simulation } from '../model';
 import { calculateBackgroundStudy, requestStudy } from '../simulation-client';
 import { escapeHtml } from './dom';
+import { ProductionPanels } from './production-panels';
 import { runHistory } from './run-history';
 
 type Uncertainty = {
@@ -158,6 +159,7 @@ export class StudiesPanel {
   private validationRunning = false;
   private uncertainty?: Uncertainty;
   private message = '';
+  readonly production = new ProductionPanels();
   mesh?: MeshStudy;
   meshFor(sim: Simulation): MeshStudy | undefined {
     return this.boundResult === sim ? this.mesh : undefined;
@@ -173,6 +175,7 @@ export class StudiesPanel {
     const mesh = sim?.diagnostics?.meshStats;
     host.innerHTML = `<div class="study-stack">
       ${diagnosticCurves(sim)}
+      ${this.production.renderMarkup(sim)}
       ${sim?.diagnostics?.preformProfiles?.length ? `<details><summary>平板预制体终态厚度剖面</summary>
         <p class="field-hint">初始稳态气相冻结后，每层平板沿厚度方向用 48 个控制体积分增密。</p>
         ${sim.diagnostics.preformProfiles.map(profile =>
@@ -206,6 +209,7 @@ export class StudiesPanel {
       <button type="button" class="button cancel-action" id="study-cancel" ${this.controller ? '' : 'hidden'}>中止网格或不确定度研究</button>
     </div>`;
     bindDiagnosticCurves(host, sim);
+    this.production.bind(host, sim, arrangement);
     const currentHost = (id: string) => host.querySelector<HTMLElement>(id);
     const showMessage = (message: string) => {
       this.message = message;

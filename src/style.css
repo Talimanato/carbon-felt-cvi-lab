@@ -289,6 +289,296 @@ button.active, .top-actions button[aria-expanded=true] { background: var(--activ
 .layout-drawing.annular i { height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--control), inset 0 0 0 3px currentColor; }
 .layout-drawing.rack i { height: 9px; border-style: dashed; transform: none; }
 .layout-drawing.staggered i:nth-child(2) { margin-left: 5px; }
+.layout-drawing.tube i { width: 13px; height: 15px; border-radius: 3px; border-width: 2px; transform: none; }
+.field[hidden] { display: none; }
+.field-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* 4-tab configuration panel */
+.config-pinned { display: grid; gap: 8px; padding-bottom: 10px; }
+.config-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.config-summary-strip span {
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(184, 218, 255, .14);
+  background: rgba(255, 255, 255, .035);
+  color: var(--muted-strong);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.config-tablist {
+  position: sticky;
+  top: 62px;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  margin: 0 -10px 10px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(14, 27, 43, .96);
+  backdrop-filter: blur(12px);
+}
+.config-tablist [role="tab"] {
+  position: relative;
+  min-height: 38px;
+  padding: 8px 4px 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 0;
+  white-space: nowrap;
+  transition: color .15s ease;
+}
+.config-tablist [role="tab"]:hover { color: var(--text); }
+.config-tablist [role="tab"][aria-selected="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.config-tablist [role="tab"][aria-selected="true"]::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: -1px;
+  height: 2.5px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+.config-tab-body { display: grid; gap: 6px; padding-bottom: 8px; }
+.config-tab-body > .subsection-title:first-child { margin-top: 2px; }
+.config-tab-body .field { margin-bottom: 4px; }
+.config-tab-body .field-grid .field { margin-bottom: 0; }
+.loading-summary {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(184, 218, 255, .1);
+  background: rgba(4, 13, 24, .32);
+  color: var(--muted-strong);
+}
+
+/* Spatial graphics editor & 2D blueprint */
+.spatial-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.spatial-toolbar .spatial-tabs { margin-bottom: 0; }
+.gizmo-toggle {
+  min-height: 34px;
+  padding: 0 9px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.gizmo-toggle[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--active);
+}
+.spatial-blueprint {
+  margin-bottom: 10px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(5, 13, 24, .56);
+}
+.blueprint-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.blueprint-card {
+  display: grid;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid rgba(184, 218, 255, .1);
+  background: rgba(9, 18, 30, .72);
+}
+.blueprint-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--muted-strong);
+  padding: 0 2px;
+}
+.blueprint-axis-hint { color: var(--muted); font-size: 9px; }
+.bp-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: none;
+  user-select: none;
+}
+.bp-chamber {
+  fill: rgba(15, 29, 46, .75);
+  stroke: rgba(148, 197, 255, .36);
+  stroke-width: 1.4;
+}
+.bp-centerline {
+  stroke: rgba(148, 197, 255, .16);
+  stroke-width: 0.9;
+  stroke-dasharray: 3 3;
+  pointer-events: none;
+}
+.bp-item { cursor: grab; transition: opacity .12s ease; }
+.bp-item:active { cursor: grabbing; }
+.bp-obj-porous rect,
+.bp-obj-porous circle {
+  fill: rgba(56, 189, 248, .28);
+  stroke: rgba(125, 211, 252, .85);
+  stroke-width: 1.2;
+}
+.bp-obj-porous .bp-annulus-ring { fill: none; stroke: rgba(125, 211, 252, .62); }
+.bp-annulus-bridge { stroke: rgba(125, 211, 252, .35); stroke-width: 0.8; stroke-dasharray: 2 2; }
+.bp-obj-solid rect,
+.bp-obj-solid circle {
+  fill: rgba(148, 163, 184, .22);
+  stroke: rgba(148, 163, 184, .65);
+  stroke-width: 1;
+}
+.bp-obj-heater rect,
+.bp-obj-heater circle {
+  fill: rgba(251, 146, 60, .24);
+  stroke: rgba(251, 146, 60, .72);
+  stroke-width: 1;
+}
+.bp-port-inlet rect,
+.bp-port-inlet circle {
+  fill: rgba(34, 211, 238, .38);
+  stroke: #22d3ee;
+  stroke-width: 1.4;
+}
+.bp-port-outlet rect,
+.bp-port-outlet circle {
+  fill: rgba(251, 191, 36, .35);
+  stroke: #fbbf24;
+  stroke-width: 1.4;
+}
+.bp-port-label {
+  fill: #e2f2ff;
+  font-size: 8.5px;
+  font-weight: 700;
+  pointer-events: none;
+}
+.bp-sensor .bp-hit { fill: transparent; stroke: none; }
+.bp-sensor polygon {
+  fill: #38bdf8;
+  stroke: #082f49;
+  stroke-width: 1;
+}
+.bp-item.is-selected rect,
+.bp-item.is-selected circle:not(.bp-hit),
+.bp-item.is-selected polygon {
+  stroke: #f8fafc;
+  stroke-width: 2;
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, .85));
+}
+.bp-dim-label { fill: var(--muted); font-size: 8.5px; pointer-events: none; }
+.blueprint-footer {
+  display: grid;
+  gap: 3px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(184, 218, 255, .1);
+}
+.blueprint-readout {
+  color: var(--accent);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.blueprint-tip { color: var(--muted); font-size: 9.5px; }
+
+.route-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.route-card {
+  display: grid;
+  place-items: center;
+  gap: 2px;
+  min-height: 48px;
+  padding: 6px 4px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--control);
+  color: var(--muted-strong);
+  font-size: 10px;
+}
+.route-card strong { font-size: 14px; line-height: 1; }
+.route-card.active {
+  color: var(--accent);
+  border-color: rgba(127, 208, 255, .58);
+  background: var(--active);
+}
+.port-quick-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.port-opening-slider input[type="range"] {
+  height: 22px;
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .advanced-block { interpolate-size: allow-keywords; }
+  .advanced-block::details-content {
+    block-size: 0;
+    overflow: clip;
+    transition: block-size .18s ease, content-visibility .18s allow-discrete;
+  }
+  .advanced-block[open]::details-content { block-size: auto; }
+}
+
+/* P1/P2 production panels */
+.checkbox-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted-strong); cursor: pointer; }
+.checkbox-inline input { width: auto; height: auto; }
+.prod-panel {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: rgba(6, 15, 27, .35);
+}
+.prod-panel > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text); }
+.prod-kpi-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: 11px;
+  color: var(--muted-strong);
+}
+.risk-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+}
+.risk-low { background: rgba(34, 197, 94, .18); color: #86efac; }
+.risk-moderate { background: rgba(251, 191, 36, .18); color: #fde68a; }
+.risk-high { background: rgba(248, 113, 113, .22); color: #fca5a5; }
+.pareto-dot { fill: rgba(148, 163, 184, .55); }
+.pareto-dot.is-pareto { fill: #38bdf8; }
+.pareto-dot.is-best { fill: #fbbf24; stroke: #fff; stroke-width: 1.2; }
 .arrangement-editor { display: grid; gap: 10px; }
 .arrangement-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .arrangement-editor .text-button { justify-self: start; }

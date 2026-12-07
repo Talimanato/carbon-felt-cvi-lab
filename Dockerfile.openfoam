@@ -1,0 +1,35 @@
+# Production 3D CVI OpenFOAM + Cantera Solver Image
+FROM opencfd/openfoam-default:2406 AS builder
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    cmake \
+    g++ \
+    libcantera-dev \
+    python3 \
+    python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV CANTERA_INC=/usr/include \
+    CANTERA_LIB=/usr/lib/x86_64-linux-gnu
+
+WORKDIR /opt/cvi-solver
+COPY solver/openfoam/cviPorousReactingFoam ./cviPorousReactingFoam
+
+RUN bash -lc "source /usr/lib/openfoam/openfoam2406/etc/bashrc && \
+    cd /opt/cvi-solver/cviPorousReactingFoam && \
+    wmake"
+
+FROM opencfd/openfoam-default:2406 AS runtime
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libcantera-dev \
+    python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /root/OpenFOAM/root-v2406/platforms/linux64GccDPInt32Opt/bin/cviPorousReactingFoam /usr/local/bin/cviPorousReactingFoam
+RUN chmod +x /usr/local/bin/cviPorousReactingFoam
+
+WORKDIR /data/cases
+ENTRYPOINT ["/bin/bash", "-lc"]

@@ -11,7 +11,39 @@ export interface TransportGrid {
   velocity: ArrayLike<number>;
 }
 
-export function normalizeVelocityForTransport(grid: TransportGrid, targetMeanSpeed = 0.035): Float32Array {
+export interface WorkerTransportScaling {
+  targetMeanSpeed: number;
+  diffusivity: number;
+  reaction: number;
+}
+
+export function workerTransportScaling(
+  config: Pick<
+    Config,
+    'flow' | 'pressure' | 'temperature' | 'diameter' | 'gas' | 'carrier' | 'fiberRadiusUm' | 'kineticScale'
+  >,
+): WorkerTransportScaling {
+  const tempK = Math.max(800, config.temperature) + 273.15;
+  const refTempK = 1050 + 273.15;
+  const pressure = Math.max(1, config.pressure);
+  const diameterScale = Math.max(0.25, config.diameter / 600);
+  const volumetricFlowScale = (Math.max(0.1, config.flow) / 15) * (10 / pressure) * (tempK / refTempK) / (diameterScale * diameterScale);
+  const targetMeanSpeed = Math.max(0.035, Math.min(0.28, 0.12 * volumetricFlowScale));
+  const diffusivity = Math.max(0.008, Math.min(0.085, 0.024 * (10 / pressure) * Math.pow(tempK / refTempK, 1.5)));
+  const gasFactor = config.gas === 'argon' ? 0 : config.gas === 'propane' ? 1.55 : 1.0;
+  const h2Factor = config.carrier === 'hydrogen' ? 0.65 : 1.0;
+  const arrhenius = Math.max(0.15, Math.min(5.0, Math.exp(18000 * (1 / refTempK - 1 / tempK))));
+  const surfaceFactor = Math.max(0.35, Math.min(2.5, 4.5 / Math.max(2, config.fiberRadiusUm || 4.5)));
+  const pressureFactor = Math.pow(pressure / 10, 0.6);
+  const kineticScale = Math.max(0.05, Math.min(10, config.kineticScale || 1));
+  const reaction = Math.max(
+    0,
+    Math.min(0.08, 0.0045 * gasFactor * h2Factor * arrhenius * surfaceFactor * pressureFactor * kineticScale),
+  );
+  return { targetMeanSpeed, diffusivity, reaction };
+}
+
+export function normalizeVelocityForTransport(grid: TransportGrid, targetMeanSpeed = 0.12): Float32Array {
   let mean = 0;
   let count = 0;
   for (let id = 0; id < grid.nx * grid.ny * grid.nz; id++) {
@@ -40,9 +72,8 @@ function index(nx: number, ny: number, x: number, y: number, z: number): number 
   return (z * ny + y) * nx + x;
 }
 
-// Pseudo-transient advection-diffusion-reaction solve in lattice units.
-// This is deliberately an engineering reduced-order solver: absolute diffusivity/reaction constants
-// must be calibrated before using the field quantitatively.
+// Steady-state upwind advection-diffusion-reaction solve using flow-aligned Gauss-Seidel / SOR.
+// This avoids explicit Euler front-truncation in long reactors while staying fast in a WebWorker.
 export function solveSpeciesTransport(
   grid: TransportGrid,
   boundary: FlowBoundary,
@@ -55,63 +86,136 @@ export function solveSpeciesTransport(
   } = {},
 ): TransportResult {
   const diffusivity = options.diffusivity ?? 0.025;
-  const reaction = options.reaction ?? 0.015;
-  const steps = options.steps ?? 520;
-  const inletValue = options.inletValue ?? 1;
+  const reaction = options.reaction ?? 0.0045;
+  const steps = Math.max(1, options.steps ?? 260);
+  const inletValue = Math.max(0, options.inletValue ?? 1);
   const count = grid.nx * grid.ny * grid.nz;
   const concentration = new Float32Array(count);
-  const next = new Float32Array(count);
-  const dt = 0.18;
+  const isInlet = new Uint8Array(count);
   const { inlet, outlet } = boundaryPorts(grid, boundary);
+  const omega = 1.35;
+  const minSweeps = Math.min(steps, 16);
 
-  const applyBoundary = (field: Float32Array): void => {
-    for (const [x, y, z] of inlet) {
-      field[index(grid.nx, grid.ny, x, y, z)] = inletValue;
-    }
+  for (const [x, y, z] of inlet) {
+    const id = index(grid.nx, grid.ny, x, y, z);
+    isInlet[id] = 1;
+    concentration[id] = inletValue;
+  }
+
+  const applyOutletBoundary = (): void => {
     const offset = boundary.inletAt === 'min' ? -1 : 1;
     for (const [x, y, z] of outlet) {
       const id = index(grid.nx, grid.ny, x, y, z);
-      const nx = boundary.axis === 'x' ? x + offset : x;
-      const ny = boundary.axis === 'y' ? y + offset : y;
-      const nz = boundary.axis === 'z' ? z + offset : z;
-      if (!grid.solid[id] && nx >= 0 && nx < grid.nx && ny >= 0 && ny < grid.ny && nz >= 0 && nz < grid.nz) {
-        field[id] = field[index(grid.nx, grid.ny, nx, ny, nz)];
+      const ox = boundary.axis === 'x' ? x + offset : x;
+      const oy = boundary.axis === 'y' ? y + offset : y;
+      const oz = boundary.axis === 'z' ? z + offset : z;
+      if (!grid.solid[id] && ox >= 0 && ox < grid.nx && oy >= 0 && oy < grid.ny && oz >= 0 && oz < grid.nz) {
+        concentration[id] = concentration[index(grid.nx, grid.ny, ox, oy, oz)];
       }
     }
   };
 
-  const value = (field: Float32Array, x: number, y: number, z: number, fallback: number): number => {
-    if (x < 0 || x >= grid.nx || y < 0 || y >= grid.ny || z < 0 || z >= grid.nz) return fallback;
-    const id = index(grid.nx, grid.ny, x, y, z);
-    return grid.solid[id] ? fallback : field[id];
-  };
+  const xForward = !(boundary.axis === 'x' && boundary.inletAt === 'max');
+  const yForward = !(boundary.axis === 'y' && boundary.inletAt === 'max');
+  const zForward = !(boundary.axis === 'z' && boundary.inletAt === 'max');
+  const xStart = xForward ? 0 : grid.nx - 1;
+  const xEnd = xForward ? grid.nx : -1;
+  const xStep = xForward ? 1 : -1;
+  const yStart = yForward ? 0 : grid.ny - 1;
+  const yEnd = yForward ? grid.ny : -1;
+  const yStep = yForward ? 1 : -1;
+  const zStart = zForward ? 0 : grid.nz - 1;
+  const zEnd = zForward ? grid.nz : -1;
+  const zStep = zForward ? 1 : -1;
 
+  let iterations = 0;
   for (let iteration = 0; iteration < steps; iteration++) {
-    applyBoundary(concentration);
-    for (let z = 0; z < grid.nz; z++) for (let y = 0; y < grid.ny; y++) for (let x = 0; x < grid.nx; x++) {
-      const id = index(grid.nx, grid.ny, x, y, z);
-      if (grid.solid[id]) { next[id] = 0; continue; }
-      const c = concentration[id];
-      const ux = grid.velocity[id * 3];
-      const uy = grid.velocity[id * 3 + 1];
-      const uz = grid.velocity[id * 3 + 2];
-      const west = value(concentration, x - 1, y, z, c);
-      const east = value(concentration, x + 1, y, z, c);
-      const south = value(concentration, x, y - 1, z, c);
-      const north = value(concentration, x, y + 1, z, c);
-      const back = value(concentration, x, y, z - 1, c);
-      const front = value(concentration, x, y, z + 1, c);
-      const dcx = ux >= 0 ? c - west : east - c;
-      const dcy = uy >= 0 ? c - south : north - c;
-      const dcz = uz >= 0 ? c - back : front - c;
-      const laplacian = west + east + south + north + back + front - 6 * c;
-      const sink = reaction * grid.porous[id] / 255 * c;
-      next[id] = Math.max(0, Math.min(1.5, c + dt * (diffusivity * laplacian - ux * dcx - uy * dcy - uz * dcz - sink)));
+    iterations = iteration + 1;
+    let maxDelta = 0;
+    for (let z = zStart; z !== zEnd; z += zStep) {
+      for (let y = yStart; y !== yEnd; y += yStep) {
+        for (let x = xStart; x !== xEnd; x += xStep) {
+          const id = index(grid.nx, grid.ny, x, y, z);
+          if (grid.solid[id]) {
+            concentration[id] = 0;
+            continue;
+          }
+          if (isInlet[id]) {
+            concentration[id] = inletValue;
+            continue;
+          }
+          const ux = grid.velocity[id * 3];
+          const uy = grid.velocity[id * 3 + 1];
+          const uz = grid.velocity[id * 3 + 2];
+          let diag = reaction * (grid.porous[id] / 255);
+          let rhs = 0;
+
+          if (x > 0) {
+            const nid = id - 1;
+            if (!grid.solid[nid]) {
+              const coeff = diffusivity + (ux > 0 ? ux : 0);
+              diag += coeff;
+              rhs += coeff * concentration[nid];
+            }
+          }
+          if (x + 1 < grid.nx) {
+            const nid = id + 1;
+            if (!grid.solid[nid]) {
+              const coeff = diffusivity + (ux < 0 ? -ux : 0);
+              diag += coeff;
+              rhs += coeff * concentration[nid];
+            }
+          }
+          if (y > 0) {
+            const nid = id - grid.nx;
+            if (!grid.solid[nid]) {
+              const coeff = diffusivity + (uy > 0 ? uy : 0);
+              diag += coeff;
+              rhs += coeff * concentration[nid];
+            }
+          }
+          if (y + 1 < grid.ny) {
+            const nid = id + grid.nx;
+            if (!grid.solid[nid]) {
+              const coeff = diffusivity + (uy < 0 ? -uy : 0);
+              diag += coeff;
+              rhs += coeff * concentration[nid];
+            }
+          }
+          if (z > 0) {
+            const nid = id - grid.nx * grid.ny;
+            if (!grid.solid[nid]) {
+              const coeff = diffusivity + (uz > 0 ? uz : 0);
+              diag += coeff;
+              rhs += coeff * concentration[nid];
+            }
+          }
+          if (z + 1 < grid.nz) {
+            const nid = id + grid.nx * grid.ny;
+            if (!grid.solid[nid]) {
+              const coeff = diffusivity + (uz < 0 ? -uz : 0);
+              diag += coeff;
+              rhs += coeff * concentration[nid];
+            }
+          }
+
+          const prev = concentration[id];
+          const target = diag > 1e-12 ? rhs / diag : prev;
+          const updated = Math.max(0, Math.min(inletValue, prev + omega * (target - prev)));
+          const delta = Math.abs(updated - prev);
+          if (delta > maxDelta) maxDelta = delta;
+          concentration[id] = updated;
+        }
+      }
     }
-    concentration.set(next);
-    if (options.onIteration && (iteration % 24 === 23 || iteration === steps - 1)) options.onIteration(iteration + 1, steps);
+    applyOutletBoundary();
+    if (options.onIteration && (iteration % 16 === 15 || iteration === steps - 1 || (iterations >= minSweeps && maxDelta < 1e-4))) {
+      options.onIteration(iterations, steps);
+    }
+    if (iterations >= minSweeps && maxDelta < 1e-4) break;
   }
-  applyBoundary(concentration);
+
+  applyOutletBoundary();
   let total = 0; let countFluid = 0; let porousTotal = 0; let porousCount = 0;
   for (let id = 0; id < count; id++) {
     if (grid.solid[id]) continue;
@@ -119,6 +223,10 @@ export function solveSpeciesTransport(
     countFluid++;
     if (grid.porous[id]) { porousTotal += concentration[id]; porousCount++; }
   }
-  return { concentration, iterations: steps, mean: countFluid ? total / countFluid : 0,
-    porousMean: porousCount ? porousTotal / porousCount : 0 };
+  return {
+    concentration,
+    iterations,
+    mean: countFluid ? total / countFluid : 0,
+    porousMean: porousCount ? porousTotal / porousCount : 0,
+  };
 }

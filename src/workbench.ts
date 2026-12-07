@@ -19,18 +19,8 @@ function select(config: Config, label: string, name: keyof Config, options: [str
     .join('')}</select></label>`;
 }
 
-function configSection(step: number, title: string, hint: string, body: string, open = false): string {
-  return `<details class="config-section step-section" ${open ? 'open' : ''}>
-    <summary>
-      <span class="step-index">${step}</span>
-      <span class="step-copy"><strong>${title}</strong><small>${hint}</small></span>
-    </summary>
-    <div class="section-body">${body}</div>
-  </details>`;
-}
-
-function advancedBlock(title: string, body: string, hint = ''): string {
-  return `<details class="advanced-block">
+function advancedBlock(title: string, body: string, hint = '', id = '', open = false): string {
+  return `<details class="advanced-block"${id ? ` id="${id}"` : ''}${open ? ' open' : ''}>
     <summary><span>${title}</span>${hint ? `<small>${hint}</small>` : ''}</summary>
     <div class="advanced-body">${body}</div>
   </details>`;
@@ -43,7 +33,7 @@ const layoutDrawings: Record<Layout, string> = {
   annular: 'annular',
   rack: 'rack',
   staggered: 'staggered',
-  tube: 'annular',
+  tube: 'tube',
 };
 
 function loadingControls(config: Config): string {
@@ -58,24 +48,34 @@ function loadingControls(config: Config): string {
     })
     .join('');
 
-  const basic = `<div class="layout-options" role="group" aria-label="碳毡排布">${choices}</div>
+  const furnace = `<div class="subsection-title">炉体尺寸</div>
+    <div class="segmented furnace-presets" role="group" aria-label="炉体尺寸预设">
+      <button type="button" data-size="400,600">小型</button>
+      <button type="button" class="active" data-size="600,900">中型</button>
+      <button type="button" data-size="900,1400">大型</button>
+    </div>
+    <div class="field-grid">
+      ${numeric(config, '内径', 'diameter', 'mm', 200, 1400)}
+      ${numeric(config, '有效高度', 'height', 'mm', 300, 2000)}
+    </div>`;
+
+  const basic = `<div class="subsection-title">碳毡排布构型</div>
+    <div class="layout-options" role="group" aria-label="碳毡排布">${choices}</div>
     <input type="hidden" name="layout" value="${config.layout}"/>
     <div class="field-grid">
       ${numeric(config, '层数', 'layers', '层', 1, 12)}
       ${numeric(config, '层间距', 'gap', 'mm', 5, 100)}
       ${numeric(config, '碳毡/筒壁厚度', 'thickness', 'mm', 10, 80)}
       ${numeric(config, '装填外径占比', 'loadingDiameter', '%', 55, 92)}
-    </div><p class="field-hint" id="loading-summary"></p>`;
-
-  const structure = `<div class="field-grid">
-    ${numeric(config, '竖直圆筒高度', 'tubeHeight', 'mm', 100, 1600)}
-    ${numeric(config, '中心气道直径比', 'bore', '%', 10, 60)}
-    ${numeric(config, '同心分环数', 'rings', '环', 2, 5)}
-    ${numeric(config, '通道宽度比例', 'channels', '%', 5, 40)}
-    ${numeric(config, '料架行数', 'rows', '行', 2, 4)}
-    ${numeric(config, '料架列数', 'columns', '列', 2, 4)}
-    ${numeric(config, '隔层横向错位', 'stagger', '%', 0, 50)}
-  </div>`;
+      ${numeric(config, '竖直圆筒高度', 'tubeHeight', 'mm', 100, 1600)}
+      ${numeric(config, '中心气道直径比', 'bore', '%', 10, 60)}
+      ${numeric(config, '同心分环数', 'rings', '环', 2, 5)}
+      ${numeric(config, '通道宽度比例', 'channels', '%', 5, 40)}
+      ${numeric(config, '料架行数', 'rows', '行', 2, 4)}
+      ${numeric(config, '料架列数', 'columns', '列', 2, 4)}
+      ${numeric(config, '隔层横向错位', 'stagger', '%', 0, 50)}
+    </div>
+    <p class="field-hint loading-summary" id="loading-summary"></p>`;
 
   const material = `<div class="field-grid">
     ${numeric(config, '初始密度', 'initialDensity', 'g/cm³', 0.1, 0.6, 0.01)}
@@ -89,23 +89,11 @@ function loadingControls(config: Config): string {
     <p class="field-hint">倍率以各向同性模型为基准，仅作用于碳毡。横向指垂直于炉轴的平面。定向传递使用 Python FVM。</p>
   </div>`;
 
-  return `${basic}${advancedBlock('排布结构高级参数', structure, '圆筒 / 分环 / 料架')}${advancedBlock('碳毡微结构参数', material, '影响孔隙率与沉积表面积')}`;
+  return `${furnace}${basic}${advancedBlock('碳毡微结构与各向异性', material, '孔隙率 / 渗透率')}${advancedBlock('导入预制体几何', stlControls(), 'STL / STEP')}`;
 }
 
 function arrangementControls(): string {
-  return `<div id="arrangement-editor" class="arrangement-editor">
-    <label class="field"><span>编辑对象</span><select id="arrangement-object"></select></label>
-    <div class="spatial-controls">
-      <label class="field"><span>新构件</span><select id="arrangement-type">
-        <option value="tray">圆形格栅</option>
-        <option value="baffle">中心开口挡板</option>
-        <option value="post">石墨立柱</option>
-      </select></label>
-      <div class="study-actions"><button class="text-button" id="arrangement-add" type="button">添加</button>
-        <button class="text-button" id="arrangement-copy" type="button">复制选中项</button>
-        <button class="text-button" id="arrangement-remove" type="button">移除选中项</button></div>
-    </div>
-    <label class="field"><span>名称</span><input id="arrangement-label" maxlength="40" /></label>
+  const detailsBody = `<label class="field"><span>名称</span><input id="arrangement-label" maxlength="40" /></label>
     <div class="field-grid arrangement-fields">
       <label class="field"><span>X 位置<small>mm</small></span><input data-arr-field="x" type="number" step="5" /></label>
       <label class="field"><span>Y 位置<small>mm</small></span><input data-arr-field="y" type="number" step="5" /></label>
@@ -120,9 +108,27 @@ function arrangementControls(): string {
       <label class="field"><span>辐条数</span><input data-arr-field="spokes" type="number" min="1" max="64" step="1" /></label>
       <label class="field"><span>格栅条宽<small>mm</small></span><input data-arr-field="barWidth" type="number" min="1" step="1" /></label>
     </div>
-    ${placementControls('object')}
+    ${placementControls('object')}`;
+
+  return `<div id="arrangement-editor" class="arrangement-editor">
+    <div class="spatial-quick-row">
+      <label class="field"><span>当前选中构件</span><select id="arrangement-object"></select></label>
+    </div>
+    <div class="spatial-controls">
+      <label class="field"><span>新增构件</span><select id="arrangement-type">
+        <option value="tray">圆形格栅</option>
+        <option value="baffle">中心开口挡板</option>
+        <option value="post">石墨立柱</option>
+      </select></label>
+      <div class="study-actions">
+        <button class="text-button" id="arrangement-add" type="button">添加</button>
+        <button class="text-button" id="arrangement-copy" type="button">复制</button>
+        <button class="text-button" id="arrangement-remove" type="button">移除</button>
+        <button class="text-button" id="arrangement-reset" type="button">重建</button>
+      </div>
+    </div>
     <p class="field-hint" id="arrangement-issues"></p>
-    <button class="text-button" id="arrangement-reset" type="button">按当前预设重建排布</button>
+    ${advancedBlock('精确坐标与尺寸', detailsBody, 'X/Y/Z · 旋转 · 尺寸', 'spatial-object-details')}
   </div>`;
 }
 
@@ -148,55 +154,47 @@ function stlControls(): string {
     <p class="field-hint" id="stl-status" aria-live="polite"></p>`;
 }
 
-function recipeAndFurnace(config: Config): string {
-  return `<label class="field prominent-field">
-      <span>快速预设工况</span>
-      <select id="process-recipe">
-        <option value="">自定义工况</option>
-        ${PROCESS_RECIPES.map(r => `<option value="${escapeHtml(r.id)}" title="${escapeHtml(r.description)}">${escapeHtml(r.name)}</option>`).join('')}
-      </select>
-    </label>
-    <div class="subsection-title">炉体尺寸</div>
-    <div class="segmented furnace-presets" role="group" aria-label="炉体尺寸预设">
-      <button type="button" data-size="400,600">小型</button>
-      <button type="button" class="active" data-size="600,900">中型</button>
-      <button type="button" data-size="900,1400">大型</button>
-    </div>
-    <div class="field-grid">
-      ${numeric(config, '内径', 'diameter', 'mm', 200, 1400)}
-      ${numeric(config, '有效高度', 'height', 'mm', 300, 2000)}
-    </div>
-    <div class="subsection-title">核心工艺窗口</div>
+function processControls(config: Config): string {
+  const core = `<div class="subsection-title">核心工艺窗口</div>
     <div class="field-grid two-emphasis">
       ${numeric(config, '炉控温度', 'temperature', '°C', 800, 1300, 'any')}
       ${numeric(config, '保温时长', 'hours', 'h', 0, 500, 'any')}
-    </div>${advancedBlock('工艺时间表', `
-      <p class="field-hint">添加分段后以各段总时长求解。升温段从上一段的目标温度开始，首段从炉控温度开始。使用 Python FVM。</p>
-      <div id="process-segments"></div>
-      <button class="text-button" type="button" id="add-process-segment">添加工艺段</button>
-    `)}`;
-}
-
-function atmosphereControls(config: Config): string {
-  const basic = `<div class="field-grid">
-      ${select(config, '碳源气体', 'gas', [['methane', '甲烷 CH₄'], ['propane', '丙烷 C₃H₈'], ['argon', '氩气 Ar（惰性）']])}
-      ${select(config, '载气 / 稀释气', 'carrier', [['nitrogen', '氮气 N₂'], ['hydrogen', '氢气 H₂'], ['argon', '氩气 Ar']])}
-      ${numeric(config, '碳源体积分数', 'fraction', '%', 0, 100)}
-      ${numeric(config, '标准总流量', 'flow', 'SLM', 0.1, 20, 'any')}
       ${numeric(config, '绝对压力', 'pressure', 'kPa', 1, 100, 'any')}
-      ${numeric(config, '气氛水分', 'humidityPpm', 'ppm', 0, 5000)}
+      ${numeric(config, '标准总流量', 'flow', 'SLM', 0.1, 100, 'any')}
     </div>
     <div class="study-actions">
       <label class="toolbar-select">流量单位 <select id="flow-unit"><option>SLM</option><option>sccm</option></select></label>
       <label class="toolbar-select">压力单位 <select id="pressure-unit"><option>kPa</option><option>Pa</option><option>Torr</option></select></label>
-    </div><p class="field-hint" id="literature-window" aria-live="polite"></p>`;
+    </div>`;
+
+  const gas = `<div class="subsection-title">前驱体与气氛</div>
+    <div class="field-grid">
+      ${select(config, '碳源气体', 'gas', [['methane', '甲烷 CH₄'], ['propane', '丙烷 C₃H₈'], ['argon', '氩气 Ar（惰性）']])}
+      ${select(config, '载气 / 稀释气', 'carrier', [['nitrogen', '氮气 N₂'], ['hydrogen', '氢气 H₂'], ['argon', '氩气 Ar']])}
+      ${numeric(config, '碳源体积分数', 'fraction', '%', 0, 100)}
+      ${numeric(config, '气氛水分', 'humidityPpm', 'ppm', 0, 5000)}
+    </div>
+    <p class="field-hint" id="literature-window" aria-live="polite"></p>`;
+
+  const heating = `<div class="subsection-title">加热方式</div>
+    ${select(config, '加热模式', 'heatingMode', [['resistance', '电阻加热管'], ['induction', '感应加热'], ['ecvi', '直接通电 E-CVI']])}
+    <div class="field-grid">
+      ${numeric(config, '线圈电流', 'coilCurrent', 'A', 0, 1200)}
+      ${numeric(config, '线圈频率', 'coilFrequency', 'kHz', 1, 100)}
+      ${numeric(config, '电极电流', 'electrodeCurrent', 'A', 0, 500)}
+    </div>`;
+
+  const schedule = `<p class="field-hint">添加分段后以各段总时长求解。支持段间表层去积碳与上下翻转（Python FVM）。</p>
+    <div id="process-segments"></div>
+    <button class="text-button" type="button" id="add-process-segment">添加工艺段</button>`;
 
   const mechanism = `<p class="field-hint">导入与当前进料相匹配的内联 Cantera 气相 YAML。组分限于当前 FVM 输运网络与载气，表面沉积沿用内置模型。</p>
     <div class="study-actions"><button type="button" class="text-button" id="import-mechanism">导入 YAML</button>
       <button type="button" class="text-button" id="remove-mechanism" hidden>恢复内置机理</button>
       <input type="file" id="mechanism-file" accept=".yaml,.yml" hidden></div>
     <p class="field-hint" id="mechanism-status" role="status"></p>`;
-  return `${basic}${advancedBlock('气相反应机理', mechanism)}`;
+
+  return `${core}${gas}${heating}${advancedBlock('多周期 / 工艺时间表', schedule, '升温 / 翻转 / 去积碳')}${advancedBlock('自定义气相反应机理', mechanism, 'Cantera YAML')}`;
 }
 
 function spatialControls(config: Config): string {
@@ -211,19 +209,53 @@ function spatialControls(config: Config): string {
       <button class="text-button" type="button" data-place="${port}">在对应炉面选点</button>
       <button class="text-button" type="button" data-center-port="${port}">回到中央</button>
     </div>`;
+
+  const routeCards = [
+    ['bottom', '底进顶出', '↑'],
+    ['top', '顶进底出', '↓'],
+    ['side', '左进右出', '→'],
+  ].map(([val, label, arrow]) =>
+    `<button type="button" class="route-card${config.route === val ? ' active' : ''}" data-route-choice="${val}"><strong>${arrow}</strong><span>${label}</span></button>`,
+  ).join('');
+
+  const portCoordsBlock = `<fieldset class="spatial-port"><legend>进气口</legend>${coords('inlet')}</fieldset>
+    <fieldset class="spatial-port"><legend>出气口</legend>${coords('outlet')}</fieldset>`;
+
+  const sensorCoordsBlock = `<div id="sensor-position">
+      <label class="field"><span>名称</span><input id="sensor-label" maxlength="24" /></label>
+      <div class="field-grid">
+        ${(['x', 'y', 'z'] as const).map(axis => `<label class="field"><span>${axis.toUpperCase()} 坐标 <small>mm</small></span><input id="sensor-${axis}" type="number" step="any" /></label>`).join('')}
+      </div>
+      ${placementControls('sensor')}
+    </div>`;
+
   return `<div id="spatial-editor">
-    <div class="spatial-tabs" role="group" aria-label="布置对象类型">
-      <button type="button" data-spatial-tab="objects" aria-pressed="true">炉内构件</button>
-      <button type="button" data-spatial-tab="ports" aria-pressed="false">进出气口</button>
-      <button type="button" data-spatial-tab="sensors" aria-pressed="false">传感器</button>
+    <div class="spatial-toolbar">
+      <div class="spatial-tabs" role="group" aria-label="布置对象类型">
+        <button type="button" data-spatial-tab="objects" aria-pressed="true">炉内构件</button>
+        <button type="button" data-spatial-tab="ports" aria-pressed="false">进出气口</button>
+        <button type="button" data-spatial-tab="sensors" aria-pressed="false">传感器</button>
+      </div>
+      <button type="button" id="toggle-3d-gizmo" class="text-button gizmo-toggle" aria-pressed="true" title="在三维视口中直接拖拽当前选中对象">3D 手柄</button>
     </div>
-    <p class="field-hint">坐标以炉膛中心为原点，Y 为炉轴，单位为 mm。</p>
+    <div id="spatial-blueprint" class="spatial-blueprint"></div>
     <div data-spatial-pane="objects">${arrangementControls()}</div>
     <div data-spatial-pane="ports" hidden>
-      ${select(config, '炉面组合', 'route', [['bottom', '底部进气 → 顶部出气'], ['top', '顶部进气 → 底部出气'], ['side', '左侧进气 → 右侧出气']])}
-      <fieldset class="spatial-port"><legend>进气口</legend>${coords('inlet')}</fieldset>
-      <fieldset class="spatial-port"><legend>出气口</legend>${coords('outlet')}</fieldset>
+      <div class="route-cards" role="group" aria-label="进出气流向">${routeCards}</div>
+      <div class="field-visually-hidden">${select(config, '炉面组合', 'route', [['bottom', '底部进气 → 顶部出气'], ['top', '顶部进气 → 底部出气'], ['side', '左侧进气 → 右侧出气']])}</div>
+      <div class="port-quick-bar">
+        <div class="segmented" role="group" aria-label="当前编辑端口">
+          <button type="button" data-active-port="inlet" class="active">进气口</button>
+          <button type="button" data-active-port="outlet">出气口</button>
+        </div>
+        <button class="text-button" type="button" id="center-active-port">居中</button>
+      </div>
+      <label class="field port-opening-slider">
+        <span>当前端口开口 <small id="active-port-opening-val">自动</small></span>
+        <input type="range" id="active-port-opening-slider" min="0" max="240" step="5" value="0" />
+      </label>
       <p id="port-placement-hint" class="field-hint" role="status"></p>
+      ${advancedBlock('精确端口坐标', portCoordsBlock, 'X/Y/Z · 开口尺寸', 'spatial-port-details')}
     </div>
     <div data-spatial-pane="sensors" hidden>
       <div class="field-grid">
@@ -235,41 +267,50 @@ function spatialControls(config: Config): string {
         <button class="text-button" id="sensor-add" type="button">新增测点</button>
         <button class="text-button" id="sensor-remove" type="button">移除选中点</button>
       </div>
-      <label class="field"><span>测点</span><select id="sensor-point"></select></label>
-      <div id="sensor-position">
-        <label class="field"><span>名称</span><input id="sensor-label" maxlength="24" /></label>
-        <div class="field-grid">
-          ${(['x', 'y', 'z'] as const).map(axis => `<label class="field"><span>${axis.toUpperCase()} 坐标 <small>mm</small></span><input id="sensor-${axis}" type="number" step="any" /></label>`).join('')}
-        </div>
-        ${placementControls('sensor')}
-      </div>
+      <label class="field"><span>当前选中测点</span><select id="sensor-point"></select></label>
       <p id="sensor-placement-hint" class="field-hint" role="status"></p>
+      ${advancedBlock('精确测点坐标', sensorCoordsBlock, 'X/Y/Z · 名称', 'spatial-sensor-details')}
     </div>
   </div>`;
 }
 
-function thermalAndSolverControls(config: Config): string {
-  const thermal = `${select(config, '加热方式', 'heatingMode', [['resistance', '电阻加热管'], ['induction', '感应加热'], ['ecvi', '直接通电 E-CVI']])}`;
-
-  const electromagnetic = `<div class="field-grid">
-    ${numeric(config, '重力加速度', 'gravity', 'm/s²', 0, 20, 0.01)}
-    ${numeric(config, '线圈电流', 'coilCurrent', 'A', 0, 1200)}
-    ${numeric(config, '线圈频率', 'coilFrequency', 'kHz', 1, 100)}
-    ${numeric(config, '电极电流', 'electrodeCurrent', 'A', 0, 500)}
-  </div>`;
-
-  const solver = `<div class="field-grid">
+function solverControls(config: Config): string {
+  const core = `<div class="subsection-title">双引擎求解架构</div>
+    <div class="field-grid">
+      ${select(config, '求解引擎', 'solverEngine', [['python-fvm', 'Python FVM (秒级快算)'], ['openfoam-cantera', 'OpenFOAM + Cantera (生产3D)']])}
       ${select(config, '求解维度', 'solverMode', [['auto', '自动 (2D-RZ / 3D)'], ['axisymmetric', '2D 轴对称 FVM'], ['3d', '全三维 FVM']])}
-      <label class="field"><span>任务执行</span><select id="run-location"><option value="connected">实时求解</option><option value="background">后台作业</option></select></label>
       ${select(config, '网格密度', 'gridResolution', [['fast', '快速 (粗网)'], ['standard', '均衡 (推荐)'], ['fine', '精细 (高分辨)']])}
       ${select(config, '增密耦合', 'couplingMode', [['coupled', '双向耦合'], ['two-scale', '两尺度 · 恒定工况平板']])}
+      <label class="field"><span>任务执行</span><select id="run-location"><option value="connected">实时求解</option><option value="background">后台作业</option></select></label>
       ${numeric(config, '双向耦合步数', 'macroSteps', '步', 2, 16, 1)}
-      ${numeric(config, '沉积动力学系数', 'kineticScale', '×', 0.02, 50, 0.01)}
-    </div><input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/><input type="hidden" name="kineticScaleModelVersion" value="${config.kineticScaleModelVersion}"/>`;
+    </div>
+    <p class="field-hint" id="openfoam-status" aria-live="polite">检测 OpenFOAM 生产引擎状态...</p>
+    <div class="study-actions">
+      <button type="button" class="text-button" id="export-openfoam-case">导出 OpenFOAM + Cantera 算例包</button>
+    </div>`;
 
-  const radiation = `${select(config, '辐射传热', 'radiationMode', [['default', '随求解维度自动'], ['surface', '面对面辐射 (3D)']])}
-    <p class="field-hint">面对面辐射假定气体透明，内壁温度取炉温设定值。使用在线 Python FVM。</p>`;
-  return `${thermal}${advancedBlock('电磁与浮力高级参数', electromagnetic)}${advancedBlock('辐射模型', radiation)}${advancedBlock('求解精度与动力学', solver, '通常保持自动 / 均衡')}`;
+  const production = `<div class="field-grid">
+      ${numeric(config, 'MPI 并行核数', 'openfoamParallelProcs', '核', 1, 64, 1)}
+      ${numeric(config, '目标网格单元数', 'openfoamMeshTargetCells', '格', 10000, 5000000, 10000)}
+      ${select(config, '流动湍流模型', 'openfoamTurbulence', [['laminar', '层流 (Laminar)'], ['kOmegaSST', 'k-ω SST 湍流']])}
+      ${select(config, '纤维取向张量', 'fiberOrientation', [['isotropic', '各向同性'], ['planar-xy', '平面铺层 (XZ/针刺)'], ['axial-y', '轴向纤维 (Y)'], ['cylindrical-radial', '缠绕圆筒 (R/θ/Y)']])}
+      ${select(config, '辐射模型', 'radiationModel', [['auto', '随引擎自动'], ['p1', 'P1 扩散辐射'], ['surface', '3D 漫灰面辐射'], ['fvDOM', 'fvDOM 离散坐标 (OpenFOAM)']])}
+      ${numeric(config, 'Forchheimer 阻力', 'forchheimerBeta', '1/m', 0, 10000, 'any')}
+    </div>
+    <div class="study-actions">
+      <label class="checkbox-inline"><input type="checkbox" name="em3dEnabled" ${config.em3dEnabled ? 'checked' : ''} /> 启用 3D 电磁/Elmer 耦合</label>
+      <label class="checkbox-inline"><input type="checkbox" name="computeMechanics" ${config.computeMechanics ? 'checked' : ''} /> 附带残余应力与翘曲分析</label>
+    </div>`;
+
+  const physics = `<div class="field-grid">
+      ${numeric(config, '沉积动力学系数', 'kineticScale', '×', 0.02, 50, 0.01)}
+      ${numeric(config, '重力加速度', 'gravity', 'm/s²', 0, 20, 0.01)}
+    </div>
+    ${select(config, 'FVM 辐射模式', 'radiationMode', [['default', '随求解维度自动'], ['surface', '面对面辐射 (3D)']])}
+    <p class="field-hint">面对面辐射假定气体透明，内壁温度取炉温设定值。使用在线 Python FVM。</p>
+    <input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/><input type="hidden" name="kineticScaleModelVersion" value="${config.kineticScaleModelVersion}"/>`;
+
+  return `${core}${advancedBlock('生产级 3D / OpenFOAM 参数', production, 'MPI / DOM / 张量 / 力学')}${advancedBlock('动力学标定、浮力与辐射', physics, '标定系数 / 3D 辐射')}`;
 }
 
 export function renderApp(config: Config): void {
@@ -301,11 +342,36 @@ export function renderApp(config: Config): void {
           </div>
         </div>
         <form id="config-form" class="config-form">
-          ${configSection(1, '配方、炉体与工艺窗口', '模板、尺寸、温度和保温时长', recipeAndFurnace(config), true)}
-          ${configSection(2, '炉内布置', '炉内构件、进出气口与传感器', spatialControls(config))}
-          ${configSection(3, '碳毡装填', '排布、几何导入和材料属性', `${loadingControls(config)}${advancedBlock('导入预制体几何', stlControls(), 'STL / STEP')}`)}
-          ${configSection(4, '气氛与流路', '碳源、载气、流量和压力', atmosphereControls(config))}
-          ${configSection(5, '加热与求解', '加热方式、电磁、网格和动力学', thermalAndSolverControls(config))}
+          <div class="config-pinned">
+            <label class="field prominent-field">
+              <span>快速预设工况</span>
+              <select id="process-recipe">
+                <option value="">自定义工况</option>
+                ${PROCESS_RECIPES.map(r => `<option value="${escapeHtml(r.id)}" title="${escapeHtml(r.description)}">${escapeHtml(r.name)}</option>`).join('')}
+              </select>
+            </label>
+            <div id="config-summary-strip" class="config-summary-strip" aria-live="polite"></div>
+          </div>
+          <div class="config-tablist" role="tablist" aria-label="工况配置分类">
+            <button type="button" role="tab" id="config-tab-process" aria-controls="config-panel-process" aria-selected="true" tabindex="0" data-config-tab="process">工艺</button>
+            <button type="button" role="tab" id="config-tab-loading" aria-controls="config-panel-loading" aria-selected="false" tabindex="-1" data-config-tab="loading">装填</button>
+            <button type="button" role="tab" id="config-tab-spatial" aria-controls="config-panel-spatial" aria-selected="false" tabindex="-1" data-config-tab="spatial">布置</button>
+            <button type="button" role="tab" id="config-tab-solver" aria-controls="config-panel-solver" aria-selected="false" tabindex="-1" data-config-tab="solver">求解</button>
+          </div>
+          <div class="config-tab-panels">
+            <section id="config-panel-process" role="tabpanel" aria-labelledby="config-tab-process">
+              <div class="config-tab-body">${processControls(config)}</div>
+            </section>
+            <section id="config-panel-loading" role="tabpanel" aria-labelledby="config-tab-loading" hidden>
+              <div class="config-tab-body">${loadingControls(config)}</div>
+            </section>
+            <section id="config-panel-spatial" role="tabpanel" aria-labelledby="config-tab-spatial" hidden>
+              <div class="config-tab-body">${spatialControls(config)}</div>
+            </section>
+            <section id="config-panel-solver" role="tabpanel" aria-labelledby="config-tab-solver" hidden>
+              <div class="config-tab-body">${solverControls(config)}</div>
+            </section>
+          </div>
         </form>
         <div class="panel-footer-note">修改参数会自动标记为待重算；按 Ctrl/⌘ + Enter 可直接运行。</div>
       </aside>

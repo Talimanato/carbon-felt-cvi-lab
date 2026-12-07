@@ -4,11 +4,14 @@ import type {
   CalibrationMetric,
   CalibrationResult,
   Config,
+  MechanicsReport,
+  OptimizationResult,
   Simulation,
   SimulationProgress,
   Slice2DFieldSet,
   SweepProgress,
   SweepResult,
+  TwinReplayResult,
 } from './model';
 
 export class ApiError extends Error {
@@ -31,6 +34,13 @@ export interface BackendHealthStatus {
   version?: string;
   activeJobs?: number;
   cacheHits?: number;
+  openfoam?: {
+    available: boolean;
+    mode: 'native' | 'docker' | 'unavailable';
+    image?: string | null;
+    binary?: string | null;
+    message?: string;
+  };
 }
 
 let requestId = 0;
@@ -551,4 +561,65 @@ export async function runLiteratureValidation(fitSharedScale: boolean): Promise<
   });
   if (!response.ok) throw await parseApiError(response, '文献交叉验证失败');
   return response.json();
+}
+
+export async function exportOpenFoamCase(config: Config, arrangement?: ArrangementObject[]): Promise<Blob> {
+  const response = await fetch('/api/openfoam/export-case', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ config, arrangement }),
+  });
+  if (!response.ok) throw await parseApiError(response, '导出 OpenFOAM 算例包失败');
+  return response.blob();
+}
+
+export async function runMechanicsAnalysis(
+  config: Config,
+  arrangement?: ArrangementObject[],
+  signal?: AbortSignal,
+): Promise<MechanicsReport> {
+  return requestStudy<MechanicsReport>('/api/mechanics/analyze', { config, arrangement }, signal);
+}
+
+export async function runOptimization(
+  config: Config,
+  arrangement: ArrangementObject[] | undefined,
+  variables: Array<{ name: string; minValue: number; maxValue: number }>,
+  budget: number,
+  targetDensity: number,
+  signal?: AbortSignal,
+): Promise<OptimizationResult> {
+  const { id } = await requestStudy<{ id: string }>(
+    '/api/jobs/optimize',
+    { config, arrangement, variables, budget, targetDensity },
+    signal,
+  );
+  const job = await pollJob<OptimizationResult>(id, signal ?? new AbortController().signal);
+  return job.result!;
+}
+
+export async function replayDigitalTwin(
+  payload: {
+    name: string;
+    furnaceId: string;
+    config: Config;
+    arrangement?: ArrangementObject[];
+    plcCsv: string;
+    qcCsv: string;
+    calibrate: boolean;
+    saveToArchive: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<TwinReplayResult> {
+  return requestStudy<TwinReplayResult>('/api/twin/replay', payload, signal);
+}
+
+export async function listTwinRuns(): Promise<Array<{ id: string; name: string; furnaceId: string; calibratedScale?: number | null; metrics: { rmse: number; mae: number } }>> {
+  const data = await requestStudy<{ runs: Array<{ id: string; name: string; furnaceId: string; calibratedScale?: number | null; metrics: { rmse: number; mae: number } }> }>('/api/twin/runs');
+  return data.runs ?? [];
+}
+
+export async function deleteTwinRun(runId: string): Promise<void> {
+  const resp = await fetch(`/api/twin/runs/${encodeURIComponent(runId)}`, { method: 'DELETE' });
+  if (!resp.ok) throw await parseApiError(resp, '删除炉次记录失败');
 }

@@ -202,14 +202,24 @@ class SimulationRuntime:
                 })
             return cached, True
 
-        from .solver_coupled import run_simulation
+        if config.solverEngine == "openfoam-cantera":
+            from .openfoam_engine import run_openfoam_simulation
 
-        result = run_simulation(
-            config,
-            arrangement,
-            progress_cb=progress_cb,
-            cancel_event=cancel_event,
-        )
+            result = run_openfoam_simulation(
+                config,
+                arrangement,
+                progress_cb=progress_cb,
+                cancel_event=cancel_event,
+            )
+        else:
+            from .solver_coupled import run_simulation
+
+            result = run_simulation(
+                config,
+                arrangement,
+                progress_cb=progress_cb,
+                cancel_event=cancel_event,
+            )
         result["provenance"] = {
             "parameterHash": key,
             "hashFormat": "sha256/server-canonical-json",
@@ -228,24 +238,37 @@ class SimulationRuntime:
         return result, False
 
     def health_payload(self) -> dict[str, Any]:
+        from .openfoam_engine import detect_openfoam_runtime
+
         cache_stats = self.cache.stats()
         with self._stats_lock:
             active = self.active_jobs
         return {
             "status": "ok",
-            "version": "2.1.0",
+            "version": "2.2.0",
             "engine": "python-fvm-coupled",
+            "openfoam": detect_openfoam_runtime(),
             "uptimeSec": round(time.monotonic() - self.started_at, 2),
             "activeJobs": active,
             "maxConcurrentJobs": self.settings.max_concurrent_jobs,
             "cache": cache_stats,
             "capabilities": [
                 "simple-fvm-flow",
+                "openfoam-cantera",
+                "field-artifacts",
                 "p1-radiation-thermal",
+                "fvdom-radiation",
                 "helmholtz-induction-em",
+                "em3d-bridge",
                 "dc-ecvi-em",
                 "4-species-cvi-kinetics",
                 "two-way-coupling",
+                "pulse-pcvi",
+                "geometric-decusting",
+                "soot-risk",
+                "thermo-mechanics",
+                "multi-objective-opt",
+                "digital-twin",
                 "rk4-streamlines",
                 "parameter-sweep",
                 "experimental-data-calibration",

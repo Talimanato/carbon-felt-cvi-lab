@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
@@ -516,6 +517,13 @@ export class FurnaceScene {
   private probeHandler: ((r: ProbeReadout | null) => void) | null = null;
   private placement: { surface: PlacementSurface; apply: (point: SpatialPoint | null) => void } | null = null;
   private spatialSelectionHandler?: (selection: SpatialSelection) => void;
+  private readonly transformControls: TransformControls;
+  private readonly gizmoAnchor = new THREE.Object3D();
+  private gizmoDragging = false;
+  private suppressNextClick = false;
+  private gizmoDragHandler?: (point: SpatialPoint) => void;
+  private gizmoCommitHandler?: (point: SpatialPoint) => void;
+  private selectedSensorId = '';
   private pointerStart: { x: number; y: number } | null = null;
   private pointerDown = false;
   private lastProbeTime = 0;
@@ -529,6 +537,11 @@ export class FurnaceScene {
     this.pointerDown = false;
     const start = this.pointerStart;
     this.pointerStart = null;
+    if (this.suppressNextClick) {
+      this.suppressNextClick = false;
+      return;
+    }
+    if (this.gizmoDragging) return;
     if (!start || Math.hypot(start.x - event.clientX, start.y - event.clientY) > 6
       || !this.setPointerRay(event.clientX, event.clientY)) return;
     if (this.placement) {
@@ -618,6 +631,35 @@ export class FurnaceScene {
     this.controls.maxDistance = 6.5;
     this.controls.target.set(0, 0, 0);
     this.controls.addEventListener('change', () => {
+      this.requestRender();
+    });
+
+    this.scene.add(this.gizmoAnchor);
+    this.transformControls = new TransformControls(this.camera, this.renderer.domElement);
+    this.transformControls.setMode('translate');
+    this.transformControls.setSize(0.75);
+    this.transformControls.setTranslationSnap(5 * SCALE);
+    this.transformControls.enabled = false;
+    const gizmoHelper = this.transformControls.getHelper();
+    gizmoHelper.visible = false;
+    this.scene.add(gizmoHelper);
+    this.transformControls.addEventListener('dragging-changed', (event) => {
+      const dragging = Boolean((event as { value?: unknown }).value);
+      this.gizmoDragging = dragging;
+      this.controls.enabled = !dragging;
+      if (!dragging) {
+        this.suppressNextClick = true;
+        this.gizmoCommitHandler?.(this.gizmoWorldMm());
+      }
+      this.requestRender();
+    });
+    this.transformControls.addEventListener('objectChange', () => {
+      if (this.gizmoDragging) {
+        this.gizmoDragHandler?.(this.gizmoWorldMm());
+      }
+      this.requestRender();
+    });
+    this.transformControls.addEventListener('change', () => {
       this.requestRender();
     });
 
@@ -1208,6 +1250,56 @@ export class FurnaceScene {
   setSelectedObject(id: string): void {
     this.selectedId = id;
     this.refreshAppearance();
+    this.requestRender();
+  }
+
+  setSelectedSensor(label: string): void {
+    if (this.selectedSensorId === label) return;
+    this.selectedSensorId = label;
+    this.buildSensorProbes(this.sensorList);
+    this.requestRender();
+  }
+
+  private gizmoWorldMm(): SpatialPoint {
+    return {
+      x: Math.round((this.gizmoAnchor.position.x / SCALE) * 10) / 10,
+      y: Math.round((this.gizmoAnchor.position.y / SCALE) * 10) / 10,
+      z: Math.round((this.gizmoAnchor.position.z / SCALE) * 10) / 10,
+    };
+  }
+
+  setGizmoHandlers(
+    onDrag?: (point: SpatialPoint) => void,
+    onCommit?: (point: SpatialPoint) => void,
+  ): void {
+    this.gizmoDragHandler = onDrag;
+    this.gizmoCommitHandler = onCommit;
+  }
+
+  setGizmoTarget(
+    point: SpatialPoint | null,
+    axes: { x: boolean; y: boolean; z: boolean } = { x: true, y: true, z: true },
+  ): void {
+    const helper = this.transformControls.getHelper();
+    if (!point) {
+      this.transformControls.detach();
+      this.transformControls.enabled = false;
+      helper.visible = false;
+      this.requestRender();
+      return;
+    }
+    this.gizmoAnchor.position.set(point.x * SCALE, point.y * SCALE, point.z * SCALE);
+    this.transformControls.showX = axes.x;
+    this.transformControls.showY = axes.y;
+    this.transformControls.showZ = axes.z;
+    this.transformControls.attach(this.gizmoAnchor);
+    this.transformControls.enabled = true;
+    helper.visible = true;
+    this.requestRender();
+  }
+
+  setGizmoPosition(point: SpatialPoint): void {
+    this.gizmoAnchor.position.set(point.x * SCALE, point.y * SCALE, point.z * SCALE);
     this.requestRender();
   }
 
@@ -2790,9 +2882,12 @@ export class FurnaceScene {
       const py = p.y * SCALE;
       const pz = p.z * SCALE;
 
-      const beadColor = p.temp ? temperatureToBlackbodyColor(p.temp) : new THREE.Color('#38bdf8');
+      const isSelected = label === this.selectedSensorId;
+      const beadColor = isSelected
+        ? new THREE.Color('#38bdf8')
+        : p.temp ? temperatureToBlackbodyColor(p.temp) : new THREE.Color('#38bdf8');
       const tip = new THREE.Mesh(
-        new THREE.SphereGeometry(0.013, 12, 12),
+        new THREE.SphereGeometry(isSelected ? 0.017 : 0.013, 12, 12),
         new THREE.MeshBasicMaterial({ color: beadColor }),
       );
       tip.userData.spatialSelection = { target: 'sensor', id: label };
@@ -2868,6 +2963,8 @@ export class FurnaceScene {
     dom.removeEventListener('pointermove', this.onPointerMoveDom);
     dom.removeEventListener('webglcontextlost', this.onContextLostDom);
     dom.removeEventListener('webglcontextrestored', this.onContextRestoredDom);
+    this.transformControls.detach();
+    this.transformControls.dispose();
     this.controls.dispose();
     this.clearGroup(this.shellGroup);
     this.clearGroup(this.hardwareGroup);

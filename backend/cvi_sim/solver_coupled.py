@@ -21,8 +21,11 @@ from .geometry import (
     is_axisymmetric_case,
 )
 from .calibration import simulation_validation_metadata
+from .field_store import get_artifact_store
 from .materials import EPS_CLOSED, R_GAS, felt_microstructure, felt_surface_area, mixture_gas_properties
+from .mechanics import analyze_thermo_mechanics
 from .mechanism import GasMechanism
+from .p2_physics import compute_soot_risk, pulse_cvi_effective_factors
 from .preform import Preform, build_preforms, preform_rates
 from .process import flip_loading_state, process_steps
 from .runtime import SimulationCancelledError
@@ -1081,6 +1084,17 @@ def run_simulation(
         dt_sub = dt_macro_s / n_sub
         s_v_base = np.maximum(micro.s_v, 1.0)
         r_c_base = spec_res.r_c.copy()
+        if stage.mode == "pulse" and stage.pulse_cycles > 0:
+            pf = pulse_cvi_effective_factors(
+                mode=stage.mode,
+                pulse_cycles=stage.pulse_cycles,
+                high_pressure_kpa=stage.config.pressure,
+                low_pressure_kpa=stage.pulse_low_pressure_kpa,
+                hold_seconds=stage.pulse_hold_seconds,
+                thiele_field=spec_res.thiele,
+            )
+            # Convective pore flushing boosts deep-pore utilization while scaling by hold duty
+            r_c_base = r_c_base * (pf["dutyFactor"] / max(pf["thieleMultiplier"], 0.35))
         inlet_c_rate_g_s = spec_res.inlet_c_flux * M_CARBON * 1000.0
 
         for sub in range(n_sub):
@@ -1220,8 +1234,58 @@ def run_simulation(
     dz_exp_mm = config.diameter / nz_exp
     grid_shape = [int(grid.ny), int(grid.nr)] if use_rz else [int(grid.nz), int(grid.ny), int(grid.nx)]
 
+    # P2 soot nucleation risk & optional thermo-mechanical residual stress analysis
+    soot_risk = compute_soot_risk(
+        therm_res.temperature_k,
+        config.pressure * 1000.0,
+        spec_res.c3,
+        flow_prev.speed,
+        config.height / 1000.0,
+        config.diameter / 1000.0,
+        grid.region != OUTSIDE,
+    )
+    mechanics_report = (
+        analyze_thermo_mechanics(config, final_rho_g, therm_res.temperature_k - 273.15, grid.owner_layer)
+        if config.computeMechanics
+        else None
+    )
+
+    # P1 lossless native-resolution field artifact registration
+    artifact_id: Optional[str] = None
+    try:
+        native_density_3d = (
+            _bilinear_rz_to_3d(final_rho_g, grid, nx_exp=max(24, grid.nr * 2), ny_exp=max(36, grid.ny), nz_exp=max(24, grid.nr * 2))
+            if use_rz
+            else final_rho_g
+        )
+        native_temp_3d = (
+            _bilinear_rz_to_3d(therm_res.temperature_k - 273.15, grid, nx_exp=max(24, grid.nr * 2), ny_exp=max(36, grid.ny), nz_exp=max(24, grid.nr * 2))
+            if use_rz
+            else (therm_res.temperature_k - 273.15)
+        )
+        native_speed_3d = (
+            _bilinear_rz_to_3d(flow_prev.speed, grid, nx_exp=max(24, grid.nr * 2), ny_exp=max(36, grid.ny), nz_exp=max(24, grid.nr * 2))
+            if use_rz
+            else flow_prev.speed
+        )
+        artifact_id = get_artifact_store().save_artifact(
+            diameter_mm=config.diameter,
+            height_mm=config.height,
+            stage_times=[stage_times[-1]] if stage_times else [config.hours],
+            fields_by_name={
+                "density": [native_density_3d],
+                "temperature": [native_temp_3d],
+                "speed": [native_speed_3d],
+            },
+        )
+    except Exception:
+        artifact_id = None
+
     return {
         "engine": "python-fvm-coupled",
+        "artifactId": artifact_id,
+        "sootRisk": soot_risk,
+        "mechanics": mechanics_report,
         "solverModeUsed": "axisymmetric" if use_rz else "3d",
         "solverWarnings": solver_warnings,
         "solverReductions": solver_reductions,

@@ -13,11 +13,27 @@ Carrier = Literal["nitrogen", "hydrogen", "argon"]
 HeatingMode = Literal["resistance", "induction", "ecvi"]
 SensorLayout = Literal["none", "wall", "load", "distributed", "custom", "points"]
 SolverMode = Literal["auto", "axisymmetric", "3d"]
+SolverEngine = Literal["python-fvm", "openfoam-cantera"]
+FiberOrientation = Literal["isotropic", "planar-xy", "axial-y", "cylindrical-radial"]
+RadiationModel = Literal["auto", "p1", "surface", "fvDOM"]
+TurbulenceModel = Literal["laminar", "kOmegaSST"]
 GridResolution = Literal["fast", "standard", "fine"]
 KineticScaleSource = Literal["nominal", "manual", "calibrated"]
 
 
 KINETIC_MODEL_VERSION = "methane-li2008-split-v3"
+
+
+class AssemblyPart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=48)
+    label: str = Field(min_length=1, max_length=64)
+    role: Literal["porous", "solid", "baffle", "shroud", "heater", "tray", "post"] = "porous"
+    material: str = Field(default="carbon-felt", max_length=48)
+    emissivity: float = Field(default=0.85, ge=0.05, le=1.0)
+    fiberOrientation: FiberOrientation = "isotropic"
+    triangles: list[float] = Field(default_factory=list, max_length=90000, repr=False)
 
 
 class ProcessSegment(BaseModel):
@@ -26,10 +42,18 @@ class ProcessSegment(BaseModel):
     hours: float = Field(ge=0.01, le=500.0)
     temperature: float = Field(ge=800.0, le=1300.0)
     pressure: float = Field(ge=1.0, le=100.0)
-    flow: float = Field(ge=0.1, le=20.0)
+    flow: float = Field(ge=0.1, le=100.0)
     ramp: bool = False
     flip: bool = False
     stripDepthMm: float = Field(default=0.0, ge=0.0, le=25.0)
+    mode: Literal["continuous", "pulse"] = "continuous"
+    pulseCycles: int = Field(default=0, ge=0, le=5000)
+    pulseLowPressureKpa: float = Field(default=0.5, ge=0.05, le=50.0)
+    pulseHoldSeconds: float = Field(default=15.0, ge=1.0, le=600.0)
+    gasFraction: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    carrier: Optional[Carrier] = None
+    targetMeanDensity: Optional[float] = Field(default=None, ge=0.2, le=2.1)
+    regeometryStrip: bool = False
 
 
 class SensorPoint(BaseModel):
@@ -51,15 +75,15 @@ class Config(BaseModel):
 
     diameter: float = Field(default=600.0, ge=30.0, le=1400.0)
     height: float = Field(default=900.0, ge=50.0, le=2000.0)
-    layout: Layout = "stack"
-    layers: int = Field(default=6, ge=1, le=12)
-    thickness: float = Field(default=35.0, ge=10.0, le=80.0)
+    layout: Layout = "channel"
+    layers: int = Field(default=5, ge=1, le=12)
+    thickness: float = Field(default=25.0, ge=10.0, le=80.0)
     tubeHeight: float = Field(default=560.0, ge=100.0, le=1600.0)
-    gap: float = Field(default=35.0, ge=5.0, le=100.0)
-    loadingDiameter: float = Field(default=78.0, ge=55.0, le=92.0)
+    gap: float = Field(default=45.0, ge=5.0, le=100.0)
+    loadingDiameter: float = Field(default=74.0, ge=55.0, le=92.0)
     channels: float = Field(default=18.0, ge=5.0, le=40.0)
     rings: int = Field(default=3, ge=2, le=5)
-    bore: float = Field(default=26.0, ge=10.0, le=60.0)
+    bore: float = Field(default=30.0, ge=10.0, le=60.0)
     rows: int = Field(default=3, ge=2, le=4)
     columns: int = Field(default=3, ge=2, le=4)
     stagger: float = Field(default=40.0, ge=0.0, le=50.0)
@@ -75,11 +99,11 @@ class Config(BaseModel):
     gas: Gas = "methane"
     mechanismYaml: str = Field(default="", max_length=65536, repr=False)
     carrier: Carrier = "nitrogen"
-    fraction: float = Field(default=35.0, ge=0.0, le=100.0)
-    flow: float = Field(default=5.0, ge=0.1, le=20.0)
+    fraction: float = Field(default=45.0, ge=0.0, le=100.0)
+    flow: float = Field(default=15.0, ge=0.1, le=100.0)
     temperature: float = Field(default=1050.0, ge=800.0, le=1300.0)
     pressure: float = Field(default=10.0, ge=1.0, le=100.0)
-    hours: float = Field(default=60.0, ge=0.0, le=500.0)
+    hours: float = Field(default=100.0, ge=0.0, le=500.0)
     schedule: list[ProcessSegment] = Field(default_factory=list, max_length=8)
     feltMesh: list[float] = Field(default_factory=list, max_length=45000, repr=False)
     gravity: float = Field(default=9.81, ge=0.0, le=20.0)
@@ -142,6 +166,16 @@ class Config(BaseModel):
 
     # New multiphysics backend controls
     solverMode: SolverMode = "auto"
+    solverEngine: SolverEngine = "python-fvm"
+    radiationModel: RadiationModel = "auto"
+    fiberOrientation: FiberOrientation = "isotropic"
+    assemblyParts: list[AssemblyPart] = Field(default_factory=list, max_length=32, repr=False)
+    openfoamParallelProcs: int = Field(default=4, ge=1, le=64)
+    openfoamMeshTargetCells: int = Field(default=250_000, ge=10_000, le=5_000_000)
+    openfoamTurbulence: TurbulenceModel = "laminar"
+    forchheimerBeta: float = Field(default=0.0, ge=0.0, le=10000.0)
+    em3dEnabled: bool = False
+    computeMechanics: bool = False
     macroSteps: int = Field(default=8, ge=2, le=16)
     gridResolution: GridResolution = "standard"
 

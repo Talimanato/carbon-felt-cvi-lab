@@ -500,7 +500,7 @@ def _evaluate_case_row(
     data["macroSteps"] = macro_steps
     data["kineticScale"] = kinetic_scale
     data["kineticScaleSource"] = "manual" if kinetic_scale != 1.0 else "nominal"
-    data["flow"] = min(20.0, max(0.1, data["flow"] * flow_multiplier))
+    data["flow"] = min(100.0, max(0.1, data["flow"] * flow_multiplier))
     data["hydrogenInhibitionScale"] = hydrogen_scale
     data["surfaceActivationScale"] = activation_scale
     data["methaneActivationScale"] = methane_activation_scale

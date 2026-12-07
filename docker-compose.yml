@@ -10,6 +10,13 @@ services:
       CVI_MAX_PENDING_JOBS: "4"
       CVI_CACHE_SIZE: "24"
       CVI_LOG_LEVEL: "INFO"
+      CVI_OPENFOAM_IMAGE: "cvi-lab-openfoam:latest"
+      CVI_ARTIFACT_DIR: "/data/artifacts"
+      CVI_TWIN_DB: "/data/twin/cvi_twin.db"
+    volumes:
+      - cvi_cases:/data/cases
+      - cvi_artifacts:/data/artifacts
+      - cvi_twin:/data/twin
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
@@ -17,3 +24,18 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  openfoam-worker:
+    profiles: ["production"]
+    build:
+      context: .
+      dockerfile: Dockerfile.openfoam
+    image: cvi-lab-openfoam:latest
+    volumes:
+      - cvi_cases:/data/cases
+    command: ["sleep infinity"]
+
+volumes:
+  cvi_cases:
+  cvi_artifacts:
+  cvi_twin:

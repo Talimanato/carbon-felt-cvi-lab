@@ -7,7 +7,7 @@ import { applyThermalBuoyancy, solveElectromagneticField } from './physics/elect
 import { boundaryPorts, LatticeBoltzmannFlow } from './physics/lbm';
 import { solveThermalField } from './physics/thermal';
 import { createSensorReadings } from './physics/sensors';
-import { normalizeVelocityForTransport, precursorInletValue, solveSpeciesTransport } from './physics/transport';
+import { normalizeVelocityForTransport, precursorInletValue, solveSpeciesTransport, workerTransportScaling } from './physics/transport';
 import { boundaryForRoute, voxelizeFurnace } from './physics/voxelize';
 
 type ProgressEmitter = (step: number, phase: string) => void;
@@ -43,11 +43,16 @@ function solveMultiphysics(config: Config, arrangement: ArrangementObject[] | un
   applyThermalBuoyancy(config, grid, solver.velocity, thermal.temperature);
   solver.applyBoundary(boundary, ports);
   const flow = solver.result(boundary, ports);
-  const transportVelocity = normalizeVelocityForTransport({ ...grid, velocity: flow.velocity });
+  const transportParams = workerTransportScaling(config);
+  const transportVelocity = normalizeVelocityForTransport(
+    { ...grid, velocity: flow.velocity },
+    transportParams.targetMeanSpeed,
+  );
   emitProgress(52, '求解前驱体输运反应');
   const transport = solveSpeciesTransport({ ...grid, velocity: transportVelocity }, boundary, {
-    steps: 760,
-    reaction: 0.012,
+    steps: 260,
+    diffusivity: transportParams.diffusivity,
+    reaction: transportParams.reaction,
     inletValue: precursorInletValue(config),
     onIteration: (iteration, total) => emitProgress(52 + (iteration / total) * 18, '求解前驱体输运反应'),
   });

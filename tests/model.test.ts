@@ -47,12 +47,12 @@ test('reversing inlet direction reverses the axial density distribution', () => 
 });
 
 test('cell volumes reproduce a physical cylindrical loading and channel void', () => {
-  const radius = DEFAULT.diameter * 0.39;
-  const solid = simulate(DEFAULT);
+  const radius = DEFAULT.diameter * (DEFAULT.loadingDiameter / 200);
+  const solid = simulate({ ...DEFAULT, layout: 'stack' });
   const channel = simulate({ ...DEFAULT, layout: 'channel' });
   const expected = Math.PI * radius ** 2 * DEFAULT.thickness * DEFAULT.layers / 1000;
   assert.ok(Math.abs(solid.volume - expected) < 1e-7);
-  assert.ok(Math.abs(channel.volume / solid.volume - (1 - 0.26 ** 2)) < 1e-10);
+  assert.ok(Math.abs(channel.volume / solid.volume - (1 - (DEFAULT.bore / 100) ** 2)) < 1e-10);
 });
 
 test('rejects overfilled, nonfinite, empty and unsupported configurations', () => {

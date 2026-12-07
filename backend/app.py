@@ -15,14 +15,19 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .cvi_sim.benchmarks import BenchmarkRunRequest, CONTEXTUAL_PAPER_DATA, QUANTITATIVE_BENCHMARKS, run_quantitative_benchmarks
 from .cvi_sim.calibration import LITERATURE_ENVELOPES, CalibrationRequest, fit_kinetic_scale
 from .cvi_sim.config import SimulationRequest, SweepRequest
+from .cvi_sim.digital_twin import PlcParseRequest, TwinReplayRequest, parse_plc_csv, replay_furnace_run
+from .cvi_sim.field_store import get_artifact_store
 from .cvi_sim.jobs import JobRegistry
+from .cvi_sim.mechanics import analyze_thermo_mechanics
 from .cvi_sim.mechanism import GasMechanism, MechanismRequest
+from .cvi_sim.openfoam_engine import create_openfoam_case_archive, detect_openfoam_runtime
+from .cvi_sim.optimizer import OptimizationRequest, run_multi_objective_optimization
 from .cvi_sim.runtime import (
     RuntimeSettings,
     SimulationCancelledError,
@@ -30,6 +35,7 @@ from .cvi_sim.runtime import (
 )
 from .cvi_sim.sweep import run_parameter_sweep
 from .cvi_sim.studies import UncertaintyRequest, run_mesh_study, run_uncertainty
+from .cvi_sim.twin_store import get_twin_store
 
 logger = logging.getLogger("cvi_sim.api")
 
@@ -147,7 +153,7 @@ class RequestTracingSecurityMiddleware:
 
 app = FastAPI(
     title="Carbon Felt CVI Multiphysics Simulator API",
-    version="2.1.0",
+    version="2.2.0",
     lifespan=lifespan,
 )
 
@@ -605,6 +611,155 @@ async def sweep_stream_endpoint(request: Request, req: SweepRequest) -> Streamin
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.get("/api/openfoam/status", summary="Inspect OpenFOAM + Cantera production solver availability")
+def openfoam_status() -> dict[str, Any]:
+    return detect_openfoam_runtime()
+
+
+@app.post("/api/openfoam/export-case", summary="Export a runnable OpenFOAM v2406 + Cantera case tarball")
+def export_openfoam_case_endpoint(req: SimulationRequest) -> Response:
+    payload = create_openfoam_case_archive(req.config, req.arrangement)
+    filename = f"cvi-openfoam-{req.config.layout}-{int(req.config.temperature)}C.tar.gz"
+    return Response(
+        content=payload,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/artifacts/{artifact_id}/meta", summary="Get lossless field artifact metadata")
+def artifact_meta(artifact_id: str) -> dict[str, Any]:
+    try:
+        return get_artifact_store().get_meta(artifact_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/artifacts/{artifact_id}/slice", summary="Extract a full-resolution 2D slice from an artifact")
+def artifact_slice(artifact_id: str, field: str = "density", axis: str = "xy", offset: float = 0.0, stage: int = -1) -> dict[str, Any]:
+    try:
+        return get_artifact_store().extract_slice(artifact_id, field, axis, offset, stage)  # type: ignore[arg-type]
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/artifacts/{artifact_id}/line", summary="Sample a full-resolution 3D field along a line segment")
+def artifact_line(
+    artifact_id: str,
+    field: str = "density",
+    x0: float = 0.0, y0: float = -200.0, z0: float = 0.0,
+    x1: float = 0.0, y1: float = 200.0, z1: float = 0.0,
+    samples: int = 64,
+    stage: int = -1,
+) -> dict[str, Any]:
+    try:
+        return get_artifact_store().extract_line(artifact_id, field, (x0, y0, z0), (x1, y1, z1), samples, stage)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/artifacts/{artifact_id}/vtu", summary="Download full-resolution ParaView VTK XML file")
+def artifact_vtu(artifact_id: str, stage: int = -1) -> Response:
+    try:
+        data = get_artifact_store().build_vtu_bytes(artifact_id, stage)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(
+        content=data,
+        media_type="application/xml",
+        headers={"Content-Disposition": f'attachment; filename="cvi-field-{artifact_id}.vti"'},
+    )
+
+
+@app.post("/api/mechanics/analyze", summary="Run one-way thermo-mechanical cooling stress & warpage analysis")
+async def mechanics_analyze_endpoint(request: Request, req: SimulationRequest) -> dict[str, Any]:
+    def _run(runtime: SimulationRuntime, cancel: threading.Event) -> dict[str, Any]:
+        cfg = req.config.model_copy(update={"computeMechanics": True})
+        sim, _ = runtime.run_cached_simulation(cfg, req.arrangement, cancel_event=cancel)
+        if sim.get("mechanics"):
+            return sim["mechanics"]
+        # Fallback if cached without mechanics
+        import numpy as np
+        last = sim["frames"][-1]
+        n_layers = max(1, len(last.get("layerStats") or []))
+        dens = np.zeros((n_layers, 12), dtype=np.float64)
+        temp = np.full_like(dens, cfg.temperature)
+        owner = np.repeat(np.arange(n_layers, dtype=np.int32)[:, None], 12, axis=1)
+        for i, ls in enumerate(last.get("layerStats") or []):
+            dens[i] = np.linspace(ls.get("min", last["mean"]), ls.get("max", last["mean"]), 12)
+        return analyze_thermo_mechanics(cfg, dens, temp, owner)
+
+    return await _execute_study(request, _run)
+
+
+@app.post("/api/optimize", summary="Run surrogate-assisted multi-objective Pareto optimization")
+async def optimize_endpoint(request: Request, req: OptimizationRequest) -> dict[str, Any]:
+    return await _execute_study(
+        request,
+        lambda runtime, cancel: run_multi_objective_optimization(
+            req,
+            sim_runner=lambda cfg, arr, ce: runtime.run_cached_simulation(cfg, arr, cancel_event=ce)[0],
+            cancel_event=cancel,
+        ),
+    )
+
+
+@app.post("/api/jobs/optimize", status_code=202, summary="Queue background multi-objective Pareto optimization")
+def submit_optimize_job(req: OptimizationRequest) -> JSONResponse:
+    runtime = get_runtime()
+    return _queued_job(
+        _jobs.submit_study(
+            runtime,
+            lambda cancel: run_multi_objective_optimization(
+                req,
+                sim_runner=lambda cfg, arr, ce: runtime.run_cached_simulation(cfg, arr, cancel_event=ce)[0],
+                cancel_event=cancel,
+            ),
+        )
+    )
+
+
+@app.post("/api/twin/parse-plc", summary="Parse industrial furnace PLC CSV into process segments")
+def twin_parse_plc(req: PlcParseRequest) -> dict[str, Any]:
+    try:
+        return parse_plc_csv(req.csvText, max_segments=req.maxSegments)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/twin/replay", summary="Replay factory PLC run against QC measurements and archive")
+async def twin_replay_endpoint(request: Request, req: TwinReplayRequest) -> dict[str, Any]:
+    return await _execute_study(
+        request,
+        lambda runtime, cancel: replay_furnace_run(
+            req,
+            sim_runner=lambda cfg, arr, ce: runtime.run_cached_simulation(cfg, arr, cancel_event=ce)[0],
+            cancel_event=cancel,
+        ),
+    )
+
+
+@app.get("/api/twin/runs", summary="List archived factory digital twin furnace runs")
+def twin_list_runs(limit: int = 50) -> dict[str, Any]:
+    return {"runs": get_twin_store().list_runs(limit=limit)}
+
+
+@app.delete("/api/twin/runs/{run_id}", summary="Delete an archived digital twin furnace run")
+def twin_delete_run(run_id: str) -> dict[str, Any]:
+    deleted = get_twin_store().delete_run(run_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="炉次记录不存在")
+    return {"deleted": True, "id": run_id}
 
 
 _DIST_DIR = Path(__file__).resolve().parent.parent / "dist"

@@ -43,8 +43,8 @@ test('bottom-weighted concentration produces bottom-weighted densification', () 
     const id = (z * grid.ny + y) * grid.nx + x;
     const volume = grid.porous[id] / 255 * result.voxelVolume;
     if (!volume) continue;
-    if (y < grid.ny / 3) { bottom += final[id] * volume; bottomVolume += volume; }
-    if (y > grid.ny * 2 / 3) { top += final[id] * volume; topVolume += volume; }
+    if (y < grid.ny * 0.45) { bottom += final[id] * volume; bottomVolume += volume; }
+    if (y > grid.ny * 0.55) { top += final[id] * volume; topVolume += volume; }
   }
   assert.ok(bottomVolume > 0 && topVolume > 0);
   assert.ok(bottom / bottomVolume > top / topVolume);

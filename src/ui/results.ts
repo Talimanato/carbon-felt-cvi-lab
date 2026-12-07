@@ -26,7 +26,7 @@ export const SWEEP_PARAMS: { value: string; label: string; unit: string; defMin:
   { value: 'temperature', label: '炉控温度', unit: '°C', defMin: 950, defMax: 1180 },
   { value: 'pressure', label: '绝对压力', unit: 'kPa', defMin: 2, defMax: 25 },
   { value: 'fraction', label: '碳源体积分数', unit: '%', defMin: 15, defMax: 65 },
-  { value: 'flow', label: '总气体流量', unit: 'SLM', defMin: 2, defMax: 16 },
+  { value: 'flow', label: '总气体流量', unit: 'SLM', defMin: 2, defMax: 30 },
   { value: 'hours', label: '保温时长', unit: 'h', defMin: 20, defMax: 120 },
   { value: 'coilCurrent', label: '感应线圈电流', unit: 'A', defMin: 180, defMax: 480 },
   { value: 'electrodeCurrent', label: 'E-CVI 电极电流', unit: 'A', defMin: 40, defMax: 220 },

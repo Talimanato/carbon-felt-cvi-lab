@@ -47,8 +47,9 @@ import {
   moveArrangementObject,
   sanitizeArrangement,
   updateArrangementForPreset,
+  verticalSizeOf,
 } from './physics/arrangement-edit';
-import { calculate, calculateBackground, checkBackendHealth, requestStudy, runCalibration, runLiteratureValidation, runSweep } from './simulation-client';
+import { calculate, calculateBackground, checkBackendHealth, exportOpenFoamCase, requestStudy, runCalibration, runLiteratureValidation, runSweep } from './simulation-client';
 import { icon, element, escapeHtml } from './ui/dom';
 import { renderApp } from './workbench';
 import { generateEngineeringReportHtml } from './ui/report';
@@ -58,6 +59,13 @@ import { createVtu } from './field-data';
 import { recordRun } from './ui/run-history';
 import { readSchedule, renderSchedule } from './ui/process-editor';
 import { compareFields, updateComparisonFields } from './ui/compare-fields';
+import {
+  SpatialBlueprint,
+  clampPortPoint,
+  clampSensorPoint,
+  type BlueprintPoint,
+  type BlueprintTarget,
+} from './ui/spatial-map';
 import {
   SWEEP_PARAMS,
   chart,
@@ -77,6 +85,19 @@ function restoredHoldHours(value: unknown, config: Config): number {
     : config.hours;
 }
 
+function isLegacyDefaultConfig(cfg: Config): boolean {
+  return cfg.layout === 'stack'
+    && cfg.layers === 6
+    && cfg.thickness === 35
+    && cfg.gap === 35
+    && cfg.loadingDiameter === 78
+    && cfg.flow === 5
+    && cfg.fraction === 35
+    && cfg.hours === 60
+    && cfg.schedule.length === 0
+    && cfg.feltMesh.length === 0;
+}
+
 let storedConfig: Config = { ...DEFAULT };
 let manualHoldHours = DEFAULT.hours;
 let baselineConfig: Config | null = null;
@@ -87,10 +108,17 @@ try {
   const saved = localStorage.getItem('cvi-lab-v1');
   if (saved) {
     const parsed = JSON.parse(saved);
-    storedConfig = validateConfig(parsed.config);
-    manualHoldHours = restoredHoldHours(parsed.manualHoldHours, storedConfig);
+    const loaded = validateConfig(parsed.config);
+    if (isLegacyDefaultConfig(loaded) && !parsed.migratedDefaultV2) {
+      storedConfig = { ...DEFAULT };
+      manualHoldHours = DEFAULT.hours;
+      arrangement = generateArrangement(storedConfig);
+    } else {
+      storedConfig = loaded;
+      manualHoldHours = restoredHoldHours(parsed.manualHoldHours, storedConfig);
+      arrangement = sanitizeArrangement(parsed.arrangement) ?? generateArrangement(storedConfig);
+    }
     baselineConfig = parsed.baseline ? validateConfig(parsed.baseline) : null;
-    arrangement = sanitizeArrangement(parsed.arrangement) ?? generateArrangement(storedConfig);
     baselineArrangement = sanitizeArrangement(parsed.baselineArrangement);
   }
 } catch {
@@ -145,6 +173,14 @@ let activeSimAbort: AbortController | null = null;
 let activeSweepAbort: AbortController | null = null;
 let selectedObjectId = arrangement.find(item => item.role === 'porous')?.id ?? arrangement[0]?.id ?? '';
 let selectedSensorIndex = 0;
+type ConfigTab = 'process' | 'loading' | 'spatial' | 'solver';
+type SpatialPane = 'objects' | 'ports' | 'sensors';
+let activeConfigTab: ConfigTab = 'process';
+let activeSpatialPane: SpatialPane = 'objects';
+let activePort: 'inlet' | 'outlet' = 'inlet';
+let gizmoEnabled = true;
+let syncSpatialVisuals: (() => void) | null = null;
+let syncActivePortSlider: ((config: Config) => void) | null = null;
 
 renderApp(storedConfig);
 renderSchedule(element('#process-segments'), storedConfig);
@@ -156,6 +192,7 @@ function togglePanel(panel: Panel, open: boolean): void {
   element(`#${panel}-panel`).hidden = !open;
   element(`#toggle-${panel}`).setAttribute('aria-expanded', String(open));
   workbenchEl?.classList.toggle(`${panel}-collapsed`, !open);
+  if (panel === 'settings') syncSpatialVisuals?.();
 }
 for (const panel of ['settings', 'results'] as const) {
   element(`#toggle-${panel}`).addEventListener('click', () => {
@@ -226,7 +263,14 @@ function persist(): void {
   try {
     localStorage.setItem(
       'cvi-lab-v1',
-      JSON.stringify({ config: storedConfig, baseline: baselineConfig, arrangement, baselineArrangement, manualHoldHours }),
+      JSON.stringify({
+        config: storedConfig,
+        baseline: baselineConfig,
+        arrangement,
+        baselineArrangement,
+        manualHoldHours,
+        migratedDefaultV2: true,
+      }),
     );
   } catch {
     toast('浏览器未允许本地保存，可使用「保存」下载 JSON 备份');
@@ -278,6 +322,13 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
   config.sensorPoints = sensorPoints;
   config.mechanismYaml = mechanismYaml;
   for (const key of Object.keys(DEFAULT) as (keyof Config)[]) {
+    if (typeof DEFAULT[key] === 'boolean') {
+      const input = form.elements.namedItem(key) as HTMLInputElement | null;
+      if (input && input.type === 'checkbox') {
+        (config as unknown as Record<string, unknown>)[key] = input.checked;
+      }
+      continue;
+    }
     if (typeof DEFAULT[key] === 'number') {
       const input = form.elements.namedItem(key) as HTMLInputElement | null;
       if (!input) continue;
@@ -309,7 +360,12 @@ function setForm(config: Config): void {
   const form = element<HTMLFormElement>('#config-form');
   for (const [key, value] of Object.entries(config)) {
     const input = form.elements.namedItem(key) as HTMLInputElement | HTMLSelectElement | null;
-    if (input) input.value = typeof value === 'number' ? String(Number((value * gasUnitFactor(key)).toPrecision(13))) : String(value);
+    if (!input) continue;
+    if (input instanceof HTMLInputElement && input.type === 'checkbox') {
+      input.checked = Boolean(value);
+    } else {
+      input.value = typeof value === 'number' ? String(Number((value * gasUnitFactor(key)).toPrecision(13))) : String(value);
+    }
   }
   document.querySelectorAll<HTMLButtonElement>('[data-layout]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.layout === config.layout);
@@ -318,32 +374,41 @@ function setForm(config: Config): void {
   updatePresetButtons(config);
 }
 
-function setFieldEnabled(form: HTMLFormElement, name: keyof Config, enabled: boolean): void {
+function setFieldEnabled(form: HTMLFormElement, name: keyof Config, enabled: boolean, hide = false): void {
   const input = form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | null;
   if (!input) return;
   input.disabled = !enabled;
-  input.closest('.field')?.classList.toggle('inactive', !enabled);
+  const field = input.closest<HTMLElement>('.field');
+  if (field) {
+    field.classList.toggle('inactive', !enabled);
+    if (hide) field.hidden = !enabled;
+  }
 }
 
 function updateFieldAvailability(config: Config): void {
   const form = element<HTMLFormElement>('#config-form');
   const isInd = config.heatingMode === 'induction';
   const isEcvi = config.heatingMode === 'ecvi';
-  setFieldEnabled(form, 'coilFrequency', isInd);
-  setFieldEnabled(form, 'coilCurrent', isInd);
-  setFieldEnabled(form, 'electrodeCurrent', isEcvi);
+  setFieldEnabled(form, 'coilFrequency', isInd, true);
+  setFieldEnabled(form, 'coilCurrent', isInd, true);
+  setFieldEnabled(form, 'electrodeCurrent', isEcvi, true);
 
   const rack = isRack(config);
-  setFieldEnabled(form, 'layers', config.layout !== 'single');
-  setFieldEnabled(form, 'gap', layerCount(config) > 1);
-  setFieldEnabled(form, 'bore', config.layout === 'channel');
-  setFieldEnabled(form, 'rings', config.layout === 'annular');
-  setFieldEnabled(form, 'channels', config.layout === 'annular' || rack);
-  setFieldEnabled(form, 'rows', rack);
-  setFieldEnabled(form, 'columns', rack);
-  setFieldEnabled(form, 'stagger', config.layout === 'staggered' && layerCount(config) > 1);
+  const isTube = config.layout === 'tube';
+  setFieldEnabled(form, 'layers', config.layout !== 'single' && !isTube, true);
+  setFieldEnabled(form, 'gap', layerCount(config) > 1, true);
+  setFieldEnabled(form, 'tubeHeight', isTube, true);
+  setFieldEnabled(form, 'bore', config.layout === 'channel', true);
+  setFieldEnabled(form, 'rings', config.layout === 'annular', true);
+  setFieldEnabled(form, 'channels', config.layout === 'annular' || rack, true);
+  setFieldEnabled(form, 'rows', rack, true);
+  setFieldEnabled(form, 'columns', rack, true);
+  setFieldEnabled(form, 'stagger', config.layout === 'staggered' && layerCount(config) > 1, true);
 
-  setFieldEnabled(form, 'fraction', config.gas !== 'argon');
+  setFieldEnabled(form, 'fraction', config.gas !== 'argon', true);
+  document.querySelectorAll<HTMLButtonElement>('[data-route-choice]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.routeChoice === config.route);
+  });
   const side = config.route === 'side';
   const number = (mm: number) => Number(mm.toFixed(2));
   const ports = (['inlet', 'outlet'] as const).map(port => {
@@ -360,6 +425,7 @@ function updateFieldAvailability(config: Config): void {
     return `${port === 'inlet' ? '进气' : '出气'}中心 (${number(x)}, ${number(y)}, ${number(z)}) · ${opening} mm`;
   });
   element('#port-placement-hint').textContent = `${ports.join('；')}。开口尺寸为 0 时使用默认值。侧口填写 Y/Z 投影半宽。`;
+  syncActivePortSlider?.(config);
 }
 
 const KIND_NAMES: Record<ArrangementObject['kind'], string> = {
@@ -434,6 +500,7 @@ function syncArrangementEditor(config: Config): void {
   const { issues } = constrainArrangement(arrangement, config);
   element('#arrangement-issues').textContent = [...new Set(issues.map(i => i.message))].join('；');
   scene?.setSelectedObject(selectedObjectId);
+  syncSpatialVisuals?.();
 }
 
 function syncSensorEditor(config: Config): void {
@@ -459,6 +526,7 @@ function syncSensorEditor(config: Config): void {
   element<HTMLButtonElement>('#sensor-remove').disabled = !point || !custom;
   element<HTMLButtonElement>('[data-place="sensor"]').disabled = !scene || !custom;
   element('#sensor-placement-hint').textContent = `${points.length} 个测点 · 运行后可在「传感器」查看读数`;
+  syncSpatialVisuals?.();
 }
 
 function updateLabels(config: Config): void {
@@ -476,7 +544,24 @@ function updateLabels(config: Config): void {
         : `E-CVI ${config.electrodeCurrent} A`;
   element('#furnace-dimensions').textContent = `Ø ${config.diameter} × ${config.height} mm · ${heatTag}`;
   element('#scene-loading').textContent = `${layers} 组 · ${LAYOUT_NAMES[config.layout]} (装填高度 ${loadH} mm)`;
-  element('#loading-summary').textContent = `总装填高度 ${loadH} mm (${((loadH / config.height) * 100).toFixed(0)}% 炉高)`;
+  const feltVolumeCm3 = createCells(config).reduce((sum, cell) => sum + cell.volume, 0);
+  const feltVolumeL = feltVolumeCm3 / 1000;
+  const feltMassKg = (feltVolumeCm3 * config.initialDensity) / 1000;
+  const carbonAtoms = config.gas === 'propane' ? 3 : config.gas === 'methane' ? 1 : 0;
+  const suppliedCarbonKg = (config.flow * (config.fraction / 100) * 60 * config.hours / 22.414) * carbonAtoms * 12.011 / 1000;
+  const poreCapacityKg = Math.max(0.01, feltVolumeCm3 * Math.max(0.05, 1 - config.initialDensity / config.fiberDensity) * config.pyrocarbonDensity / 1000);
+  const supplyRatio = suppliedCarbonKg / poreCapacityKg;
+  const supplyNote = carbonAtoms > 0 && config.fraction > 0 && config.hours > 0
+    ? supplyRatio < 0.25
+      ? ` · 供碳 ${suppliedCarbonKg.toFixed(1)} kg（偏低，易仅局部增密）`
+      : ` · 供碳 ${suppliedCarbonKg.toFixed(1)} kg`
+    : '';
+  element('#loading-summary').textContent = `装填高 ${loadH} mm (${((loadH / config.height) * 100).toFixed(0)}%) · 体积 ${feltVolumeL.toFixed(1)} L · 初重 ${feltMassKg.toFixed(2)} kg${supplyNote}`;
+
+  const summaryStrip = document.querySelector<HTMLElement>('#config-summary-strip');
+  if (summaryStrip) {
+    summaryStrip.innerHTML = `<span>${escapeHtml(LAYOUT_NAMES[config.layout])} · ${layers}层</span><span>${config.temperature}°C · ${config.pressure}kPa</span><span>${config.flow} SLM · ${config.hours}h</span>`;
+  }
 
   const routeNames: Record<Config['route'], string> = {
     bottom: '底部均布进气 ↑ 顶部抽排',
@@ -1377,24 +1462,305 @@ function editSelectedSensor(patch: Partial<SensorPoint>): void {
     index === selectedSensorIndex ? { ...item, ...patch } : item), selectedSensorIndex);
 }
 
-type SpatialPane = 'objects' | 'ports' | 'sensors';
+const CONFIG_TABS: ConfigTab[] = ['process', 'loading', 'spatial', 'solver'];
+
+function showConfigTab(tab: ConfigTab, focusTab = false): void {
+  activeConfigTab = tab;
+  document.querySelectorAll<HTMLButtonElement>('[data-config-tab]').forEach(button => {
+    const selected = button.dataset.configTab === tab;
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    if (selected && focusTab) button.focus();
+  });
+  for (const key of CONFIG_TABS) {
+    element(`#config-panel-${key}`).hidden = key !== tab;
+  }
+  syncSpatialVisuals?.();
+}
+
+const configTablist = element('.config-tablist');
+configTablist.addEventListener('click', event => {
+  const button = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-config-tab]');
+  if (!button) return;
+  showConfigTab(button.dataset.configTab as ConfigTab);
+});
+configTablist.addEventListener('keydown', event => {
+  const idx = CONFIG_TABS.indexOf(activeConfigTab);
+  if (idx < 0) return;
+  let nextIdx = -1;
+  if (event.key === 'ArrowRight') nextIdx = (idx + 1) % CONFIG_TABS.length;
+  else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + CONFIG_TABS.length) % CONFIG_TABS.length;
+  else if (event.key === 'Home') nextIdx = 0;
+  else if (event.key === 'End') nextIdx = CONFIG_TABS.length - 1;
+  if (nextIdx >= 0) {
+    event.preventDefault();
+    showConfigTab(CONFIG_TABS[nextIdx], true);
+  }
+});
+
+function setActivePort(port: 'inlet' | 'outlet'): void {
+  activePort = port;
+  document.querySelectorAll<HTMLButtonElement>('[data-active-port]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.activePort === port);
+  });
+  syncActivePortSlider?.(storedConfig);
+  syncSpatialVisuals?.();
+}
+
+syncActivePortSlider = (config: Config) => {
+  const slider = document.querySelector<HTMLInputElement>('#active-port-opening-slider');
+  const valEl = document.querySelector<HTMLElement>('#active-port-opening-val');
+  if (!slider || !valEl) return;
+  const maxOpen = Math.floor(config.route === 'side'
+    ? Math.min(config.diameter, config.height) / 2
+    : config.diameter / 2);
+  slider.max = String(Math.max(20, maxOpen));
+  const current = config[`${activePort}OpeningMm`];
+  slider.value = String(Math.min(maxOpen, Math.max(0, current)));
+  valEl.textContent = current > 0 ? `${current.toFixed(0)} mm` : '自动';
+};
+
+for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-route-choice]')) {
+  btn.addEventListener('click', () => {
+    const route = btn.dataset.routeChoice as Config['route'];
+    const sel = element<HTMLSelectElement>('select[name="route"]');
+    if (sel.value === route) return;
+    sel.value = route;
+    onFormChanged();
+  });
+}
+
+for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-active-port]')) {
+  btn.addEventListener('click', () => setActivePort(btn.dataset.activePort as 'inlet' | 'outlet'));
+}
+
+element('#center-active-port').addEventListener('click', () => {
+  setPortPosition(activePort, { x: 0, y: 0, z: 0 });
+});
+
+element<HTMLInputElement>('#active-port-opening-slider').addEventListener('input', event => {
+  event.stopPropagation();
+  const value = (event.currentTarget as HTMLInputElement).valueAsNumber;
+  element<HTMLInputElement>(`[name="${activePort}OpeningMm"]`).value = String(value);
+  const valEl = document.querySelector<HTMLElement>('#active-port-opening-val');
+  if (valEl) valEl.textContent = value > 0 ? `${value.toFixed(0)} mm` : '自动';
+  onFormChanged();
+});
+
+element<HTMLButtonElement>('#toggle-3d-gizmo').addEventListener('click', event => {
+  gizmoEnabled = !gizmoEnabled;
+  (event.currentTarget as HTMLButtonElement).setAttribute('aria-pressed', String(gizmoEnabled));
+  syncSpatialVisuals?.();
+});
+
+function currentBlueprintTarget(): BlueprintTarget | null {
+  if (activeSpatialPane === 'objects') {
+    return selectedObjectId ? { kind: 'object', id: selectedObjectId } : null;
+  }
+  if (activeSpatialPane === 'ports') {
+    return { kind: activePort, id: activePort };
+  }
+  const sensor = sensorPositions(storedConfig)[selectedSensorIndex];
+  return sensor ? { kind: 'sensor', id: sensor.label } : null;
+}
+
 function showSpatialPane(pane: SpatialPane, openPanel = false): void {
+  activeSpatialPane = pane;
   document.querySelectorAll<HTMLButtonElement>('[data-spatial-tab]').forEach(button => {
     button.setAttribute('aria-pressed', String(button.dataset.spatialTab === pane));
   });
   document.querySelectorAll<HTMLElement>('[data-spatial-pane]').forEach(section => {
     section.hidden = section.dataset.spatialPane !== pane;
   });
-  if (!openPanel) return;
-  if (panelMedia.matches) togglePanel('results', false);
-  togglePanel('settings', true);
-  const section = element('#spatial-editor').closest('details')!;
-  section.open = true;
-  section.scrollIntoView({ block: 'nearest' });
+  if (openPanel) {
+    if (panelMedia.matches) togglePanel('results', false);
+    togglePanel('settings', true);
+    showConfigTab('spatial');
+    return;
+  }
+  syncSpatialVisuals?.();
 }
 
+function previewSpatialTargetMove(target: BlueprintTarget, point: BlueprintPoint): void {
+  if (target.kind === 'object') {
+    const obj = arrangement.find(item => item.id === target.id);
+    if (!obj) return;
+    arrangement = moveArrangementObject(arrangement, obj.id, point);
+    for (const axis of ['x', 'y', 'z'] as const) {
+      const input = document.querySelector<HTMLInputElement>(`[data-arr-field="${axis}"]`);
+      if (input) input.value = String(Number(point[axis].toFixed(1)));
+    }
+    syncPreviewGeometry(storedConfig);
+    spatialBlueprint.render(storedConfig, effectiveArrangementFor(storedConfig), target);
+    scene?.setGizmoPosition(point);
+    return;
+  }
+  if (target.kind === 'sensor') {
+    const points = sensorPositions(storedConfig);
+    const idx = points.findIndex(p => p.label === target.id);
+    if (idx < 0) return;
+    const updatedPoints = points.map((p, i) => (i === idx ? { ...p, ...point } : p));
+    const previewConfig: Config = { ...storedConfig, sensorLayout: 'points', sensorPoints: updatedPoints };
+    for (const axis of ['x', 'y', 'z'] as const) {
+      const input = document.querySelector<HTMLInputElement>(`#sensor-${axis}`);
+      if (input) input.value = String(Number(point[axis].toFixed(1)));
+    }
+    syncPreviewGeometry(previewConfig);
+    spatialBlueprint.render(previewConfig, effectiveArrangementFor(previewConfig), target);
+    scene?.setGizmoPosition(point);
+    return;
+  }
+  const previewConfig: Config = {
+    ...storedConfig,
+    [`${target.kind}X`]: point.x,
+    [`${target.kind}Y`]: point.y,
+    [`${target.kind}Z`]: point.z,
+  };
+  syncPreviewGeometry(previewConfig);
+  spatialBlueprint.render(previewConfig, effectiveArrangementFor(previewConfig), target);
+  scene?.setGizmoPosition(point);
+}
+
+function commitSpatialTargetMove(target: BlueprintTarget, point: BlueprintPoint): void {
+  if (target.kind === 'object') {
+    applyArrangementEdit(moveArrangementObject(arrangement, target.id, point));
+    return;
+  }
+  if (target.kind === 'sensor') {
+    const points = sensorPositions(storedConfig);
+    const idx = points.findIndex(p => p.label === target.id);
+    if (idx < 0) return;
+    const updatedPoints = points.map((p, i) => (i === idx ? { ...p, ...point } : p));
+    applySensorEdit(updatedPoints, idx);
+    return;
+  }
+  setPortPosition(target.kind, point);
+}
+
+const spatialBlueprint = new SpatialBlueprint(element('#spatial-blueprint'), {
+  onSelect: target => {
+    if (target.kind === 'object') {
+      selectedObjectId = target.id;
+      showSpatialPane('objects');
+      syncArrangementEditor(storedConfig);
+    } else if (target.kind === 'sensor') {
+      const idx = sensorPositions(storedConfig).findIndex(p => p.label === target.id);
+      if (idx >= 0) {
+        selectedSensorIndex = idx;
+        showSpatialPane('sensors');
+        syncSensorEditor(storedConfig);
+      }
+    } else {
+      activePort = target.kind;
+      setActivePort(target.kind);
+      showSpatialPane('ports');
+    }
+  },
+  onDrag: ({ target, point }) => {
+    previewSpatialTargetMove(target, point);
+  },
+  onCommit: ({ target, point, moved }) => {
+    if (moved) commitSpatialTargetMove(target, point);
+  },
+});
+
+let gizmoDragMoved = false;
+let gizmoDragStart: BlueprintPoint | null = null;
+
+function currentTargetWorldPoint(target: BlueprintTarget): BlueprintPoint | null {
+  if (target.kind === 'object') {
+    const obj = effectiveArrangementFor(storedConfig).find(o => o.id === target.id);
+    return obj ? { x: obj.x, y: obj.y, z: obj.z } : null;
+  }
+  if (target.kind === 'sensor') {
+    const sensor = sensorPositions(storedConfig).find(s => s.label === target.id);
+    return sensor ? { x: sensor.x, y: sensor.y, z: sensor.z } : null;
+  }
+  const g = portGeometry(storedConfig, target.kind);
+  return { x: g.x, y: g.y, z: g.z };
+}
+
+function clampGizmoPoint(target: BlueprintTarget, raw: BlueprintPoint): BlueprintPoint {
+  if (target.kind === 'object') {
+    const obj = effectiveArrangementFor(storedConfig).find(o => o.id === target.id);
+    if (!obj) return raw;
+    const maxY = Math.max(0, (storedConfig.height - verticalSizeOf(obj)) / 2);
+    const clampedY = Math.max(-maxY, Math.min(maxY, raw.y));
+    const fitted = fitArrangementPosition(
+      { ...obj, y: clampedY },
+      { ...raw, y: clampedY },
+      'y',
+      storedConfig,
+    );
+    return {
+      x: Math.round(fitted.x * 10) / 10,
+      y: Math.round(clampedY * 10) / 10,
+      z: Math.round(fitted.z * 10) / 10,
+    };
+  }
+  if (target.kind === 'sensor') {
+    return clampSensorPoint(raw, storedConfig);
+  }
+  return clampPortPoint(target.kind, raw, storedConfig);
+}
+
+scene?.setGizmoHandlers(
+  raw => {
+    const target = currentBlueprintTarget();
+    if (!target) return;
+    if (!gizmoDragStart) {
+      gizmoDragStart = currentTargetWorldPoint(target) ?? raw;
+      gizmoDragMoved = false;
+    }
+    const clamped = clampGizmoPoint(target, raw);
+    if (Math.hypot(clamped.x - gizmoDragStart.x, clamped.y - gizmoDragStart.y, clamped.z - gizmoDragStart.z) >= 0.01) {
+      gizmoDragMoved = true;
+    }
+    previewSpatialTargetMove(target, clamped);
+  },
+  raw => {
+    const target = currentBlueprintTarget();
+    const moved = gizmoDragMoved;
+    gizmoDragStart = null;
+    gizmoDragMoved = false;
+    if (!target || !moved) return;
+    const clamped = clampGizmoPoint(target, raw);
+    commitSpatialTargetMove(target, clamped);
+  },
+);
+
+syncSpatialVisuals = () => {
+  const effective = effectiveArrangementFor(storedConfig);
+  const target = currentBlueprintTarget();
+  spatialBlueprint.render(storedConfig, effective, target);
+
+  const selectedSensorLabel = activeSpatialPane === 'sensors'
+    ? (sensorPositions(storedConfig)[selectedSensorIndex]?.label ?? '')
+    : '';
+  scene?.setSelectedSensor(selectedSensorLabel);
+
+  const settingsVisible = !element('#settings-panel').hidden;
+  if (!gizmoEnabled || activeConfigTab !== 'spatial' || !settingsVisible || !target) {
+    scene?.setGizmoTarget(null);
+    return;
+  }
+  if (target.kind === 'object') {
+    const obj = effective.find(o => o.id === target.id);
+    scene?.setGizmoTarget(obj ? { x: obj.x, y: obj.y, z: obj.z } : null, { x: true, y: true, z: true });
+  } else if (target.kind === 'sensor') {
+    const sensor = sensorPositions(storedConfig).find(s => s.label === target.id);
+    scene?.setGizmoTarget(sensor ? { x: sensor.x, y: sensor.y, z: sensor.z } : null, { x: true, y: true, z: true });
+  } else {
+    const g = portGeometry(storedConfig, target.kind);
+    const axes = storedConfig.route === 'side'
+      ? { x: false, y: true, z: true }
+      : { x: true, y: false, z: true };
+    scene?.setGizmoTarget({ x: g.x, y: g.y, z: g.z }, axes);
+  }
+};
+
 element('#open-spatial-editor').addEventListener('click', () =>
-  showSpatialPane(element('[data-spatial-tab][aria-pressed="true"]').dataset.spatialTab as SpatialPane, true));
+  showSpatialPane(activeSpatialPane, true));
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-spatial-tab]')) {
   button.addEventListener('click', () => showSpatialPane(button.dataset.spatialTab as SpatialPane));
 }
@@ -1412,8 +1778,8 @@ scene?.setSpatialSelectionHandler(({ target, id }) => {
     syncSensorEditor(storedConfig);
     showSpatialPane('sensors', true);
   } else {
+    setActivePort(target);
     showSpatialPane('ports', true);
-    element<HTMLButtonElement>(`[data-place="${target}"]`).focus();
   }
 });
 
@@ -1640,7 +2006,7 @@ element('#process-segments').addEventListener('click', event => {
   renderSchedule(host, { ...storedConfig, schedule });
   onFormChanged();
 });
-for (const [key, low, high] of [['flow', 0.1, 20], ['pressure', 1, 100]] as const) {
+for (const [key, low, high] of [['flow', 0.1, 100], ['pressure', 1, 100]] as const) {
   const select = element<HTMLSelectElement>('#' + key + '-unit');
   let previousFactor = gasUnitFactor(key);
   select.addEventListener('change', event => {
@@ -1681,6 +2047,30 @@ element('#defaults').addEventListener('click', () => {
     recipeId: 'standard-ch4',
   });
   toast('已恢复默认标准甲烷 CVI 工况；点击「运行耦合仿真」开始计算');
+});
+
+element('#export-openfoam-case').addEventListener('click', async () => {
+  flushPendingFormChange();
+  try {
+    const blob = await exportOpenFoamCase(storedConfig, effectiveArrangementFor(storedConfig));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `cvi-openfoam-${storedConfig.layout}-${Math.round(storedConfig.temperature)}C.tar.gz`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast('已导出 OpenFOAM + Cantera 生产算例包 (.tar.gz)');
+  } catch (err) {
+    toast((err as Error).message || '导出 OpenFOAM 算例包失败（请确认已连接 Python 后端）');
+  }
+});
+
+studies.production.setApplyConfigHandler(cfg => {
+  try {
+    applyConfigState(validateConfig(cfg), undefined, { resetViewOverrides: false });
+    toast('已应用 Pareto 优化推荐配方；点击「运行耦合仿真」验证结果');
+  } catch (err) {
+    toast((err as Error).message);
+  }
 });
 
 element('#export-config').addEventListener('click', () => {
@@ -2115,6 +2505,7 @@ syncSensorEditor(storedConfig);
 updateLabels(storedConfig);
 updateBaselineCount();
 syncPreviewGeometry(storedConfig);
+syncSpatialVisuals?.();
 updateLegend();
 
 (async () => {
@@ -2124,6 +2515,12 @@ updateLegend();
   const importMechanism = element<HTMLButtonElement>('#import-mechanism');
   importMechanism.disabled = !health.online;
   if (!health.online) importMechanism.title = '导入机理需要连接 Python FVM 后端';
+  const ofStatus = document.querySelector<HTMLElement>('#openfoam-status');
+  if (ofStatus) {
+    ofStatus.textContent = !health.online
+      ? '离线模式：连接后端后可启用 OpenFOAM 生产核或导出算例包'
+      : health.openfoam?.message ?? 'OpenFOAM 状态未知';
+  }
   updateEngineBadge(health.online, health.engine);
   if (baselineConfig) {
     baselineGeneration++;

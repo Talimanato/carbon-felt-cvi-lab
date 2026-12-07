@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boundaryCoordinates, boundaryPorts, LatticeBoltzmannFlow, type FlowBoundary } from '../src/physics/lbm.ts';
 import { createSensorReadings } from '../src/physics/sensors.ts';
-import { normalizeVelocityForTransport, precursorInletValue, solveSpeciesTransport } from '../src/physics/transport.ts';
+import { normalizeVelocityForTransport, precursorInletValue, solveSpeciesTransport, workerTransportScaling } from '../src/physics/transport.ts';
 import { boundaryForRoute, voxelizeFurnace } from '../src/physics/voxelize.ts';
 import { DEFAULT, portGeometry, sensorPositions, validateConfig } from '../src/model.ts';
 
@@ -127,4 +127,47 @@ test('named points round-trip and sample their edited voxel offline', () => {
   assert.equal(reading.truth, (6 * 18 + 9) * 12 + 4);
   assert.throws(() => validateConfig({ ...source, sensorPoints: [point, { ...point, label: ' 芯部 ' }] }), /名称须唯一/);
   assert.throws(() => validateConfig({ ...source, sensorPoints: [{ ...point, x: 300 }] }), /超出炉膛/);
+});
+
+test('workerTransportScaling responds to flow, temperature, and inert atmosphere', () => {
+  const base = workerTransportScaling(DEFAULT);
+  const highFlow = workerTransportScaling({ ...DEFAULT, flow: DEFAULT.flow * 2 });
+  const hot = workerTransportScaling({ ...DEFAULT, temperature: DEFAULT.temperature + 80 });
+  const inert = workerTransportScaling({ ...DEFAULT, gas: 'argon' });
+  assert.ok(highFlow.targetMeanSpeed > base.targetMeanSpeed);
+  assert.ok(hot.reaction > base.reaction);
+  assert.equal(inert.reaction, 0);
+});
+
+test('steady-state transport on default 5-layer channel reaches upper porous layers', () => {
+  const grid = voxelizeFurnace(DEFAULT, 18, 28, 18);
+  const boundary = boundaryForRoute(DEFAULT.route, DEFAULT);
+  const flow = new LatticeBoltzmannFlow(grid.nx, grid.ny, grid.nz, grid.solid, grid.porous, grid.solidFraction);
+  for (let i = 0; i < 100; i++) {
+    flow.step();
+    flow.applyBoundary(boundary);
+  }
+  const params = workerTransportScaling(DEFAULT);
+  const velocity = normalizeVelocityForTransport({ ...grid, velocity: flow.result(boundary).velocity }, params.targetMeanSpeed);
+  const transport = solveSpeciesTransport({ ...grid, velocity }, boundary, {
+    steps: 260,
+    diffusivity: params.diffusivity,
+    reaction: params.reaction,
+    inletValue: precursorInletValue(DEFAULT),
+  });
+  let upperSum = 0;
+  let upperCount = 0;
+  for (let z = 0; z < grid.nz; z++) {
+    for (let y = Math.floor(grid.ny * 0.6); y < grid.ny; y++) {
+      for (let x = 0; x < grid.nx; x++) {
+        const id = (z * grid.ny + y) * grid.nx + x;
+        if (!grid.solid[id] && grid.porous[id]) {
+          upperSum += transport.concentration[id];
+          upperCount++;
+        }
+      }
+    }
+  }
+  assert.ok(upperCount > 0);
+  assert.ok(upperSum / upperCount > 0.15, `expected upper porous concentration > 0.15, got ${upperSum / upperCount}`);
 });

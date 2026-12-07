@@ -18,9 +18,23 @@ export interface SensorPoint {
   z: number;
 }
 export type SolverMode = 'auto' | 'axisymmetric' | '3d';
+export type SolverEngine = 'python-fvm' | 'openfoam-cantera';
+export type FiberOrientation = 'isotropic' | 'planar-xy' | 'axial-y' | 'cylindrical-radial';
+export type RadiationModel = 'auto' | 'p1' | 'surface' | 'fvDOM';
+export type TurbulenceModel = 'laminar' | 'kOmegaSST';
 export type GridResolution = 'fast' | 'standard' | 'fine';
 export type KineticScaleSource = 'nominal' | 'manual' | 'calibrated';
 export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'c5';
+
+export interface AssemblyPart {
+  id: string;
+  label: string;
+  role: 'porous' | 'solid' | 'baffle' | 'shroud' | 'heater' | 'tray' | 'post';
+  material: string;
+  emissivity: number;
+  fiberOrientation: FiberOrientation;
+  triangles: number[];
+}
 
 export interface ProcessSegment {
   hours: number;
@@ -30,6 +44,14 @@ export interface ProcessSegment {
   ramp: boolean;
   flip: boolean;
   stripDepthMm: number;
+  mode?: 'continuous' | 'pulse';
+  pulseCycles?: number;
+  pulseLowPressureKpa?: number;
+  pulseHoldSeconds?: number;
+  gasFraction?: number | null;
+  carrier?: 'nitrogen' | 'hydrogen' | 'argon' | null;
+  targetMeanDensity?: number | null;
+  regeometryStrip?: boolean;
 }
 
 export interface Config {
@@ -90,6 +112,16 @@ export interface Config {
   kineticScaleSource: KineticScaleSource;
   kineticScaleModelVersion: string;
   solverMode: SolverMode;
+  solverEngine: SolverEngine;
+  radiationModel: RadiationModel;
+  fiberOrientation: FiberOrientation;
+  assemblyParts: AssemblyPart[];
+  openfoamParallelProcs: number;
+  openfoamMeshTargetCells: number;
+  openfoamTurbulence: TurbulenceModel;
+  forchheimerBeta: number;
+  em3dEnabled: boolean;
+  computeMechanics: boolean;
   macroSteps: number;
   gridResolution: GridResolution;
 }
@@ -296,8 +328,98 @@ export interface ValidationMetadata {
   requiredForPaperReproduction: string[];
 }
 
+export interface SootRiskSummary {
+  riskIndex: number;
+  level: 'low' | 'moderate' | 'high';
+  peakLocationMm: [number, number, number];
+  recommendation: string;
+}
+
+export interface LayerMechanicsStats {
+  layer: number;
+  meanDensity: number;
+  crustDeltaDensity: number;
+  maxStressMPa: number;
+  warpageMm: number;
+  riskLevel: 'low' | 'moderate' | 'high';
+}
+
+export interface MechanicsReport {
+  maxVonMisesMPa: number;
+  maxTensileMPa: number;
+  delaminationRiskIndex: number;
+  delaminationLevel: 'low' | 'moderate' | 'high';
+  maxWarpageMm: number;
+  coolingDeltaTC: number;
+  layers: LayerMechanicsStats[];
+}
+
+export interface ArtifactMeta {
+  artifactId: string;
+  shape: number[];
+  fields: string[];
+  stageTimes: number[];
+  diameterMm: number;
+  heightMm: number;
+}
+
+export interface OptimizationPoint {
+  index: number;
+  params: Record<string, number>;
+  meanDensity: number;
+  uniformity: number;
+  crustingRatio: number;
+  carbonEfficiencyPct: number;
+  sootRiskIndex: number;
+  score: number;
+  isPareto: boolean;
+  config: Config;
+}
+
+export interface OptimizationResult {
+  evaluatedCount: number;
+  paretoIndices: number[];
+  recommendedIndex: number;
+  surrogateR2: number;
+  variables: string[];
+  points: OptimizationPoint[];
+}
+
+export interface TwinReplayRow {
+  label: string;
+  predicted: number;
+  observed: number;
+  error: number;
+}
+
+export interface TwinReplayResult {
+  runId?: string;
+  plcSummary: {
+    rowCount: number;
+    totalHours: number;
+    peakTempC: number;
+    meanFlowSlm: number;
+    zoneDeltaMaxC: number;
+    segmentCount: number;
+  };
+  metrics: {
+    mae: number;
+    rmse: number;
+    biasPct: number;
+  };
+  rows: TwinReplayRow[];
+  suggestedCalibration?: {
+    kineticScale: number;
+    pyrocarbonDensity: number;
+    improvedRmse: number;
+  };
+}
+
 export interface Simulation {
-  engine?: 'python-fvm-coupled' | 'worker-reduced';
+  engine?: 'python-fvm-coupled' | 'worker-reduced' | 'openfoam-cantera';
+  artifactId?: string;
+  sootRisk?: SootRiskSummary;
+  mechanics?: MechanicsReport;
   solverModeUsed?: 'axisymmetric' | '3d';
   solverWarnings?: string[];
   solverReductions?: Array<{ id: string; kind: string; role: string; shape: string }>;
@@ -409,11 +531,11 @@ export interface SimulationProgress {
 }
 
 export const DEFAULT: Config = {
-  diameter: 600, height: 900, layout: 'stack', layers: 6,
-  loadingDiameter: 78, channels: 18, rings: 3, bore: 26, rows: 3, columns: 3, stagger: 40,
-  thickness: 35, tubeHeight: 560, gap: 35, initialDensity: 0.2, fiberDensity: 1.8, pyrocarbonDensity: 2.1, fiberRadiusUm: 4.5, route: 'bottom',
-  gas: 'methane', mechanismYaml: '', carrier: 'nitrogen', fraction: 35, flow: 5,
-  temperature: 1050, pressure: 10, hours: 60, schedule: [], feltMesh: [],
+  diameter: 600, height: 900, layout: 'channel', layers: 5,
+  loadingDiameter: 74, channels: 18, rings: 3, bore: 30, rows: 3, columns: 3, stagger: 40,
+  thickness: 25, tubeHeight: 560, gap: 45, initialDensity: 0.2, fiberDensity: 1.8, pyrocarbonDensity: 2.1, fiberRadiusUm: 4.5, route: 'bottom',
+  gas: 'methane', mechanismYaml: '', carrier: 'nitrogen', fraction: 45, flow: 15,
+  temperature: 1050, pressure: 10, hours: 100, schedule: [], feltMesh: [],
   gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance', radiationMode: 'default',
   coilCurrent: 350, coilFrequency: 20, electrodeCurrent: 80,
   sensorLayout: 'wall', sensorPoints: [], sensorAccuracy: 2,
@@ -422,7 +544,10 @@ export const DEFAULT: Config = {
   sensor1X: 234, sensor1Y: 0, sensor1Z: 0,
   sensor2X: 0, sensor2Y: 0, sensor2Z: 0,
   sensor3X: 0, sensor3Y: 130, sensor3Z: 0, kineticScale: 1, kineticScaleSource: 'nominal', kineticScaleModelVersion: 'legacy',
-  solverMode: 'auto', couplingMode: 'coupled', macroSteps: 8, gridResolution: 'standard',
+  solverMode: 'auto', solverEngine: 'python-fvm', radiationModel: 'auto', fiberOrientation: 'isotropic',
+  assemblyParts: [], openfoamParallelProcs: 4, openfoamMeshTargetCells: 250000,
+  openfoamTurbulence: 'laminar', forchheimerBeta: 0, em3dEnabled: false, computeMechanics: false,
+  couplingMode: 'coupled', macroSteps: 8, gridResolution: 'standard',
   permeabilityRadial: 1, permeabilityAxial: 1, diffusivityRadial: 1, diffusivityAxial: 1,
 };
 
@@ -436,9 +561,22 @@ export interface ProcessRecipe {
 export const PROCESS_RECIPES: ProcessRecipe[] = [
   {
     id: 'standard-ch4',
-    name: '标准甲烷等温 (电阻 · 1050°C)',
-    description: '经典工业均温等压 ICVI 基准配方（电阻加热管 · CH₄/N₂ · 10 kPa）',
+    name: '标准甲烷中心气道 (电阻 · 1050°C)',
+    description: '工业多层环形叠放基准：中心导气孔道 + 45 mm 层间垫块 + 15 SLM 均温 ICVI（CH₄/N₂ · 10 kPa）',
     config: { ...DEFAULT },
+  },
+  {
+    id: 'two-cycle-flip',
+    name: '两周期上下翻转均密 (FVM · 120h)',
+    description: '两段 60 h 循环工艺，第 2 周期前自动剥离 2 mm 表层积碳并上下翻转碳毡以消除轴向梯度',
+    config: {
+      ...DEFAULT,
+      hours: 120,
+      schedule: [
+        { hours: 60, temperature: 1050, pressure: 10, flow: 15, ramp: false, flip: false, stripDepthMm: 0 },
+        { hours: 60, temperature: 1050, pressure: 10, flow: 15, ramp: false, flip: true, stripDepthMm: 2 },
+      ],
+    },
   },
   {
     id: 'induction-hotwall',
@@ -473,13 +611,13 @@ export const PROCESS_RECIPES: ProcessRecipe[] = [
     config: {
       ...DEFAULT,
       layout: 'channel',
-      bore: 28,
+      bore: 30,
       gas: 'propane',
       carrier: 'hydrogen',
       fraction: 22,
       temperature: 980,
       pressure: 5,
-      flow: 12,
+      flow: 15,
     },
   },
   {
@@ -517,7 +655,7 @@ export const PROCESS_RECIPES: ProcessRecipe[] = [
       solverMode: '3d',
       gridResolution: 'fast',
       macroSteps: 4,
-      flow: 12,
+      flow: 25,
     },
   },
 ];
@@ -531,10 +669,11 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   thickness: [10, 80], tubeHeight: [100, 1600], gap: [5, 100], initialDensity: [0.1, 0.6], fiberDensity: [1.5, 2.3], pyrocarbonDensity: [1.4, 2.25], fiberRadiusUm: [2, 15],
   loadingDiameter: [55, 92], rings: [2, 5], bore: [10, 60],
   channels: [5, 40], rows: [2, 4], columns: [2, 4], stagger: [0, 50],
-  fraction: [0, 100], flow: [0.1, 20], temperature: [800, 1300],
+  fraction: [0, 100], flow: [0.1, 100], temperature: [800, 1300],
   pressure: [1, 100], hours: [0, 500], gravity: [0, 20], humidityPpm: [0, 5000],
   coilCurrent: [0, 1200], coilFrequency: [1, 100], electrodeCurrent: [0, 500], sensorAccuracy: [0.1, 10],
   kineticScale: [0.02, 50], macroSteps: [2, 16],
+  openfoamParallelProcs: [1, 64], openfoamMeshTargetCells: [10000, 5000000], forchheimerBeta: [0, 10000],
   permeabilityRadial: [0.05, 10], permeabilityAxial: [0.05, 10],
   diffusivityRadial: [0.05, 3], diffusivityAxial: [0.05, 3],
   inletX: [-700, 700], inletY: [-1000, 1000], inletZ: [-700, 700],
@@ -557,15 +696,31 @@ export function validateConfig(value: unknown): Config {
   if (config.mechanismYaml && config.gas === 'argon') throw new Error('导入气相机理需要甲烷或丙烷进料');
   config.schedule = config.schedule.map((segment, i) => {
     if (!segment || typeof segment.ramp !== 'boolean') throw new Error('工艺时间表格式无效');
-    for (const [name, lo, hi] of [['hours', 0.01, 500], ['temperature', 800, 1300], ['pressure', 1, 100], ['flow', 0.1, 20]] as const) {
+    for (const [name, lo, hi] of [['hours', 0.01, 500], ['temperature', 800, 1300], ['pressure', 1, 100], ['flow', 0.1, 100]] as const) {
       if (!Number.isFinite(segment[name]) || segment[name] < lo || segment[name] > hi) throw new Error(`工艺段参数 ${name} 须在 ${lo}–${hi} 之间`);
     }
-    const { hours, temperature, pressure, flow, ramp, flip = false, stripDepthMm = 0 } = segment;
+    const {
+      hours, temperature, pressure, flow, ramp, flip = false, stripDepthMm = 0,
+      mode = 'continuous', pulseCycles = 0, pulseLowPressureKpa = 0.5, pulseHoldSeconds = 15,
+      gasFraction = null, carrier = null, targetMeanDensity = null, regeometryStrip = false,
+    } = segment;
     if (typeof flip !== 'boolean' || !Number.isFinite(stripDepthMm) || stripDepthMm < 0 || stripDepthMm > 25) {
       throw new Error('循环操作参数无效，去积碳深度须在 0–25 mm 之间');
     }
+    if (mode !== 'continuous' && mode !== 'pulse') throw new Error('工艺段模式仅支持 continuous 或 pulse');
+    if (!Number.isInteger(pulseCycles) || pulseCycles < 0 || pulseCycles > 5000) throw new Error('脉冲次数须为 0–5000 的整数');
+    if (!Number.isFinite(pulseLowPressureKpa) || pulseLowPressureKpa < 0.05 || pulseLowPressureKpa > 50) throw new Error('脉冲抽空压力须在 0.05–50 kPa 之间');
+    if (!Number.isFinite(pulseHoldSeconds) || pulseHoldSeconds < 1 || pulseHoldSeconds > 600) throw new Error('脉冲保压时间须在 1–600 s 之间');
+    if (gasFraction !== null && (!Number.isFinite(gasFraction) || gasFraction < 0 || gasFraction > 100)) throw new Error('分段碳源分数须在 0–100% 之间');
+    if (carrier !== null && !['nitrogen', 'hydrogen', 'argon'].includes(carrier)) throw new Error('分段载气类型不受支持');
+    if (targetMeanDensity !== null && (!Number.isFinite(targetMeanDensity) || targetMeanDensity < 0.2 || targetMeanDensity > 2.1)) throw new Error('目标停机密度须在 0.2–2.1 g/cm³ 之间');
+    if (typeof regeometryStrip !== 'boolean') throw new Error('真实几何去壳标志须为布尔值');
     if (i === 0 && (flip || stripDepthMm > 0)) throw new Error('循环操作须在首个沉积段之后执行');
-    return { hours, temperature, pressure, flow, ramp, flip, stripDepthMm };
+    return {
+      hours, temperature, pressure, flow, ramp, flip, stripDepthMm,
+      mode, pulseCycles, pulseLowPressureKpa, pulseHoldSeconds,
+      gasFraction, carrier, targetMeanDensity, regeometryStrip,
+    };
   });
   if (config.schedule.length) config.hours = Number(config.schedule.reduce((hours, segment) => hours + segment.hours, 0).toPrecision(13));
   if (!Array.isArray(config.feltMesh) || config.feltMesh.length > 45000 || config.feltMesh.length % 9
@@ -587,8 +742,14 @@ export function validateConfig(value: unknown): Config {
       throw new Error(`参数 ${key} 必须在 ${bounds[0]}–${bounds[1]} 范围内`);
     }
   }
-  if (![config.layers, config.rings, config.rows, config.columns, config.macroSteps].every(Number.isInteger)) {
-    throw new Error('层数、环数、行数、列数和耦合步数必须为整数');
+  if (![config.layers, config.rings, config.rows, config.columns, config.macroSteps, config.openfoamParallelProcs, config.openfoamMeshTargetCells].every(Number.isInteger)) {
+    throw new Error('层数、环数、行数、列数、耦合步数和 OpenFOAM 网格/并行数必须为整数');
+  }
+  if (!Array.isArray(config.assemblyParts) || config.assemblyParts.length > 32) {
+    throw new Error('多部件装配体最多支持 32 个构件');
+  }
+  if (typeof config.em3dEnabled !== 'boolean' || typeof config.computeMechanics !== 'boolean') {
+    throw new Error('三维电磁和热-力学开关必须为布尔值');
   }
   if (typeof config.layout !== 'string' || !Object.hasOwn(LAYOUT_NAMES, config.layout)
     || !['bottom', 'top', 'side'].includes(config.route)
@@ -596,9 +757,13 @@ export function validateConfig(value: unknown): Config {
     || !['nitrogen', 'hydrogen', 'argon'].includes(config.carrier)
     || !['resistance', 'induction', 'ecvi'].includes(config.heatingMode)
     || !['default', 'surface'].includes(config.radiationMode)
+    || !['auto', 'p1', 'surface', 'fvDOM'].includes(config.radiationModel)
+    || !['isotropic', 'planar-xy', 'axial-y', 'cylindrical-radial'].includes(config.fiberOrientation)
     || !['coupled', 'two-scale'].includes(config.couplingMode)
     || !['none', 'wall', 'load', 'distributed', 'custom', 'points'].includes(config.sensorLayout)
     || !['auto', 'axisymmetric', '3d'].includes(config.solverMode)
+    || !['python-fvm', 'openfoam-cantera'].includes(config.solverEngine)
+    || !['laminar', 'kOmegaSST'].includes(config.openfoamTurbulence)
     || !['fast', 'standard', 'fine'].includes(config.gridResolution)
     || !['nominal', 'manual', 'calibrated'].includes(config.kineticScaleSource)) {
     throw new Error('工况中含有不支持的选项');

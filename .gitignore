@@ -16,3 +16,7 @@ venv/
 *.p12
 *.pfx
 .vercel
+.cvi_artifacts/
+.cvi_twin.db
+.cvi_twin.db-wal
+.cvi_twin.db-shm
