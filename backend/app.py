@@ -28,7 +28,7 @@ from .cvi_sim.mechanics import analyze_thermo_mechanics
 from .cvi_sim.mechanism import GasMechanism, MechanismRequest
 from .cvi_sim.openfoam_engine import create_openfoam_case_archive, detect_openfoam_runtime
 from .cvi_sim.optimizer import OptimizationRequest, run_multi_objective_optimization
-from .cvi_sim.persistence import get_platform_store
+from .cvi_sim.persistence import get_platform_store, is_vercel_runtime
 from .cvi_sim.runtime import (
     RuntimeSettings,
     SimulationCancelledError,
@@ -810,5 +810,5 @@ def audit_logs(request: Request, limit: int = 100) -> dict[str, Any]:
 
 
 _DIST_DIR = Path(__file__).resolve().parent.parent / "dist"
-if _DIST_DIR.is_dir():
+if _DIST_DIR.is_dir() and not is_vercel_runtime():
     app.mount("/", StaticFiles(directory=str(_DIST_DIR), html=True), name="frontend")

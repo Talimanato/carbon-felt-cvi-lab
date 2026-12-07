@@ -124,15 +124,27 @@ class TestP3PlatformAndVercel(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             blob.put_bytes("test.bin", b"123")
 
-    def test_vercel_json_services_config_valid(self) -> None:
+    def test_vercel_json_and_pyproject_config_valid(self) -> None:
         vercel_path = Path(ROOT) / "vercel.json"
         self.assertTrue(vercel_path.exists())
         cfg = json.loads(vercel_path.read_text(encoding="utf-8"))
-        self.assertIn("services", cfg)
-        self.assertIn("frontend", cfg["services"])
-        self.assertIn("backend", cfg["services"])
-        self.assertEqual(cfg["services"]["backend"]["entrypoint"], "api/index.py")
-        self.assertTrue(any(r.get("source") == "/api/(.*)" for r in cfg.get("rewrites", [])))
+        self.assertEqual(cfg.get("buildCommand"), "npm run build")
+        self.assertEqual(cfg.get("outputDirectory"), "dist")
+        self.assertIn("functions", cfg)
+        self.assertEqual(cfg["functions"]["api/index.py"]["maxDuration"], 300)
+        self.assertTrue(
+            any(
+                r.get("source") == "/api/(.*)" and r.get("destination") == "/api/index.py"
+                for r in cfg.get("rewrites", [])
+            )
+        )
+        # Ensure root Dockerfile.vercel does not hijack Vite + Python auto-detection
+        self.assertFalse((Path(ROOT) / "Dockerfile.vercel").exists())
+        self.assertTrue((Path(ROOT) / "docker" / "Dockerfile.vercel-container").exists())
+        # Ensure pyproject.toml declares lean Python dependencies for Vercel uv builder
+        pyproject_text = (Path(ROOT) / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn("fastapi", pyproject_text)
+        self.assertIn("scipy", pyproject_text)
 
 
 if __name__ == "__main__":

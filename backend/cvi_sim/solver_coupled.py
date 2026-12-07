@@ -822,12 +822,14 @@ def run_simulation(
         # expansion and can produce impossible >100% readings.
         t_in_k = float(np.mean(therm_curr.temperature_k[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
         c_tot_ref = p_pa / (R_GAS * max(t_in_k, 250.0))
-        c1_pct = spec_curr.c1 / c_tot_ref * 100.0
-        c2_pct = spec_curr.c2 / c_tot_ref * 100.0
-        c3_pct = spec_curr.c3 / c_tot_ref * 100.0
-        c4_pct = spec_curr.c4 / c_tot_ref * 100.0
         c5_field = spec_curr.c5 if spec_curr.c5 is not None else np.zeros_like(spec_curr.c4)
-        c5_pct = c5_field / c_tot_ref * 100.0
+        c_active_sum = spec_curr.c1 + spec_curr.c2 + spec_curr.c3 + spec_curr.c4 + c5_field
+        c_norm = np.maximum(c_tot_ref, c_active_sum)
+        c1_pct = spec_curr.c1 / c_norm * 100.0
+        c2_pct = spec_curr.c2 / c_norm * 100.0
+        c3_pct = spec_curr.c3 / c_norm * 100.0
+        c4_pct = spec_curr.c4 / c_norm * 100.0
+        c5_pct = c5_field / c_norm * 100.0
 
         stage_times.append(stage_t)
         stage_density_3d.append(_encode_f32(project_to_3d(rho_g_curr, 0.0)))

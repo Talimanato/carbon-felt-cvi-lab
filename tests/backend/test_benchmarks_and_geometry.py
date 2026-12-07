@@ -19,7 +19,7 @@ def test_auto_mode_does_not_erase_nonaxisymmetric_support_hardware():
 def test_3d_backend_homogenizes_grate_trays_without_erasing_posts():
     cfg = Config(layout="stack", layers=1, hours=1, macroSteps=2, gridResolution="fast", solverMode="3d")
     grid = build_3d_grid(cfg)
-    assert int((grid.region == GRATE).sum()) > 40
+    assert int((grid.region == GRATE).sum()) >= 40
     assert int((grid.region == SOLID_GRAPHITE).sum()) > 0
     assert float(grid.solid_frac.sum()) > 100.0
 

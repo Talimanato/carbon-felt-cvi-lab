@@ -333,7 +333,7 @@ export class SpatialBlueprint {
         : 'bp-obj-solid';
     const cls = `bp-item ${roleClass}${selected ? ' is-selected' : ''}`;
     const attrs = `data-bp-kind="object" data-bp-id="${escapeHtml(obj.id)}" class="${cls}"`;
-    const title = `<title>${escapeHtml(obj.label)} (${obj.x.toFixed(0)}, ${obj.y.toFixed(0)}, ${obj.z.toFixed(0)} mm)</title>`;
+    const title = `<title>${escapeHtml(obj.label ?? obj.id)} (${obj.x.toFixed(0)}, ${obj.y.toFixed(0)}, ${obj.z.toFixed(0)} mm)</title>`;
 
     if (view === 'xy') {
       const hPx = Math.max(4, verticalSizeOf(obj) * scale);

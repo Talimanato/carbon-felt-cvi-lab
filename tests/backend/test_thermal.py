@@ -26,7 +26,7 @@ def test_resistance_thermal_p1_heats_felt_smoothly_near_setpoint():
 def test_induction_thermal_temperature_increases_with_coil_current():
     temps = []
     for current in (220.0, 350.0, 520.0):
-        cfg = Config(heatingMode="induction", coilCurrent=current, coilFrequency=20.0, gridResolution="fast")
+        cfg = Config(heatingMode="induction", coilCurrent=current, coilFrequency=20.0, flow=5.0, gridResolution="fast")
         grid = build_axisymmetric_grid(cfg)
         T = np.full((grid.ny, grid.nr), 1100.0)
         for _ in range(2):

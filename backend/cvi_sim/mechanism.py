@@ -4,7 +4,14 @@ from functools import lru_cache
 import json
 
 import numpy as np
-from cantera import CanteraError, Solution, SolutionArray
+try:
+    from cantera import CanteraError, Solution, SolutionArray
+    HAS_CANTERA = True
+except ImportError:  # pragma: no cover - optional on lean serverless deploys
+    HAS_CANTERA = False
+    CanteraError = RuntimeError  # type: ignore[misc,assignment]
+    Solution = None  # type: ignore[assignment]
+    SolutionArray = None  # type: ignore[assignment]
 from pydantic import BaseModel, Field
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
@@ -93,6 +100,8 @@ def _canonical_mechanism(source: str) -> str:
 
 class GasMechanism:
     def __init__(self, source: str, gas: str, carrier: str):
+        if not HAS_CANTERA or Solution is None:
+            raise ValueError("当前服务端未安装 Cantera，无法加载自定义气相 YAML 机理；内置机理可正常运行")
         precursor = {"methane": "CH4", "propane": "C3H8"}.get(gas)
         if precursor is None:
             raise ValueError("导入气相机理需要甲烷或丙烷进料")

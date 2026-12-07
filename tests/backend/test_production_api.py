@@ -44,7 +44,7 @@ def test_health_metrics_and_security_headers():
 
     payload = h.json()
     assert payload["status"] == "ok"
-    assert payload["version"] == "2.1.0"
+    assert payload["version"] == "2.2.0"
     assert "sse-stream-cancel" in payload["capabilities"]
     assert "lru-cache" in payload["capabilities"]
     assert "sweep-stream" in payload["capabilities"]

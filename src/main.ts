@@ -1578,7 +1578,7 @@ function currentBlueprintTarget(): BlueprintTarget | null {
     return selectedObjectId ? { kind: 'object', id: selectedObjectId } : null;
   }
   if (activeSpatialPane === 'ports') {
-    return { kind: activePort, id: activePort };
+    return activePort === 'inlet' ? { kind: 'inlet', id: 'inlet' } : { kind: 'outlet', id: 'outlet' };
   }
   const sensor = sensorPositions(storedConfig)[selectedSensorIndex];
   return sensor ? { kind: 'sensor', id: sensor.label } : null;

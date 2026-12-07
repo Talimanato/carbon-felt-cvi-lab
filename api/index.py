@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+import sys
+
+_ROOT = str(Path(__file__).resolve().parents[1])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 # Ensure Vercel serverless runtime defaults writable stores to /tmp
 os.environ.setdefault("CVI_ARTIFACT_DIR", "/tmp/cvi_artifacts")
