@@ -1874,7 +1874,9 @@ scene?.setSpatialSelectionHandler(selection => {
     if (onSpatialTab) showSpatialPane('sensors', false);
     syncSensorEditor(storedConfig);
   } else {
-    activeViewportSelection = { kind: selection.target, id: selection.target };
+    activeViewportSelection = selection.target === 'inlet'
+      ? { kind: 'inlet', id: 'inlet' }
+      : { kind: 'outlet', id: 'outlet' };
     setActivePort(selection.target);
     if (onSpatialTab) showSpatialPane('ports', false);
     syncSpatialVisuals?.();
