@@ -176,6 +176,7 @@ let manualSlice = false;
 let manualColormap = false;
 let streamlinesVisible = true;
 let sensorsVisible = true;
+let copperVisible = true;
 let cutaway = false;
 
 let playing = false;
@@ -197,6 +198,8 @@ let activeConfigTab: ConfigTab = 'process';
 let activeSpatialPane: SpatialPane = 'objects';
 let activePort: 'inlet' | 'outlet' = 'inlet';
 let gizmoEnabled = true;
+let activeViewportSelection: BlueprintTarget | null = null;
+let lastDragPreviewPoint: BlueprintPoint | null = null;
 let syncSpatialVisuals: (() => void) | null = null;
 let syncActivePortSlider: ((config: Config) => void) | null = null;
 
@@ -438,11 +441,11 @@ function updateFieldAvailability(config: Config): void {
     element<HTMLInputElement>(`[name="${yName}"]`).value = String(side ? config[yName] : number(y));
     element<HTMLInputElement>(`[name="${port}OpeningMm"]`).max = String(side
       ? Math.min(config.diameter, config.height) / 2 : config.diameter / 2);
-    const opening = ring ? `环口中心半径 ${number(ring)}`
-      : side ? `侧口 ${number(2 * halfY)} × ${number(2 * halfZ)}` : `半径 ${number(halfZ)}`;
-    return `${port === 'inlet' ? '进气' : '出气'}中心 (${number(x)}, ${number(y)}, ${number(z)}) · ${opening} mm`;
+    const opening = ring ? `环口 R${number(ring)}`
+      : side ? `${number(2 * halfY)}×${number(2 * halfZ)}` : `R${number(halfZ)}`;
+    return `${port === 'inlet' ? '进' : '出'} (${number(x)}, ${number(y)}, ${number(z)}) · ${opening} mm`;
   });
-  element('#port-placement-hint').textContent = `${ports.join('；')}。开口尺寸为 0 时使用默认值。侧口填写 Y/Z 投影半宽。`;
+  element('#port-placement-hint').textContent = ports.join(' · ');
   syncActivePortSlider?.(config);
 }
 
@@ -543,7 +546,7 @@ function syncSensorEditor(config: Config): void {
   element<HTMLButtonElement>('#sensor-add').disabled = points.length >= MAX_SENSOR_POINTS;
   element<HTMLButtonElement>('#sensor-remove').disabled = !point || !custom;
   element<HTMLButtonElement>('[data-place="sensor"]').disabled = !scene || !custom;
-  element('#sensor-placement-hint').textContent = `${points.length} 个测点 · 运行后可在「传感器」查看读数`;
+  element('#sensor-placement-hint').textContent = `${points.length} 个测点`;
   syncSpatialVisuals?.();
 }
 
@@ -581,16 +584,7 @@ function updateLabels(config: Config): void {
     summaryStrip.innerHTML = `<span>${escapeHtml(LAYOUT_NAMES[config.layout])} · ${layers}层</span><span>${config.temperature}°C · ${config.pressure}kPa</span><span>${config.flow} SLM · ${config.hours}h</span>`;
   }
 
-  const routeNames: Record<Config['route'], string> = {
-    bottom: '底部均布进气 ↑ 顶部抽排',
-    top: '顶部喷淋进气 ↓ 底部抽排',
-    side: '左侧法兰进气 → 右侧抽排',
-  };
-  element('#flow-route').textContent = `${routeNames[config.route]} · ${config.gas}/${config.carrier}`;
   element('#timeline-end').textContent = `${config.hours} h`;
-  const pressure = config.pressure * gasUnitFactor('pressure');
-  const flow = config.flow * gasUnitFactor('flow');
-  element('#scene-title').textContent = `${config.temperature}°C · ${+pressure.toPrecision(6)} ${element<HTMLSelectElement>('#pressure-unit').value} · ${config.fraction}% ${config.gas} · ${+flow.toPrecision(6)} ${element<HTMLSelectElement>('#flow-unit').value}`;
   const porosity = 100 * (1 - config.initialDensity / config.fiberDensity);
   const customPhysics = config.feltMesh.length || config.mechanismYaml || config.radiationMode === 'surface'
     || config.couplingMode === 'two-scale'
@@ -598,9 +592,11 @@ function updateLabels(config: Config): void {
   const inWindow = config.schedule.length === 0 && !customPhysics && config.gas === 'methane' && config.heatingMode === 'resistance'
     && config.temperature >= 1070 && config.temperature <= 1100 && config.pressure >= 20 && config.pressure <= 30
     && porosity >= 88 && porosity <= 93 && config.hours <= 144;
-  element('#literature-window').textContent = inWindow ? '温度、总压、初始孔隙率及历时位于内置案例包络内。'
-    : customPhysics ? '当前几何或模型选项需独立实验验证，结果仅供趋势分析。'
-    : '超出文献案例包络。文献覆盖电阻加热甲烷、1070–1100 °C、20–30 kPa、初始孔隙率 88–93%、最长 144 h。结果仅供趋势分析。';
+  const litEl = document.querySelector<HTMLElement>('#literature-window');
+  if (litEl) {
+    litEl.hidden = inWindow;
+    litEl.textContent = customPhysics ? '自定义几何/模型，结果仅供趋势参考' : '超出文献验证包络（仅趋势参考）';
+  }
   updatePresetButtons(config);
   const hoursInput = element<HTMLInputElement>('input[name="hours"]');
   hoursInput.disabled = config.schedule.length > 0;
@@ -707,8 +703,7 @@ function renderResults(): void {
   if (!result) {
     host.innerHTML = `<div class="compare-empty empty-state">
       <strong>尚未运行仿真</strong>
-      <p>先在左侧选择配方或调整工况，然后点击底部命令台的「运行仿真」。求解完成后这里会自动展示密度演化、分层质量、结壳风险、探针读数、参数扫描和论文标定。</p>
-      <button type="button" class="button primary-action" id="empty-run">${icon('play')}<span>立即运行默认工况</span></button>
+      <button type="button" class="button primary-action" id="empty-run">${icon('play')}<span>运行默认工况</span></button>
     </div>`;
     host.querySelector<HTMLButtonElement>('#empty-run')?.addEventListener('click', () => startSimulation());
     return;
@@ -1019,12 +1014,11 @@ function updateFrame(): void {
   if (!result || result.frames.length === 0) {
     element('#current-time').textContent = '0.0';
     element('#playback-stage').textContent = 'h / 未运行';
-    element('#scene-status').textContent = '待运行 · 修改参数后点击「运行耦合仿真」';
     element('#metric-density').textContent = '—';
-    element('#density-change').textContent = '尚未生成密度场';
+    element('#density-change').textContent = '';
     element('#metric-uniformity').textContent = '—';
     element('#metric-gain').textContent = '—';
-    element('#mass-description').textContent = '尚未开始仿真';
+    element('#mass-description').textContent = '';
     element('#metric-porosity').textContent = '—';
     if (needsSceneReset) {
       needsSceneReset = false;
@@ -1050,11 +1044,8 @@ function updateFrame(): void {
   element('#density-change').textContent = `较初始 +${deltaD.toFixed(3)} g/cm³`;
   element('#metric-uniformity').textContent = frame.uniformity.toFixed(1);
   element('#metric-gain').textContent = frame.gain.toFixed(0);
-  element('#mass-description').textContent = `初始碳毡 ${result.initialMass.toFixed(0)} g`;
+  element('#mass-description').textContent = `初重 ${result.initialMass.toFixed(0)} g`;
   element('#metric-porosity').textContent = frame.porosity.toFixed(1);
-  element('#scene-status').textContent = `${
-    result.engine === 'python-fvm-coupled' ? 'Python FVM' : '离线核'
-  } · 平均 ${frame.mean.toFixed(3)} g/cm³ · 均匀 ${frame.uniformity.toFixed(1)}%`;
 
   updateDiagnosticsStrip();
   updateLegend();
@@ -1166,7 +1157,7 @@ function onFormChanged(ev?: Event): void {
     syncPreviewGeometry(cfg);
     updateFrame();
     persist();
-    element('#calculation-status').textContent = '参数已调整，点击「运行耦合仿真」更新结果';
+    element('#calculation-status').textContent = '参数已修改';
     element('#calculation-status').classList.add('pending');
   } catch (err) {
     element('#form-error').textContent = err instanceof Error ? err.message : '参数无效';
@@ -1514,6 +1505,7 @@ function showConfigTab(tab: ConfigTab, focusTab = false, resetScroll = true): vo
     const form = document.querySelector<HTMLElement>('#config-form');
     if (form) form.scrollTop = 0;
   }
+  activeViewportSelection = tab === 'spatial' ? currentBlueprintTarget() : null;
   syncSpatialVisuals?.();
 }
 
@@ -1712,6 +1704,40 @@ const spatialBlueprint = new SpatialBlueprint(element('#spatial-blueprint'), {
 let gizmoDragMoved = false;
 let gizmoDragStart: BlueprintPoint | null = null;
 
+function activeGizmoTarget(): BlueprintTarget | null {
+  const settingsVisible = !element('#settings-panel').hidden;
+  if (activeConfigTab === 'spatial' && settingsVisible) {
+    return currentBlueprintTarget();
+  }
+  return activeViewportSelection;
+}
+
+function showDragHud(target: BlueprintTarget, point: BlueprintPoint): void {
+  const hud = document.querySelector<HTMLElement>('#probe-hud');
+  if (!hud) return;
+  const label = target.kind === 'inlet'
+    ? '进气口'
+    : target.kind === 'outlet'
+      ? '出气口'
+      : target.kind === 'sensor'
+        ? target.id
+        : (arrangement.find(item => item.id === target.id)?.label || KIND_NAMES[arrangement.find(item => item.id === target.id)?.kind ?? 'felt']);
+  hud.innerHTML = `<div class="probe-head">${escapeHtml(label)}</div><div class="probe-val">X ${point.x.toFixed(1)} · Y ${point.y.toFixed(1)} · Z ${point.z.toFixed(1)} mm</div>`;
+  const screen = scene?.getGizmoScreenPoint();
+  const maxLeft = Math.max(16, window.innerWidth - 260);
+  const maxTop = Math.max(76, window.innerHeight - 90);
+  const left = Math.max(16, Math.min(maxLeft, (screen?.x ?? window.innerWidth * 0.5) + 22));
+  const top = Math.max(76, Math.min(maxTop, (screen?.y ?? window.innerHeight * 0.5) - 20));
+  hud.style.left = `${left}px`;
+  hud.style.top = `${top}px`;
+  hud.hidden = false;
+}
+
+function hideDragHud(): void {
+  const hud = document.querySelector<HTMLElement>('#probe-hud');
+  if (hud) hud.hidden = true;
+}
+
 function currentTargetWorldPoint(target: BlueprintTarget): BlueprintPoint | null {
   if (target.kind === 'object') {
     const obj = effectiveArrangementFor(storedConfig).find(o => o.id === target.id);
@@ -1751,41 +1777,58 @@ function clampGizmoPoint(target: BlueprintTarget, raw: BlueprintPoint): Blueprin
 
 scene?.setGizmoHandlers(
   raw => {
-    const target = currentBlueprintTarget();
+    const target = activeGizmoTarget();
     if (!target) return;
     if (!gizmoDragStart) {
       gizmoDragStart = currentTargetWorldPoint(target) ?? raw;
+      lastDragPreviewPoint = { ...gizmoDragStart };
       gizmoDragMoved = false;
     }
     const clamped = clampGizmoPoint(target, raw);
     if (Math.hypot(clamped.x - gizmoDragStart.x, clamped.y - gizmoDragStart.y, clamped.z - gizmoDragStart.z) >= 0.01) {
       gizmoDragMoved = true;
     }
-    previewSpatialTargetMove(target, clamped);
+    if (target.kind === 'object') {
+      const prev = lastDragPreviewPoint ?? gizmoDragStart;
+      const delta = { x: clamped.x - prev.x, y: clamped.y - prev.y, z: clamped.z - prev.z };
+      lastDragPreviewPoint = clamped;
+      arrangement = moveArrangementObject(arrangement, target.id, clamped);
+      for (const axis of ['x', 'y', 'z'] as const) {
+        const input = document.querySelector<HTMLInputElement>(`[data-arr-field="${axis}"]`);
+        if (input) input.value = String(Number(clamped[axis].toFixed(1)));
+      }
+      scene?.translateVisualObject(target.id, delta);
+      scene?.setGizmoPosition(clamped);
+      spatialBlueprint.render(storedConfig, effectiveArrangementFor(storedConfig), target);
+    } else {
+      lastDragPreviewPoint = clamped;
+      previewSpatialTargetMove(target, clamped);
+    }
+    showDragHud(target, clamped);
   },
   raw => {
-    const target = currentBlueprintTarget();
+    const target = activeGizmoTarget();
     const moved = gizmoDragMoved;
     gizmoDragStart = null;
+    lastDragPreviewPoint = null;
     gizmoDragMoved = false;
+    hideDragHud();
     if (!target || !moved) return;
     const clamped = clampGizmoPoint(target, raw);
+    currentGeometry = '';
     commitSpatialTargetMove(target, clamped);
   },
 );
 
 syncSpatialVisuals = () => {
   const effective = effectiveArrangementFor(storedConfig);
-  const target = currentBlueprintTarget();
-  spatialBlueprint.render(storedConfig, effective, target);
+  const target = activeGizmoTarget();
+  spatialBlueprint.render(storedConfig, effective, target ?? currentBlueprintTarget());
 
-  const selectedSensorLabel = activeSpatialPane === 'sensors'
-    ? (sensorPositions(storedConfig)[selectedSensorIndex]?.label ?? '')
-    : '';
+  const selectedSensorLabel = target?.kind === 'sensor' ? target.id : '';
   scene?.setSelectedSensor(selectedSensorLabel);
 
-  const settingsVisible = !element('#settings-panel').hidden;
-  if (!gizmoEnabled || activeConfigTab !== 'spatial' || !settingsVisible || !target) {
+  if (!gizmoEnabled || !target) {
     scene?.setGizmoTarget(null);
     return;
   }
@@ -1809,22 +1852,32 @@ element('#open-spatial-editor').addEventListener('click', () =>
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-spatial-tab]')) {
   button.addEventListener('click', () => showSpatialPane(button.dataset.spatialTab as SpatialPane));
 }
-scene?.setSpatialSelectionHandler(({ target, id }) => {
-  if (result && element('#settings-panel').hidden) return;
-  if (target === 'object') {
-    if (!editableObjects(storedConfig).some(item => item.id === id)) return;
-    selectedObjectId = id;
+scene?.setSpatialSelectionHandler(selection => {
+  if (!selection) {
+    activeViewportSelection = null;
+    scene?.setSelectedObject('');
+    syncSpatialVisuals?.();
+    return;
+  }
+  const onSpatialTab = activeConfigTab === 'spatial' && !element('#settings-panel').hidden;
+  if (selection.target === 'object') {
+    if (!editableObjects(storedConfig).some(item => item.id === selection.id)) return;
+    selectedObjectId = selection.id;
+    activeViewportSelection = { kind: 'object', id: selection.id };
+    if (onSpatialTab) showSpatialPane('objects', false);
     syncArrangementEditor(storedConfig);
-    showSpatialPane('objects', true);
-  } else if (target === 'sensor') {
-    const index = sensorPositions(storedConfig).findIndex(point => point.label === id);
+  } else if (selection.target === 'sensor') {
+    const index = sensorPositions(storedConfig).findIndex(point => point.label === selection.id);
     if (index < 0) return;
     selectedSensorIndex = index;
+    activeViewportSelection = { kind: 'sensor', id: selection.id };
+    if (onSpatialTab) showSpatialPane('sensors', false);
     syncSensorEditor(storedConfig);
-    showSpatialPane('sensors', true);
   } else {
-    setActivePort(target);
-    showSpatialPane('ports', true);
+    activeViewportSelection = { kind: selection.target, id: selection.target };
+    setActivePort(selection.target);
+    if (onSpatialTab) showSpatialPane('ports', false);
+    syncSpatialVisuals?.();
   }
 });
 
@@ -1842,9 +1895,15 @@ function cancelPlacement(): void {
 }
 element('#cancel-placement').addEventListener('click', cancelPlacement);
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && placementReturn) {
-    event.preventDefault();
-    cancelPlacement();
+  if (event.key === 'Escape') {
+    if (placementReturn) {
+      event.preventDefault();
+      cancelPlacement();
+    } else if (activeViewportSelection) {
+      activeViewportSelection = null;
+      scene?.setSelectedObject('');
+      syncSpatialVisuals?.();
+    }
   }
 });
 
@@ -2312,6 +2371,14 @@ element<HTMLSelectElement>('#diagnostic-overlay').addEventListener('change', eve
   }
   scene?.setDiagnosticOverlay(overlay);
 });
+element('#toggle-copper').addEventListener('click', () => {
+  copperVisible = !copperVisible;
+  const btn = element('#toggle-copper');
+  btn.classList.toggle('is-active', copperVisible);
+  btn.setAttribute('aria-pressed', String(copperVisible));
+  scene?.setCopperVisible(copperVisible);
+});
+
 element('#toggle-streamlines').addEventListener('click', () => {
   streamlinesVisible = !streamlinesVisible;
   const btn = element('#toggle-streamlines');
@@ -2795,7 +2862,7 @@ try {
       })
       .catch(() => {});
   }
-  element('#calculation-status').textContent = '待运行 · 参数可调整，点击「运行耦合仿真」开始计算';
+  element('#calculation-status').textContent = '就绪';
   updateFrame();
   let savedJob: string | null = null;
   try { savedJob = localStorage.getItem(backgroundJobKey); } catch { /* Storage is optional. */ }

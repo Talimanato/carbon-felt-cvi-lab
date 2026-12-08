@@ -326,7 +326,7 @@ export function sampleVoxelTrilinear(
   yMm: number,
   zMm: number,
 ): number {
-  if (arr.length < nx * ny * nz) return 0;
+  if (arr.length < nx * ny * nz || nx <= 0 || ny <= 0 || nz <= 0 || widthMm <= 0 || heightMm <= 0) return 0;
   const dx = widthMm / nx;
   const dy = heightMm / ny;
   const dz = widthMm / nz;
@@ -334,6 +334,7 @@ export function sampleVoxelTrilinear(
   const fx = Math.max(0, Math.min(nx - 1, (xMm + widthMm * 0.5) / dx - 0.5));
   const fy = Math.max(0, Math.min(ny - 1, (yMm + heightMm * 0.5) / dy - 0.5));
   const fz = Math.max(0, Math.min(nz - 1, (zMm + widthMm * 0.5) / dz - 0.5));
+  if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(fz)) return 0;
 
   const ix0 = Math.floor(fx);
   const iy0 = Math.floor(fy);
@@ -346,7 +347,10 @@ export function sampleVoxelTrilinear(
   const ty = fy - iy0;
   const tz = fz - iz0;
 
-  const at = (ix: number, iy: number, iz: number) => arr[(iz * ny + iy) * nx + ix];
+  const at = (ix: number, iy: number, iz: number) => {
+    const v = arr[(iz * ny + iy) * nx + ix];
+    return Number.isFinite(v) ? v : 0;
+  };
   const c00 = at(ix0, iy0, iz0) * (1 - tx) + at(ix1, iy0, iz0) * tx;
   const c10 = at(ix0, iy1, iz0) * (1 - tx) + at(ix1, iy1, iz0) * tx;
   const c01 = at(ix0, iy0, iz1) * (1 - tx) + at(ix1, iy0, iz1) * tx;
@@ -354,7 +358,8 @@ export function sampleVoxelTrilinear(
 
   const c0 = c00 * (1 - ty) + c10 * ty;
   const c1 = c01 * (1 - ty) + c11 * ty;
-  return c0 * (1 - tz) + c1 * tz;
+  const result = c0 * (1 - tz) + c1 * tz;
+  return Number.isFinite(result) ? result : 0;
 }
 
 function sampleVelocityTrilinear(
@@ -368,7 +373,7 @@ function sampleVelocityTrilinear(
   yM: number,
   zM: number,
 ): [number, number, number] {
-  if (arr.length < nx * ny * nz * 3) return [0, 0, 0];
+  if (arr.length < nx * ny * nz * 3 || nx <= 0 || ny <= 0 || nz <= 0 || widthM <= 0 || heightM <= 0) return [0, 0, 0];
   const dx = widthM / nx;
   const dy = heightM / ny;
   const dz = widthM / nz;
@@ -376,6 +381,7 @@ function sampleVelocityTrilinear(
   const fx = Math.max(0, Math.min(nx - 1.0001, (xM + widthM * 0.5) / dx - 0.5));
   const fy = Math.max(0, Math.min(ny - 1.0001, (yM + heightM * 0.5) / dy - 0.5));
   const fz = Math.max(0, Math.min(nz - 1.0001, (zM + widthM * 0.5) / dz - 0.5));
+  if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(fz)) return [0, 0, 0];
 
   const ix0 = Math.floor(fx);
   const iy0 = Math.floor(fy);
@@ -389,14 +395,18 @@ function sampleVelocityTrilinear(
   const tz = fz - iz0;
 
   const sampleComp = (comp: number) => {
-    const at = (ix: number, iy: number, iz: number) => arr[((iz * ny + iy) * nx + ix) * 3 + comp] ?? 0;
+    const at = (ix: number, iy: number, iz: number) => {
+      const v = arr[((iz * ny + iy) * nx + ix) * 3 + comp] ?? 0;
+      return Number.isFinite(v) ? v : 0;
+    };
     const c00 = at(ix0, iy0, iz0) * (1 - tx) + at(ix1, iy0, iz0) * tx;
     const c10 = at(ix0, iy1, iz0) * (1 - tx) + at(ix1, iy1, iz0) * tx;
     const c01 = at(ix0, iy0, iz1) * (1 - tx) + at(ix1, iy0, iz1) * tx;
     const c11 = at(ix0, iy1, iz1) * (1 - tx) + at(ix1, iy1, iz1) * tx;
     const c0 = c00 * (1 - ty) + c10 * ty;
     const c1 = c01 * (1 - ty) + c11 * ty;
-    return c0 * (1 - tz) + c1 * tz;
+    const result = c0 * (1 - tz) + c1 * tz;
+    return Number.isFinite(result) ? result : 0;
   };
 
   return [sampleComp(0), sampleComp(1), sampleComp(2)];
@@ -409,20 +419,23 @@ function sampleSliceBilinear(
   uNorm: number,
   vNorm: number,
 ): number {
-  if (arr.length < nx * ny) return 0;
+  if (arr.length < nx * ny || nx <= 0 || ny <= 0) return 0;
   const fx = Math.max(0, Math.min(nx - 1.0001, uNorm * (nx - 1)));
   const fy = Math.max(0, Math.min(ny - 1.0001, vNorm * (ny - 1)));
+  if (!Number.isFinite(fx) || !Number.isFinite(fy)) return 0;
   const ix0 = Math.floor(fx);
   const iy0 = Math.floor(fy);
   const ix1 = Math.min(nx - 1, ix0 + 1);
   const iy1 = Math.min(ny - 1, iy0 + 1);
   const tx = fx - ix0;
   const ty = fy - iy0;
-  const a00 = arr[iy0 * nx + ix0];
-  const a10 = arr[iy0 * nx + ix1];
-  const a01 = arr[iy1 * nx + ix0];
-  const a11 = arr[iy1 * nx + ix1];
-  return (a00 * (1 - tx) + a10 * tx) * (1 - ty) + (a01 * (1 - tx) + a11 * tx) * ty;
+  const safe = (v: number) => (Number.isFinite(v) ? v : 0);
+  const a00 = safe(arr[iy0 * nx + ix0]);
+  const a10 = safe(arr[iy0 * nx + ix1]);
+  const a01 = safe(arr[iy1 * nx + ix0]);
+  const a11 = safe(arr[iy1 * nx + ix1]);
+  const result = (a00 * (1 - tx) + a10 * tx) * (1 - ty) + (a01 * (1 - tx) + a11 * tx) * ty;
+  return Number.isFinite(result) ? result : 0;
 }
 
 function hash01(seed: number): number {
@@ -435,7 +448,7 @@ export class FurnaceScene {
   private readonly composer: EffectComposer | null = null;
   private readonly bloomPass: UnrealBloomPass | null = null;
   private readonly pmrem: THREE.PMREMGenerator;
-  private readonly envTex: THREE.Texture;
+  private envTex: THREE.Texture;
   private readonly textures: MaterialTextureSet;
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
@@ -445,6 +458,7 @@ export class FurnaceScene {
   private readonly furnaceGroup = new THREE.Group();
   private readonly shellGroup = new THREE.Group();
   private readonly hardwareGroup = new THREE.Group();
+  private readonly copperGroup = new THREE.Group();
   private readonly porousGroup = new THREE.Group();
   private readonly sliceGroup = new THREE.Group();
   private readonly flowGroup = new THREE.Group();
@@ -480,6 +494,7 @@ export class FurnaceScene {
   private sliceOffset = 0; // -1..1
   private streamlinesVisible = true;
   private sensorsVisible = true;
+  private copperVisible = true;
 
   private config: Config = { ...DEFAULT };
   private simulation: Simulation | null = null;
@@ -516,7 +531,7 @@ export class FurnaceScene {
   private readonly pointerNdc = new THREE.Vector2();
   private probeHandler: ((r: ProbeReadout | null) => void) | null = null;
   private placement: { surface: PlacementSurface; apply: (point: SpatialPoint | null) => void } | null = null;
-  private spatialSelectionHandler?: (selection: SpatialSelection) => void;
+  private spatialSelectionHandler?: (selection: SpatialSelection | null) => void;
   private readonly transformControls: TransformControls;
   private readonly gizmoAnchor = new THREE.Object3D();
   private gizmoDragging = false;
@@ -541,7 +556,7 @@ export class FurnaceScene {
       this.suppressNextClick = false;
       return;
     }
-    if (this.gizmoDragging) return;
+    if (this.gizmoDragging || this.transformControls.axis !== null) return;
     if (!start || Math.hypot(start.x - event.clientX, start.y - event.clientY) > 6
       || !this.setPointerRay(event.clientX, event.clientY)) return;
     if (this.placement) {
@@ -557,6 +572,7 @@ export class FurnaceScene {
       ?? hits.find(({ object, point }) => !this.cutaway || object.parent === this.shellGroup
         || this.clipPlane.distanceToPoint(point) >= 0);
     if (hit) this.spatialSelectionHandler(hit.object.userData.spatialSelection as SpatialSelection);
+    else this.spatialSelectionHandler(null);
   };
   private readonly onPointerLeaveDom = () => {
     this.pointerDown = false;
@@ -571,6 +587,22 @@ export class FurnaceScene {
     this.contextLostHandler?.();
   };
   private readonly onContextRestoredDom = () => {
+    try {
+      const prevEnv = this.envTex;
+      const roomEnv = new RoomEnvironment();
+      this.envTex = this.pmrem.fromScene(roomEnv, 0.035).texture;
+      roomEnv.dispose();
+      this.scene.environment = this.envTex;
+      prevEnv.dispose();
+      this.textures.feltRoughness.needsUpdate = true;
+      this.textures.feltBump.needsUpdate = true;
+      this.textures.brushedMetalRoughness.needsUpdate = true;
+      this.textures.graphiteRoughness.needsUpdate = true;
+      if (this.sliceDataTex) this.sliceDataTex.needsUpdate = true;
+      this.resize();
+    } catch {
+      /* Fallback to standard WebGL recovery if PMREM rebuild fails */
+    }
     this.renderer.shadowMap.needsUpdate = true;
     this.requestRender();
     this.contextRestoredHandler?.();
@@ -637,8 +669,8 @@ export class FurnaceScene {
     this.scene.add(this.gizmoAnchor);
     this.transformControls = new TransformControls(this.camera, this.renderer.domElement);
     this.transformControls.setMode('translate');
-    this.transformControls.setSize(0.75);
-    this.transformControls.setTranslationSnap(5 * SCALE);
+    this.transformControls.setSize(0.9);
+    this.transformControls.setTranslationSnap(1 * SCALE);
     this.transformControls.enabled = false;
     const gizmoHelper = this.transformControls.getHelper();
     gizmoHelper.visible = false;
@@ -803,6 +835,7 @@ export class FurnaceScene {
     this.furnaceGroup.add(
       this.shellGroup,
       this.hardwareGroup,
+      this.copperGroup,
       this.porousGroup,
       this.sliceGroup,
       this.flowGroup,
@@ -823,6 +856,7 @@ export class FurnaceScene {
 
   private resize(): void {
     if (this.disposed) return;
+    if (this.container.clientWidth <= 0 || this.container.clientHeight <= 0) return;
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
     this.camera.aspect = width / height;
@@ -831,6 +865,18 @@ export class FurnaceScene {
     this.composer?.setSize(width, height);
     this.bloomPass?.resolution.set(width, height);
     this.requestRender();
+  }
+
+  private renderSceneSafe(): void {
+    if (this.composer) {
+      try {
+        this.composer.render();
+        return;
+      } catch {
+        // Fallback to direct renderer if postprocessing target fails
+      }
+    }
+    this.renderer.render(this.scene, this.camera);
   }
 
   private requestRender(): void {
@@ -844,43 +890,45 @@ export class FurnaceScene {
   private renderOnce = (): void => {
     this.animationId = 0;
     if (this.disposed) return;
-    this.controls.update();
-    this.needsRender = false;
-    this.lastRenderTime = performance.now();
-    if (this.composer) {
-      this.composer.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
+    try {
+      this.controls.update();
+      this.needsRender = false;
+      this.lastRenderTime = performance.now();
+      this.renderSceneSafe();
+    } catch {
+      /* Prevent single-frame render error from breaking UI */
     }
   };
 
   private tick = (): void => {
     if (this.disposed) return;
-    const now = performance.now();
-    const dt = Math.min(0.08, Math.max(0.008, (now - this.lastTickTime) / 1000));
-    this.lastTickTime = now;
+    try {
+      const now = performance.now();
+      const dt = Math.min(0.08, Math.max(0.008, (now - this.lastTickTime) / 1000));
+      this.lastTickTime = now;
 
-    if (this.controls.update()) {
-      this.needsRender = true;
-    }
+      if (this.controls.update()) {
+        this.needsRender = true;
+      }
 
-    const hasTracers = Boolean(this.flowGroup.visible && this.tracerMesh && this.tracerMesh.count > 0);
-    if (hasTracers && now - this.lastRenderTime >= 28) {
-      this.stepTracers(dt);
-      this.needsRender = true;
-    }
+      const hasTracers = Boolean(this.flowGroup.visible && this.tracerMesh && this.tracerMesh.count > 0);
+      if (hasTracers && now - this.lastRenderTime >= 28) {
+        this.stepTracers(dt);
+        this.needsRender = true;
+      }
 
-    if (this.needsRender) {
-      this.needsRender = false;
-      this.lastRenderTime = now;
-      if (this.composer) {
-        this.composer.render();
-      } else {
-        this.renderer.render(this.scene, this.camera);
+      if (this.needsRender) {
+        this.needsRender = false;
+        this.lastRenderTime = now;
+        this.renderSceneSafe();
+      }
+    } catch {
+      /* Keep animation loop alive across transient WebGL errors */
+    } finally {
+      if (!this.disposed) {
+        this.animationId = requestAnimationFrame(this.tick);
       }
     }
-
-    this.animationId = requestAnimationFrame(this.tick);
   };
 
   reset(): void {
@@ -910,7 +958,7 @@ export class FurnaceScene {
     if (!cb) return;
   }
 
-  setSpatialSelectionHandler(handler: (selection: SpatialSelection) => void): void {
+  setSpatialSelectionHandler(handler: (selection: SpatialSelection | null) => void): void {
     this.spatialSelectionHandler = handler;
   }
 
@@ -964,6 +1012,10 @@ export class FurnaceScene {
   }
 
   private handlePointerMove(ev: PointerEvent): void {
+    if (this.gizmoDragging || this.transformControls.axis !== null) {
+      this.probeHandler?.(null);
+      return;
+    }
     if (this.disposed || this.pointerDown || this.placement || !this.probeHandler || !this.simulation?.voxel) return;
     const now = performance.now();
     if (now - this.lastProbeTime < 60) return;
@@ -1105,6 +1157,7 @@ export class FurnaceScene {
     this.config = { ...config };
     this.clearGroup(this.shellGroup);
     this.clearGroup(this.hardwareGroup);
+    this.clearGroup(this.copperGroup);
     this.clearGroup(this.porousGroup);
     this.clearGroup(this.sliceGroup);
     this.clearGroup(this.emFieldGroup);
@@ -1117,6 +1170,7 @@ export class FurnaceScene {
 
     this.buildFurnaceShell();
     this.buildHeatingHardware(arrangement);
+    this.copperGroup.visible = this.copperVisible;
     this.buildArrangement(arrangement);
     this.buildEmFieldOverlay();
     this.buildSensorProbes(this.sensorList);
@@ -1205,6 +1259,12 @@ export class FurnaceScene {
     this.streamlinesVisible = visible;
     this.flowGroup.visible = visible;
     if (visible && this.tracerMesh) this.stepTracers(0.016);
+    this.requestRender();
+  }
+
+  setCopperVisible(visible: boolean): void {
+    this.copperVisible = visible;
+    this.copperGroup.visible = visible;
     this.requestRender();
   }
 
@@ -1303,6 +1363,36 @@ export class FurnaceScene {
     this.requestRender();
   }
 
+  translateVisualObject(objectId: string, deltaMm: SpatialPoint): void {
+    const dx = deltaMm.x * SCALE;
+    const dy = deltaMm.y * SCALE;
+    const dz = deltaMm.z * SCALE;
+    if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9 && Math.abs(dz) < 1e-9) return;
+    for (const grp of [this.porousGroup, this.hardwareGroup]) {
+      for (const child of grp.children) {
+        const sel = child.userData.spatialSelection as SpatialSelection | undefined;
+        if (sel?.target === 'object' && sel.id === objectId) {
+          child.position.x += dx;
+          child.position.y += dy;
+          child.position.z += dz;
+        }
+      }
+    }
+    this.requestRender();
+  }
+
+  getGizmoScreenPoint(): { x: number; y: number } | null {
+    if (!this.transformControls.enabled) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const projected = this.gizmoAnchor.position.clone().project(this.camera);
+    if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return null;
+    return {
+      x: rect.left + (projected.x * 0.5 + 0.5) * rect.width,
+      y: rect.top + (-projected.y * 0.5 + 0.5) * rect.height,
+    };
+  }
+
   setCutaway(cutaway: boolean): void {
     this.cutaway = cutaway;
     this.applyCutawayState();
@@ -1335,12 +1425,14 @@ export class FurnaceScene {
     this.susceptorMat.depthWrite = !transSusc;
     this.susceptorMat.needsUpdate = true;
 
-    for (const child of this.hardwareGroup.children) {
-      if (child instanceof THREE.Mesh) {
-        const mats = Array.isArray(child.material) ? child.material : [child.material];
-        for (const m of mats) {
-          m.clippingPlanes = activeClip;
-          m.needsUpdate = true;
+    for (const grp of [this.hardwareGroup, this.copperGroup]) {
+      for (const child of grp.children) {
+        if (child instanceof THREE.Mesh) {
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          for (const m of mats) {
+            m.clippingPlanes = activeClip;
+            m.needsUpdate = true;
+          }
         }
       }
     }
@@ -1645,7 +1737,7 @@ export class FurnaceScene {
         const ring = new THREE.Mesh(new THREE.TorusGeometry(rodR, 0.012, 12, 48), this.copperMat);
         ring.rotation.x = Math.PI / 2;
         ring.position.y = sign * h * 0.42;
-        this.hardwareGroup.add(ring);
+        this.copperGroup.add(ring);
 
         // Two vertical copper bus legs grounding lower ring to bottom flange
         if (sign === -1) {
@@ -1654,7 +1746,7 @@ export class FurnaceScene {
             const ang = k * Math.PI + Math.PI * 0.25;
             const post = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, dropSpan, 10), this.copperMat);
             post.position.set(Math.cos(ang) * rodR, -(h * 0.5 + h * 0.42) * 0.5, Math.sin(ang) * rodR);
-            this.hardwareGroup.add(post);
+            this.copperGroup.add(post);
           }
         }
       }
@@ -1686,18 +1778,18 @@ export class FurnaceScene {
       const coilGeo = new THREE.TubeGeometry(curve, steps, 0.015, 12, false);
       const coilMesh = new THREE.Mesh(coilGeo, this.copperMat);
       coilMesh.castShadow = true;
-      this.hardwareGroup.add(coilMesh);
+      this.copperGroup.add(coilMesh);
 
       for (const sign of [1, -1] as const) {
         const lead = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.18, 12), this.copperMat);
         lead.rotation.x = Math.PI / 2;
         lead.position.set(coilR, sign * spanH * 0.5, -0.09);
-        this.hardwareGroup.add(lead);
+        this.copperGroup.add(lead);
 
         const ins = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.06, 16), this.ceramicMat);
         ins.rotation.x = Math.PI / 2;
         ins.position.set(coilR, sign * spanH * 0.5, -0.05);
-        this.hardwareGroup.add(ins);
+        this.copperGroup.add(ins);
       }
       return;
     }
@@ -1706,7 +1798,7 @@ export class FurnaceScene {
     const nLayers = layerCount(this.config);
     const loadH = loadingHeight(this.config);
     const halfLoadM = (loadH * 0.5) * SCALE;
-    const elecR = Math.min(r * 0.72, ((this.config.diameter * this.config.loadingDiameter) / 200) * SCALE * 1.04);
+    const elecR = Math.max(0.02, Math.min(r * 0.72, ((this.config.diameter * this.config.loadingDiameter) / 200) * SCALE * 1.04));
     const platenT = 0.026;
 
     for (const sign of [1, -1] as const) {
@@ -1720,15 +1812,15 @@ export class FurnaceScene {
 
       // Vertical copper power busbar rod reaching through chamber top/bottom flange
       const topY = sign * (h * 0.5 + 0.10);
-      const span = Math.abs(topY - yPlaten);
+      const span = Math.max(0.01, Math.abs(topY - yPlaten));
       const busRod = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, span, 20), this.copperMat);
       busRod.position.y = (topY + yPlaten) * 0.5;
-      this.hardwareGroup.add(busRod);
+      this.copperGroup.add(busRod);
 
       // Alumina ceramic electrical isolation collar at chamber lid/base penetration
       const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.040, 0.040, 0.056, 24), this.ceramicMat);
       collar.position.y = sign * (h * 0.5 + 0.024);
-      this.hardwareGroup.add(collar);
+      this.copperGroup.add(collar);
     }
 
     // Perforated inter-layer graphite current spacer bridges filling gaps between felt discs
@@ -1830,9 +1922,11 @@ export class FurnaceScene {
         // Outer structural rim ring flush directly under the carbon felt layer
         const rimShape = new THREE.Shape();
         rimShape.absarc(0, 0, outerR, 0, Math.PI * 2, false);
-        const hole = new THREE.Path();
-        hole.absarc(0, 0, rimInner, 0, Math.PI * 2, true);
-        rimShape.holes.push(hole);
+        if (rimInner < outerR - 0.002) {
+          const hole = new THREE.Path();
+          hole.absarc(0, 0, rimInner, 0, Math.PI * 2, true);
+          rimShape.holes.push(hole);
+        }
         const rimGeo = new THREE.ExtrudeGeometry(rimShape, {
           depth: thick,
           bevelEnabled: false,
@@ -1948,7 +2042,7 @@ export class FurnaceScene {
         const inner = ((obj.innerDiameter ?? 0) * 0.5) * SCALE;
         const shape = new THREE.Shape();
         shape.absarc(0, 0, outer, 0, Math.PI * 2, false);
-        if (inner > 1e-5) {
+        if (inner > 1e-5 && inner < outer - 1e-4) {
           const hole = new THREE.Path();
           hole.absarc(0, 0, inner, 0, Math.PI * 2, true);
           shape.holes.push(hole);
@@ -2180,10 +2274,12 @@ export class FurnaceScene {
   }
 
   private normalizePerceptual(val: number, range: FieldRange, mode: ViewMode): number {
+    if (!Number.isFinite(val)) return 0;
     const span = Math.max(range.max - range.min, 1e-8);
-    const linear = Math.max(0, Math.min(1, (val - range.min) / span));
+    const raw = (val - range.min) / span;
+    const linear = Math.max(0, Math.min(1, Number.isFinite(raw) ? raw : 0));
     if (mode === 'flow' || (mode === 'magnetic' && (this.emView === 'j' || this.emView === 'q'))) {
-      return Math.sqrt(linear);
+      return Math.sqrt(Math.max(0, linear));
     }
     return linear;
   }
@@ -2191,9 +2287,10 @@ export class FurnaceScene {
   private refreshAppearance(): void {
     const mode = this.lastMode;
     const range = fieldBounds(this.simulation, mode, this.speciesView, this.lastFrameIndex, this.emView);
-    const meanTempC = this.simulation?.diagnostics?.feltMeanTempC ?? this.config.temperature;
+    const rawMeanTempC = this.simulation?.diagnostics?.feltMeanTempC ?? this.config.temperature;
+    const meanTempC = Number.isFinite(rawMeanTempC) ? rawMeanTempC : this.config.temperature;
 
-    const glowFactor = Math.max(0, Math.min(1.5, ((meanTempC - 550) / 750) ** 1.8));
+    const glowFactor = Math.min(1.5, Math.max(0, (meanTempC - 550) / 750) ** 1.8);
     const heaterGlowColor = temperatureToBlackbodyColor(Math.max(meanTempC + 60, 450));
     this.heaterMat.emissive.copy(heaterGlowColor);
     this.heaterMat.emissiveIntensity = this.renderStyle === 'realistic' ? glowFactor * 1.65 : glowFactor * 0.55;
@@ -2228,7 +2325,7 @@ export class FurnaceScene {
         const vz = coords[i * 3 + 2];
 
         if (this.renderStyle === 'realistic') {
-          const dens = this.simulation?.voxel
+          const rawDens = this.simulation?.voxel
             ? interpolateStageValue(
                 this.simulation.voxel.densityFrames,
                 this.stageFrameIndex,
@@ -2247,11 +2344,12 @@ export class FurnaceScene {
                 this.config.initialDensity,
               )
             : this.config.initialDensity;
+          const dens = Number.isFinite(rawDens) ? rawDens : this.config.initialDensity;
           densAccum += dens;
           const dNorm = Math.max(0, Math.min(1, (dens - 0.15) / 1.7));
           tmpColor.copy(feltBase).lerp(feltDensified, dNorm);
 
-          const vTemp = this.simulation?.voxel?.temperatureStages?.length
+          const rawTemp = this.simulation?.voxel?.temperatureStages?.length
             ? interpolateStageValue(
                 this.simulation.voxel.temperatureStages,
                 this.stageFrameIndex,
@@ -2270,9 +2368,10 @@ export class FurnaceScene {
                 meanTempC,
               )
             : meanTempC;
+          const vTemp = Number.isFinite(rawTemp) ? rawTemp : meanTempC;
           if (vTemp > 560) {
             temperatureToBlackbodyColor(vTemp, bbColor);
-            const incand = Math.min(0.88, Math.max(0, ((vTemp - 560) / 780) ** 1.7));
+            const incand = Math.min(0.88, Math.max(0, (vTemp - 560) / 780) ** 1.7);
             tmpColor.lerp(bbColor, incand * 0.72);
           }
         } else if (mode === 'magnetic' && this.config.heatingMode === 'resistance') {
@@ -2283,13 +2382,14 @@ export class FurnaceScene {
           sampleColormapColor(norm, this.colormap, tmpColor);
         }
 
-        arr[i * 3] = tmpColor.r;
-        arr[i * 3 + 1] = tmpColor.g;
-        arr[i * 3 + 2] = tmpColor.b;
+        arr[i * 3] = Number.isFinite(tmpColor.r) ? tmpColor.r : 0.2;
+        arr[i * 3 + 1] = Number.isFinite(tmpColor.g) ? tmpColor.g : 0.2;
+        arr[i * 3 + 2] = Number.isFinite(tmpColor.b) ? tmpColor.b : 0.25;
       }
 
       if (this.renderStyle === 'realistic' && vCount > 0) {
-        meanDensPiece = densAccum / vCount;
+        const candidateMean = densAccum / vCount;
+        meanDensPiece = Number.isFinite(candidateMean) ? candidateMean : this.config.initialDensity;
       }
 
       colorAttr.needsUpdate = true;
@@ -2776,6 +2876,10 @@ export class FurnaceScene {
     const [vx, vy, vz] = this.sampleBlowingVelocity(x, y, z, this.tracerSeeds[i * 2]);
     const spd = Math.hypot(vx, vy, vz);
     const advectGain = this.tracerAdvectScale;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !Number.isFinite(spd)) {
+      this.spawnParticleInInlet(i);
+      return;
+    }
 
     x += vx * dt * advectGain;
     y += vy * dt * advectGain;
@@ -2788,6 +2892,9 @@ export class FurnaceScene {
     const radialOut = route === 'side' ? Math.hypot(y, z) > h * 0.49 || x < -(r + 0.13) : Math.hypot(x, z) > r * 0.99 || Math.abs(y) > h * 0.5 + 0.13;
 
     if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(z) ||
       this.tracerAges[i] >= this.tracerMaxAges[i] ||
       exitedTop ||
       exitedBot ||
@@ -2821,6 +2928,15 @@ export class FurnaceScene {
       const z = this.tracerPositions[i * 3 + 2];
       const [vx, vy, vz] = this.sampleBlowingVelocity(x, y, z, this.tracerSeeds[i * 2]);
       const spd = Math.hypot(vx, vy, vz);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !Number.isFinite(spd)) {
+        dummy.position.set(0, 0, 0);
+        dummy.quaternion.identity();
+        dummy.scale.set(0, 0, 0);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        mesh.setColorAt(i, inletCol);
+        continue;
+      }
 
       if (spd > 1e-6) {
         dir.set(vx, vy, vz).normalize();
@@ -2831,7 +2947,7 @@ export class FurnaceScene {
       dummy.position.set(x, y, z);
 
       // Elongate aerodynamic streak proportional to sqrt(speed); short wisps inside dense porous felt
-      const spdNorm = Math.min(1, Math.sqrt(spd / spdRef));
+      const spdNorm = Math.min(1, Math.sqrt(Math.max(0, spd / spdRef)));
       dummy.scale.set(0.75 + 0.25 * spdNorm, 0.35 + 1.35 * spdNorm, 0.75 + 0.25 * spdNorm);
       dummy.updateMatrix();
       mesh.setMatrixAt(i, dummy.matrix);
@@ -2915,7 +3031,7 @@ export class FurnaceScene {
 
   private clearGroup(group: THREE.Group): void {
     while (group.children.length > 0) {
-      const obj = group.children.pop()!;
+      const obj = group.children[group.children.length - 1];
       group.remove(obj);
       obj.traverse(child => {
         if (child instanceof THREE.Sprite) {
@@ -2946,8 +3062,7 @@ export class FurnaceScene {
   }
 
   capture(): string {
-    if (this.composer) this.composer.render();
-    else this.renderer.render(this.scene, this.camera);
+    this.renderSceneSafe();
     return this.renderer.domElement.toDataURL('image/png');
   }
 
@@ -2968,6 +3083,7 @@ export class FurnaceScene {
     this.controls.dispose();
     this.clearGroup(this.shellGroup);
     this.clearGroup(this.hardwareGroup);
+    this.clearGroup(this.copperGroup);
     this.clearGroup(this.porousGroup);
     this.clearGroup(this.sliceGroup);
     this.clearGroup(this.flowGroup);

@@ -27,7 +27,7 @@ function riskLabel(level: 'low' | 'moderate' | 'high'): string {
 }
 
 function renderMechanicsReport(report: MechanicsReport | null): string {
-  if (!report) return '<p class="field-hint">点击下方按钮基于当前密度与温度场评估冷却残余应力、层间剥离风险与翘曲量。</p>';
+  if (!report) return '';
   return `
     <div class="prod-kpi-row">
       <span>最大等效 <strong>${report.maxVonMisesMPa.toFixed(1)} MPa</strong></span>
@@ -140,7 +140,6 @@ export class ProductionPanels {
       ${vtuBtn ? `<div class="study-actions">${vtuBtn}</div>` : ''}
       <details class="prod-panel">
         <summary>多目标工艺优化 (Pareto / 高斯过程)</summary>
-        <p class="field-hint">勾选 2–5 个优化变量并设置上下限，在目标密度、均匀度、低结壳与低碳耗间自动搜索 Pareto 前沿。</p>
         <div class="field-grid">
           <label class="field"><span>目标密度 (g/cm³)</span><input id="opt-target-density" type="number" step="0.05" min="0.3" max="1.95" value="1.20" /></label>
           <label class="field"><span>评估预算 (次)</span><input id="opt-budget" type="number" step="1" min="6" max="32" value="10" /></label>

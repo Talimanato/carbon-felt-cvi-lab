@@ -121,4 +121,10 @@ test('light theme tokens and top quick-switch sidebar step tabs are configured c
   assert.ok(workbench.includes('id="auth-slot"'));
   assert.ok(workbench.includes('id="jobs-dialog"'));
   assert.ok(css.includes('dialog:modal { overscroll-behavior: contain; }'));
+
+  // Toggleable copper coil hardware, click-to-drag 3D translation, and NaN-safe glowFactor guard
+  assert.ok(workbench.includes('id="toggle-copper"'));
+  assert.ok(scene.includes('setCopperVisible('));
+  assert.ok(scene.includes('translateVisualObject('));
+  assert.ok(scene.includes('Math.max(0, (meanTempC - 550) / 750) ** 1.8'));
 });

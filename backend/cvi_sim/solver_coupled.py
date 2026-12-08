@@ -929,11 +929,25 @@ def run_simulation(
                     cumulative_removed_g += removed_g
                 elif strip_depth_mm is not None:
                     strip = porous_mask & (strip_depth_mm <= stage.strip_depth_mm)
-                    if not np.any(strip):
+                    if np.any(strip):
+                        removed_g = float(np.sum((rho_felt_kg[strip] - rho0_kg) * felt_vol[strip]) * 1000.0)
+                        rho_felt_kg[strip] = rho0_kg
+                        cumulative_removed_g += removed_g
+                    elif np.any(porous_mask):
+                        # Sub-cell proportional surface stripping when requested machining depth
+                        # is thinner than half a voxel (e.g. 2 mm crust removal on standard 3D grid).
+                        min_dist = float(np.min(strip_depth_mm[porous_mask]))
+                        surface = porous_mask & (strip_depth_mm <= min_dist + 1.0e-6)
+                        frac = min(1.0, stage.strip_depth_mm / max(2.0 * min_dist, 1.0e-6))
+                        delta_rho = frac * (rho_felt_kg[surface] - rho0_kg)
+                        removed_g = float(np.sum(delta_rho * felt_vol[surface]) * 1000.0)
+                        rho_felt_kg[surface] -= delta_rho
+                        cumulative_removed_g += removed_g
+                        solver_warnings.append(
+                            f"表层去积碳深度 {stage.strip_depth_mm:g} mm 小于网格分辨尺度，已按表层单元体积比例等效剥离"
+                        )
+                    else:
                         raise ValueError("去积碳深度小于当前网格能分辨的范围，请细化网格或增大深度")
-                    removed_g = float(np.sum((rho_felt_kg[strip] - rho0_kg) * felt_vol[strip]) * 1000)
-                    rho_felt_kg[strip] = rho0_kg
-                    cumulative_removed_g += removed_g
             if stage.flip:
                 rho_felt_kg = flip_loading_state(rho_felt_kg).copy()
             eps = np.where(porous_mask, np.clip(eps0 - (rho_felt_kg - rho0_kg) / rho_pyc_kg, EPS_CLOSED, 0.96), 1.0)

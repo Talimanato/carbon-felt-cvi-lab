@@ -330,23 +330,47 @@ def solve_em_3d(config: Config, grid: CartesianGrid3D, sigma_felt: np.ndarray) -
     sigma = _build_sigma_field(grid.region, grid.porous_frac, sigma_felt)
 
     if config.heatingMode == "induction":
-        # Radially average 3D conductivity onto an auxiliary 2D-RZ grid to solve axisymmetric A_theta
-        nr_aux = max(24, nx)
+        # Solve the axisymmetric induction Helmholtz problem on a fine auxiliary 2D-RZ
+        # radial grid that resolves the physical susceptor skin depth, then conserve
+        # integrated susceptor Joule power when mapping onto the coarse 3D mesh.
+        nr_aux = 40
         dr_aux = grid.r_furnace / nr_aux
         r_aux = (np.arange(nr_aux, dtype=np.float64) + 0.5) * dr_aux
+        r_faces_aux = np.arange(nr_aux + 1, dtype=np.float64) * dr_aux
         pz_2d, px_2d = np.meshgrid(grid.z_centers, grid.x_centers, indexing="ij")
         rad_2d = np.hypot(px_2d, pz_2d)
         r_bin = np.clip((rad_2d / dr_aux).astype(np.int32), 0, nr_aux - 1)
 
         sigma_rz = np.full((ny, nr_aux), 1.0e-5, dtype=np.float64)
+        sus_3d = grid.region == SUSCEPTOR
+        has_sus_3d = bool(np.any(sus_3d))
         for iy in range(ny):
             for ir in range(nr_aux):
                 m = (r_bin == ir) & (grid.region[:, iy, :] != OUTSIDE)
+                if has_sus_3d:
+                    m = m & (~sus_3d[:, iy, :])
                 if np.any(m):
                     sigma_rz[iy, ir] = float(np.mean(sigma[:, iy, :][m]))
 
+        sus_mask_rz = np.zeros((ny, nr_aux), dtype=bool)
+        if has_sus_3d:
+            r_sus_in_p = max(
+                grid.r_load_m + max(dr_aux, min(0.008, 0.12 * grid.r_furnace)),
+                grid.r_furnace - max(3.0 * dr_aux, min(0.026, 0.32 * grid.r_furnace)),
+            )
+            r_sus_out_p = min(
+                grid.r_furnace - dr_aux * 0.4,
+                r_sus_in_p + max(dr_aux * 1.5, min(0.014, 0.20 * grid.r_furnace)),
+            )
+            sus_r_aux = (r_aux >= r_sus_in_p) & (r_aux <= r_sus_out_p)
+            if not np.any(sus_r_aux):
+                sus_r_aux[max(1, nr_aux - 2)] = True
+            sus_y_rows = np.any(sus_3d, axis=(0, 2))
+            sus_mask_rz = sus_y_rows[:, None] & sus_r_aux[None, :]
+            sigma_rz[sus_mask_rz] = 6.5e4
+
         omega = 2.0 * math.pi * max(config.coilFrequency, 0.1) * 1000.0
-        _, b_rz, _, a_rz = _solve_induction_2d_rz(
+        q_rz, b_rz, _, a_rz = _solve_induction_2d_rz(
             grid.r_furnace,
             grid.height,
             nr_aux,
@@ -371,6 +395,17 @@ def solve_em_3d(config: Config, grid: CartesianGrid3D, sigma_felt: np.ndarray) -
         q_em = 0.5 * sigma * (omega ** 2) * (a_3d ** 2)
         q_em[grid.region == OUTSIDE] = 0.0
         j_mag[grid.region == OUTSIDE] = 0.0
+
+        if has_sus_3d and np.any(sus_mask_rz):
+            area_y_aux = math.pi * (r_faces_aux[1:] ** 2 - r_faces_aux[:-1] ** 2)
+            vol_aux = np.broadcast_to(area_y_aux[None, :] * grid.dy, (ny, nr_aux))
+            p_sus_rz = float(np.sum(q_rz[sus_mask_rz] * vol_aux[sus_mask_rz]))
+            p_sus_3d = float(np.sum(q_em[sus_3d]) * grid.cell_vol)
+            if p_sus_3d > 1.0e-12 and p_sus_rz > 0.0:
+                scale_p = p_sus_rz / p_sus_3d
+                q_em[sus_3d] *= scale_p
+                j_mag[sus_3d] *= math.sqrt(scale_p)
+
         power_w = float(np.sum(q_em) * grid.cell_vol)
         return EMResult(True, q_em, b_3d, j_mag, power_w, 0.0, 0.0)
 

@@ -634,21 +634,25 @@ def build_3d_grid(
 
     r_load_m = config.diameter * config.loadingDiameter / 200000.0
     if config.heatingMode == "induction":
-        # Scale the insulation gap and susceptor thickness to the actually
-        # available load-to-wall annulus. The fixed industrial spacing otherwise
-        # falls outside a lab-scale tube and silently deletes the susceptor.
+        # Place the graphite susceptor as a thin 1-voxel shell near the outer liner wall
+        # so coarse 3D grids do not inflate susceptor wall thickness or shield the coil.
         annular_gap = max(r_furnace - r_load_m, 0.0)
-        inner_clear = min(max(dx, 0.008), 0.30 * annular_gap)
-        outer_clear = min(0.3 * dx, 0.15 * annular_gap)
-        nominal_thick = max(1.2 * dx, min(0.015, 0.45 * annular_gap))
-        r_sus_in = r_load_m + inner_clear
-        r_sus_out = min(r_furnace - outer_clear, r_sus_in + nominal_thick)
-        if r_sus_out - r_sus_in < 0.5 * dx:
+        if annular_gap < 0.4 * dx:
+            raise ValueError("炉膛与装填之间的环隙过小，无法布置三维感应石墨受感体")
+        outer_clear = min(0.30 * dx, 0.12 * annular_gap)
+        r_sus_out = r_furnace - outer_clear
+        shell_t = max(1.05 * dx, min(0.016, 0.45 * annular_gap))
+        r_sus_in = max(r_load_m + min(0.45 * dx, 0.20 * annular_gap), r_sus_out - shell_t)
+        if r_sus_out - r_sus_in < 0.4 * dx:
             r_sus_in = r_load_m + 0.20 * annular_gap
             r_sus_out = r_furnace - 0.20 * annular_gap
         if r_sus_out - r_sus_in < 0.4 * dx:
             raise ValueError("炉膛与装填之间的环隙过小，无法布置三维感应石墨受感体")
-        sus_xz = (radial_2d / 1000.0 >= r_sus_in) & (radial_2d / 1000.0 <= r_sus_out)
+        rad_m = radial_2d / 1000.0
+        sus_xz = (rad_m >= r_sus_in) & (rad_m <= r_sus_out) & (~outside_2d)
+        if not np.any(sus_xz):
+            r_target = 0.5 * (r_sus_in + r_sus_out)
+            sus_xz = (np.abs(rad_m - r_target) <= 0.65 * dx) & (~outside_2d)
         sus_y = np.abs(y_centers) <= height * 0.42
         sus_mask = sus_xz[:, None, :] & sus_y[None, :, None] & (region == GAS)
         region[sus_mask] = SUSCEPTOR

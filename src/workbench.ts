@@ -86,7 +86,6 @@ function loadingControls(config: Config): string {
     ${numeric(config, '炉轴向渗透率', 'permeabilityAxial', '倍', 0.05, 10, 'any')}
     ${numeric(config, '横向扩散率', 'diffusivityRadial', '倍', 0.05, 3, 'any')}
     ${numeric(config, '炉轴向扩散率', 'diffusivityAxial', '倍', 0.05, 3, 'any')}
-    <p class="field-hint">倍率以各向同性模型为基准，仅作用于碳毡。横向指垂直于炉轴的平面。定向传递使用 Python FVM。</p>
   </div>`;
 
   return `${furnace}${basic}${advancedBlock('碳毡微结构与各向异性', material, '孔隙率 / 渗透率')}${advancedBlock('导入预制体几何', stlControls(), 'STL / STEP')}`;
@@ -145,8 +144,7 @@ function placementControls(target: 'object' | 'sensor'): string {
 
 function stlControls(): string {
   const formats = import.meta.env.MODE === 'offline' ? 'STL' : 'STL / STEP';
-  return `<p class="field-hint">导入的闭合网格将居中并替换预设碳毡及配套托盘。使用 Python 三维 FVM。</p>
-    <div class="field-grid"><label class="field"><span>STL 长度单位</span><select id="stl-unit"><option value="1">毫米</option><option value="10">厘米</option><option value="1000">米</option></select></label>
+  return `<div class="field-grid"><label class="field"><span>STL 长度单位</span><select id="stl-unit"><option value="1">毫米</option><option value="10">厘米</option><option value="1000">米</option></select></label>
     <label class="field"><span>文件竖直方向</span><select id="stl-up"><option value="z">Z 轴</option><option value="y">Y 轴</option></select></label></div>
     <div class="study-actions"><button type="button" class="text-button" id="import-stl">导入 ${formats}</button>
     <button type="button" class="text-button" id="remove-stl" hidden>恢复预设装填</button>
@@ -192,12 +190,10 @@ function processControls(config: Config): string {
       ${numeric(config, '电极电流', 'electrodeCurrent', 'A', 0, 500)}
     </div>`;
 
-  const schedule = `<p class="field-hint">添加分段后以各段总时长求解。支持段间表层去积碳与上下翻转（Python FVM）。</p>
-    <div id="process-segments"></div>
+  const schedule = `<div id="process-segments"></div>
     <button class="text-button" type="button" id="add-process-segment">添加工艺段</button>`;
 
-  const mechanism = `<p class="field-hint">导入与当前进料相匹配的内联 Cantera 气相 YAML。组分限于当前 FVM 输运网络与载气，表面沉积沿用内置模型。</p>
-    <div class="study-actions"><button type="button" class="text-button" id="import-mechanism">导入 YAML</button>
+  const mechanism = `<div class="study-actions"><button type="button" class="text-button" id="import-mechanism">导入 YAML</button>
       <button type="button" class="text-button" id="remove-mechanism" hidden>恢复内置机理</button>
       <input type="file" id="mechanism-file" accept=".yaml,.yml" hidden></div>
     <p class="field-hint" id="mechanism-status" role="status"></p>`;
@@ -319,7 +315,6 @@ function solverControls(config: Config): string {
       ${numeric(config, '炉壁保温传热系数', 'wallInsulationU', 'W/m²K', 0.5, 80, 0.5)}
     </div>
     ${select(config, 'FVM 辐射模式', 'radiationMode', [['default', '随求解维度自动'], ['surface', '面对面辐射 (3D)']])}
-    <p class="field-hint">面对面辐射假定气体透明，内壁温度取炉温设定值。使用在线 Python FVM。</p>
     <input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/><input type="hidden" name="kineticScaleModelVersion" value="${config.kineticScaleModelVersion}"/>`;
 
   return `${core}${advancedBlock('生产级 3D / OpenFOAM 参数', production, 'MPI / DOM / 张量 / 力学')}${advancedBlock('动力学标定、浮力与辐射', physics, '标定系数 / 3D 辐射')}`;
@@ -333,7 +328,6 @@ export function renderApp(config: Config): void {
           <span class="brand-mark">${icon('cube')}</span>
           <span>
             <strong>CVI Lab <span id="engine-badge" class="engine-badge">检测后端...</span></strong>
-            <small>碳毡多物理场增密实验室</small>
           </span>
         </div>
         <div class="top-actions">
@@ -348,7 +342,7 @@ export function renderApp(config: Config): void {
       <aside id="settings-panel" class="config-panel sidebar-panel" aria-labelledby="settings-heading">
         <div class="config-header">
           <div class="panel-heading">
-            <div><h2 id="settings-heading">工况配置</h2><small id="config-step-subtitle">1/4 · 配方、炉温与气氛工艺</small></div>
+            <div><h2 id="settings-heading">工况配置</h2></div>
             <div class="panel-actions">
               <button id="import" class="icon-button" type="button" title="导入工况" aria-label="导入工况">${icon('upload')}</button>
               <button id="export-config" class="icon-button" type="button" title="保存工况" aria-label="保存工况">${icon('download')}</button>
@@ -381,7 +375,6 @@ export function renderApp(config: Config): void {
         </form>
         <div class="panel-footer-note">
           <div id="config-summary-strip" class="config-summary-strip" aria-live="polite"></div>
-          <span>修改自动标为待重算 · Ctrl/⌘ + Enter 运行</span>
         </div>
       </aside>
 
@@ -397,7 +390,6 @@ export function renderApp(config: Config): void {
             <small id="scene-loading"></small>
           </div>
           <div id="probe-hud" class="probe-hud glass" hidden></div>
-          <span id="flow-route" class="flow-route"></span>
           <button id="open-spatial-editor" class="button compact-toggle spatial-shortcut" type="button">炉内布置</button>
         </div>
 
@@ -413,6 +405,7 @@ export function renderApp(config: Config): void {
             <button type="button" role="tab" data-view="deposition" aria-selected="false" title="Python FVM · 单位毡体积沉积质量速率">沉积</button>
           </div>
           <div class="viewer-actions">
+            <button id="toggle-copper" class="button compact-toggle is-active" type="button" aria-pressed="true" title="显示/隐藏铜管">${icon('coil')}<span>铜管</span></button>
             <button id="cutaway" class="icon-button" type="button" aria-label="切换炉膛剖切截面" title="切换炉膛剖切截面 (C)" aria-pressed="false">${icon('cut')}</button>
             <button id="reset-camera" class="icon-button" type="button" aria-label="重置视角" title="重置视角 (R)">${icon('reset')}</button>
             <button id="snapshot" class="icon-button" type="button" aria-label="导出高清 PNG" title="导出高清 PNG">${icon('download')}</button>
@@ -482,17 +475,10 @@ export function renderApp(config: Config): void {
             <div class="color-scale" id="legend-scale"></div>
             <div class="legend-ticks"><span id="legend-min">0.20</span><span id="legend-mid">1.05</span><span id="legend-max">1.90</span></div>
           </div>
-          <div class="scene-caption">
-            <span class="live-dot"></span>
-            <span id="scene-title"></span>
-            <span class="scene-caption-separator">·</span>
-            <span id="scene-status">尚未模拟</span>
-          </div>
           <div class="control-dock glass">
             <div class="run-command">
               <div class="run-copy">
-                <strong>耦合求解</strong>
-                <span id="calculation-status" role="status">结构已就绪 · 准备求解</span>
+                <span id="calculation-status" role="status">就绪</span>
               </div>
               <div class="progress-wrap" id="progress-wrap" hidden><div class="progress-fill" id="progress-fill"></div></div>
               <div class="run-actions">
@@ -520,10 +506,10 @@ export function renderApp(config: Config): void {
         </div>
 
         <section class="metrics" aria-label="当前时刻关键指标">
-          <article class="metric"><span>平均体积密度</span><div><strong id="metric-density">—</strong><small>g/cm³</small></div><p id="density-change">相对初始密度</p></article>
-          <article class="metric"><span>致密均匀性</span><div><strong id="metric-uniformity">—</strong><small>%</small></div><p>体积加权 · 1 − 变异系数</p></article>
-          <article class="metric"><span>累计沉积碳</span><div><strong id="metric-gain">—</strong><small>g</small></div><p id="mass-description">碳源消耗质量守恒</p></article>
-          <article class="metric"><span>剩余开孔率</span><div><strong id="metric-porosity">—</strong><small>%</small></div><p>纤维骨架密度按工况输入</p></article>
+          <article class="metric"><span>平均体积密度</span><div><strong id="metric-density">—</strong><small>g/cm³</small></div><p id="density-change"></p></article>
+          <article class="metric"><span>致密均匀性</span><div><strong id="metric-uniformity">—</strong><small>%</small></div></article>
+          <article class="metric"><span>累计沉积碳</span><div><strong id="metric-gain">—</strong><small>g</small></div><p id="mass-description"></p></article>
+          <article class="metric"><span>剩余开孔率</span><div><strong id="metric-porosity">—</strong><small>%</small></div></article>
         </section>
 
         <details class="diagnostics-details" open>
@@ -578,7 +564,6 @@ export function renderApp(config: Config): void {
         </div>
       </div>
       <div class="dialog-body jobs-dialog-body">
-        <p class="field-hint jobs-dialog-hint" id="jobs-dialog-hint">登录 Google 账号后提交后台任务，关闭浏览器后仍会在云端持续计算并保存结果。</p>
         <div id="jobs-list" class="jobs-list" aria-live="polite"></div>
       </div>
     </dialog>

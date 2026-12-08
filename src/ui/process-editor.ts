@@ -61,7 +61,6 @@ export function renderSchedule(host: HTMLElement, config: Config): void {
     </details>
     ${i > 0 ? `<details class="process-operations" ${segment.flip || segment.stripDepthMm ? 'open' : ''}>
       <summary>段前循环操作</summary>
-      <p class="field-hint">先去除指定深度内的沉积碳，再翻转对称装填。勾选「真实几何去壳」将同步削减外层边界。</p>
       <label class="field"><span>表层去积碳深度 (mm)</span><input type="number" step="any" data-segment-key="stripDepthMm" min="0" max="25" value="${segment.stripDepthMm}"></label>
       <div class="study-actions">
         <label><input type="checkbox" data-segment-key="flip" ${segment.flip ? 'checked' : ''}> 翻转碳毡</label>

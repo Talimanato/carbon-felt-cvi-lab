@@ -222,8 +222,7 @@ export class SpatialBlueprint {
         </div>
       </div>
       <div class="blueprint-footer">
-        <span class="blueprint-readout" data-blueprint-readout>点击或拖动炉内构件、进出口与测点</span>
-        <span class="blueprint-tip">5 mm 吸附 · Alt 1 mm · Shift 锁轴</span>
+        <span class="blueprint-readout" data-blueprint-readout title="5 mm 吸附 · Alt 1 mm · Shift 锁轴">点击或拖动炉内构件、进出口与测点</span>
       </div>`;
     this.xySvg = this.host.querySelector<SVGSVGElement>('svg[data-bp-svg="xy"]');
     this.xzSvg = this.host.querySelector<SVGSVGElement>('svg[data-bp-svg="xz"]');

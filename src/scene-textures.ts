@@ -70,7 +70,7 @@ export function colormapCssGradient(name: ColormapName): string {
 
 /** Realistic blackbody incandescent color for high-temperature furnace internals (650 °C .. 1400 °C). */
 export function temperatureToBlackbodyColor(tempC: number, out = new THREE.Color()): THREE.Color {
-  if (tempC < 520) return out.setRGB(0.08, 0.08, 0.09);
+  if (!Number.isFinite(tempC) || tempC < 520) return out.setRGB(0.08, 0.08, 0.09);
   const t = Math.max(0, Math.min(1, (tempC - 520) / 880));
   // Dark cherry red -> bright orange -> golden yellow -> incandescent white
   let r = 0;

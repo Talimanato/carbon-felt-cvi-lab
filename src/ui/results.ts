@@ -220,8 +220,7 @@ export function sweepPanel(sweep: SweepResult | null, state: SweepFormState): st
     p => `<option value="${escapeHtml(p.value)}" ${state.parameter === p.value ? 'selected' : ''}>${escapeHtml(p.label)} (${escapeHtml(p.unit)})</option>`,
   ).join('');
 
-  let bodyHtml =
-    '<p class="field-hint">配置参数范围并运行参数扫描，可生成密度–均匀性 Pareto 权衡前沿；点击结果行即可载入对应工况并在三维炉膛求解。</p>';
+  let bodyHtml = '';
 
   if (state.error) {
     bodyHtml = `<p class="form-error" role="alert">${escapeHtml(state.error)}</p>`;
@@ -336,7 +335,7 @@ export function calibrationPanel(result: CalibrationResult | null, state: Calibr
     `<option value="${value}" ${state.metric === value ? 'selected' : ''}>${label} (${unit})</option>`,
   ).join('');
 
-  let body = `<p class="field-hint">粘贴论文或实验数据，每行 <code>时间h,数值[,权重]</code>。系统会反演单一沉积动力学系数并给出残差；它不是通用动力学常数。</p>`;
+  let body = `<p class="field-hint">格式：每行 <code>时间h,数值[,权重]</code></p>`;
   if (state.error) {
     body = `<p class="form-error" role="alert">${escapeHtml(state.error)}</p>`;
   } else if (state.running) {

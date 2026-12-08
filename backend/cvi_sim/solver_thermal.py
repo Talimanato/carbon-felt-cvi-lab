@@ -399,15 +399,17 @@ def solve_thermal_3d(
         u_wall = float(config.wallInsulationU)
         t_wall_ext = t_amb_k
 
+    # Correct Cartesian staircased cylinder perimeter (4D -> pi*D) on lateral x/z wall faces
+    lat_corr = float(np.pi / 4.0)
     ua_wall = np.zeros((nz, ny, nx), dtype=np.float64)
-    ua_wall[:, :, :-1] += np.where((~out_mask[:, :, :-1]) & out_mask[:, :, 1:], u_wall * ax, 0.0)
-    ua_wall[:, :, 1:] += np.where((~out_mask[:, :, 1:]) & out_mask[:, :, :-1], u_wall * ax, 0.0)
-    ua_wall[:-1, :, :] += np.where((~out_mask[:-1, :, :]) & out_mask[1:, :, :], u_wall * az, 0.0)
-    ua_wall[1:, :, :] += np.where((~out_mask[1:, :, :]) & out_mask[:-1, :, :], u_wall * az, 0.0)
-    ua_wall[:, :, 0] += np.where((~out_mask[:, :, 0]) & (~grid.inlet_mask[:, :, 0]) & (~grid.outlet_mask[:, :, 0]), u_wall * ax, 0.0)
-    ua_wall[:, :, -1] += np.where((~out_mask[:, :, -1]) & (~grid.inlet_mask[:, :, -1]) & (~grid.outlet_mask[:, :, -1]), u_wall * ax, 0.0)
-    ua_wall[0, :, :] += np.where(~out_mask[0, :, :], u_wall * az, 0.0)
-    ua_wall[-1, :, :] += np.where(~out_mask[-1, :, :], u_wall * az, 0.0)
+    ua_wall[:, :, :-1] += np.where((~out_mask[:, :, :-1]) & out_mask[:, :, 1:], u_wall * ax * lat_corr, 0.0)
+    ua_wall[:, :, 1:] += np.where((~out_mask[:, :, 1:]) & out_mask[:, :, :-1], u_wall * ax * lat_corr, 0.0)
+    ua_wall[:-1, :, :] += np.where((~out_mask[:-1, :, :]) & out_mask[1:, :, :], u_wall * az * lat_corr, 0.0)
+    ua_wall[1:, :, :] += np.where((~out_mask[1:, :, :]) & out_mask[:-1, :, :], u_wall * az * lat_corr, 0.0)
+    ua_wall[:, :, 0] += np.where((~out_mask[:, :, 0]) & (~grid.inlet_mask[:, :, 0]) & (~grid.outlet_mask[:, :, 0]), u_wall * ax * lat_corr, 0.0)
+    ua_wall[:, :, -1] += np.where((~out_mask[:, :, -1]) & (~grid.inlet_mask[:, :, -1]) & (~grid.outlet_mask[:, :, -1]), u_wall * ax * lat_corr, 0.0)
+    ua_wall[0, :, :] += np.where(~out_mask[0, :, :], u_wall * az * lat_corr, 0.0)
+    ua_wall[-1, :, :] += np.where(~out_mask[-1, :, :], u_wall * az * lat_corr, 0.0)
     ua_wall[:, 0, :] += np.where((~out_mask[:, 0, :]) & (~grid.inlet_mask[:, 0, :]) & (~grid.outlet_mask[:, 0, :]), u_wall * ay, 0.0)
     ua_wall[:, -1, :] += np.where((~out_mask[:, -1, :]) & (~grid.inlet_mask[:, -1, :]) & (~grid.outlet_mask[:, -1, :]), u_wall * ay, 0.0)
 

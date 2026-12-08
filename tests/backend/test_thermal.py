@@ -56,3 +56,35 @@ def test_ecvi_produces_inverted_temperature_gradient_core_hotter_than_wall():
     # Core felt heated internally by Joule heat exceeds furnace liner setpoint
     felt_max = float(np.max(therm.temperature_k[grid.region == POROUS] - 273.15))
     assert felt_max > cfg.temperature + 5.0
+
+
+def test_3d_induction_conserves_susceptor_power_and_subcell_strip_succeeds():
+    from backend.cvi_sim.solver_coupled import run_simulation
+
+    ind_cfg = Config(
+        heatingMode="induction",
+        coilCurrent=350.0,
+        coilFrequency=20.0,
+        temperature=1080.0,
+        flow=8.0,
+        gridResolution="fast",
+        solverMode="3d",
+        macroSteps=2,
+        hours=10.0,
+    )
+    ind_res = run_simulation(ind_cfg)
+    assert ind_res["diagnostics"]["emPowerKw"] > 9.0
+    assert ind_res["diagnostics"]["feltMeanTempC"] > 550.0
+
+    flip_cfg = Config(
+        hours=40.0,
+        gridResolution="fast",
+        solverMode="3d",
+        macroSteps=2,
+        schedule=[
+            {"hours": 20.0, "temperature": 1050.0, "pressure": 10.0, "flow": 15.0, "ramp": False, "flip": False, "stripDepthMm": 0.0},
+            {"hours": 20.0, "temperature": 1050.0, "pressure": 10.0, "flow": 15.0, "ramp": False, "flip": True, "stripDepthMm": 2.0},
+        ],
+    )
+    flip_res = run_simulation(flip_cfg)
+    assert flip_res["diagnostics"]["stageOperations"][0]["removedG"] > 0.0
