@@ -339,6 +339,8 @@ export function renderApp(config: Config): void {
         <div class="top-actions">
           <button class="button" id="toggle-settings" type="button" aria-controls="settings-panel" aria-expanded="true">${icon('settings')}<span>工况</span></button>
           <button class="button" id="toggle-results" type="button" aria-controls="results-panel" aria-expanded="false">${icon('chart')}<span>结果</span></button>
+          <button class="button" id="open-jobs" type="button" title="查看后台仿真任务与历史结果">${icon('jobs')}<span>任务</span><span id="jobs-badge" class="jobs-badge" hidden>0</span></button>
+          <div id="auth-slot" class="auth-slot"></div>
           <button class="icon-button" id="model-info" type="button" aria-label="机理说明" title="多物理场耦合方程说明">${icon('info')}</button>
         </div>
       </header>
@@ -564,7 +566,24 @@ export function renderApp(config: Config): void {
     <input type="file" id="file-input" accept=".json,application/json" hidden />
     <div id="toast" class="toast" role="status" hidden></div>
 
-    <dialog id="info-dialog" aria-labelledby="model-heading">
+    <dialog id="jobs-dialog" closedby="any" aria-labelledby="jobs-heading">
+      <div class="dialog-heading">
+        <div class="jobs-dialog-title">
+          <h1 id="jobs-heading">我的后台任务</h1>
+          <span id="jobs-mode-badge" class="engine-badge">检测中...</span>
+        </div>
+        <div class="panel-actions">
+          <button id="refresh-jobs" class="text-button" type="button">刷新</button>
+          <button id="close-jobs-dialog" class="icon-button" type="button" aria-label="关闭任务列表">${icon('close')}</button>
+        </div>
+      </div>
+      <div class="dialog-body jobs-dialog-body">
+        <p class="field-hint jobs-dialog-hint" id="jobs-dialog-hint">登录 Google 账号后提交后台任务，关闭浏览器后仍会在云端持续计算并保存结果。</p>
+        <div id="jobs-list" class="jobs-list" aria-live="polite"></div>
+      </div>
+    </dialog>
+
+    <dialog id="info-dialog" closedby="any" aria-labelledby="model-heading">
       <div class="dialog-heading">
         <h2 id="model-heading">多物理场双向耦合机理与单位体系</h2>
         <button id="close-dialog" class="icon-button" type="button" aria-label="关闭说明">${icon('close')}</button>

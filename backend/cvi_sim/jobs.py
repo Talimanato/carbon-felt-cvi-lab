@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 class Job:
     arrangement: list[ArrangementObject] | None = None
     id: str = field(default_factory=lambda: uuid4().hex)
+    user_id: str = "anonymous"
+    kind: str = "simulate"
+    title: str = ""
+    actor: str = "anonymous"
     cancel: Event = field(default_factory=Event)
     state: Literal["queued", "running", "cancelling", "cancelled", "failed", "complete"] = "queued"
     progress: dict[str, Any] | None = None
@@ -44,17 +48,40 @@ class JobRegistry:
         for job_id in completed_ids[:-4]:
             del self.jobs[job_id]
 
-    def submit(self, runtime: SimulationRuntime, request: SimulationRequest) -> str | None:
+    def submit(
+        self,
+        runtime: SimulationRuntime,
+        request: SimulationRequest,
+        *,
+        user_id: str = "anonymous",
+        actor: str = "anonymous",
+        title: str = "",
+    ) -> str | None:
         def simulate(job: Job, on_progress: Callable[[dict], None]) -> dict[str, Any]:
             result, _ = runtime.run_cached_simulation(request.config, request.arrangement, on_progress, job.cancel)
             return result
 
-        return self._submit(runtime, Job(arrangement=request.arrangement), simulate)
+        return self._submit(
+            runtime,
+            Job(arrangement=request.arrangement, user_id=user_id, kind="simulate", title=title, actor=actor),
+            simulate,
+        )
 
     def submit_study(
-        self, runtime: SimulationRuntime, study: Callable[[Event], dict[str, Any]]
+        self,
+        runtime: SimulationRuntime,
+        study: Callable[[Event], dict[str, Any]],
+        *,
+        user_id: str = "anonymous",
+        actor: str = "anonymous",
+        kind: str = "study",
+        title: str = "",
     ) -> str | None:
-        return self._submit(runtime, Job(), lambda job, _: study(job.cancel))
+        return self._submit(
+            runtime,
+            Job(user_id=user_id, kind=kind, title=title, actor=actor),
+            lambda job, _: study(job.cancel),
+        )
 
     def _submit(
         self, runtime: SimulationRuntime, job: Job, work: Callable[[Job, Callable[[dict], None]], dict[str, Any]]
@@ -65,7 +92,14 @@ class JobRegistry:
             self.prune()
             self.jobs[job.id] = job
         try:
-            get_platform_store().upsert_job(job.id, "queued")
+            get_platform_store().upsert_job(
+                job.id,
+                "queued",
+                actor=job.actor,
+                user_id=job.user_id,
+                kind=job.kind,
+                title=job.title,
+            )
         except Exception:
             pass
         try:
@@ -126,11 +160,21 @@ class JobRegistry:
             runtime.mark_active(-1)
             runtime.release_slot()
 
-    def snapshot(self, job_id: str, include_result: bool = False, cancel: bool = False) -> dict[str, Any] | None:
+    def snapshot(
+        self,
+        job_id: str,
+        include_result: bool = False,
+        cancel: bool = False,
+        *,
+        requester_id: str | None = None,
+        is_admin: bool = False,
+    ) -> dict[str, Any] | None:
         with self.lock:
             self.prune()
             job = self.jobs.get(job_id)
             if job is None:
+                return None
+            if requester_id and not is_admin and requester_id != "anonymous" and job.user_id not in (requester_id, "anonymous"):
                 return None
             if cancel and job.state in ("queued", "running"):
                 job.cancel.set()

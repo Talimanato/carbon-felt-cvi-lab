@@ -15,9 +15,27 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+import os
+import urllib.parse
 
+from .cvi_sim.auth import (
+    OAUTH_STATE_COOKIE_NAME,
+    OAUTH_STATE_TTL_SEC,
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_SEC,
+    AuthUser,
+    auth_required_for_compute,
+    build_google_authorize_url,
+    check_rate_limit,
+    create_session_cookie_value,
+    exchange_google_code,
+    google_oauth_configured,
+    require_compute_user,
+    resolve_request_user,
+    user_max_concurrent_jobs,
+)
 from .cvi_sim.benchmarks import BenchmarkRunRequest, CONTEXTUAL_PAPER_DATA, QUANTITATIVE_BENCHMARKS, run_quantitative_benchmarks
 from .cvi_sim.calibration import LITERATURE_ENVELOPES, CalibrationRequest, MultiCalibrationRequest, fit_kinetic_scale, fit_multi_parameters
 from .cvi_sim.config import SimulationRequest, SweepRequest
@@ -28,8 +46,10 @@ from .cvi_sim.mechanics import analyze_thermo_mechanics
 from .cvi_sim.mechanism import GasMechanism, MechanismRequest
 from .cvi_sim.openfoam_engine import create_openfoam_case_archive, detect_openfoam_runtime
 from .cvi_sim.optimizer import OptimizationRequest, run_multi_objective_optimization
-from .cvi_sim.persistence import get_platform_store, is_vercel_runtime
+from .cvi_sim.persistence import VercelBlobAdapter, get_platform_store, is_vercel_runtime
+from .cvi_sim.queue_jobs import enqueue_durable_job, queue_mode_enabled, summarize_job_title
 from .cvi_sim.runtime import (
+    CapacityExceededError,
     RuntimeSettings,
     SimulationCancelledError,
     SimulationRuntime,
@@ -162,7 +182,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_settings.cors_origins,
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
@@ -209,9 +229,127 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     )
 
 
+def _public_origin(request: Request) -> str:
+    explicit = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host}"
+
+
+def _is_https_request(request: Request) -> bool:
+    return _public_origin(request).startswith("https://")
+
+
+def _client_rate_key(request: Request, user: AuthUser) -> str:
+    if user.id != "anonymous":
+        return f"u:{user.id}"
+    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    host = fwd or (request.client.host if request.client else "unknown")
+    return f"ip:{host}"
+
+
+def _require_compute_access(request: Request) -> AuthUser:
+    try:
+        user = require_compute_user(request.headers, request.cookies)
+        check_rate_limit(_client_rate_key(request, user))
+        return user
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.get("/api/auth/me", summary="Inspect current Google OAuth / session authentication state")
+def auth_me(request: Request) -> dict[str, Any]:
+    user = resolve_request_user(request.headers, request.cookies)
+    return {
+        "authRequired": auth_required_for_compute(),
+        "googleConfigured": google_oauth_configured(),
+        "authenticated": user is not None,
+        "user": user.to_public_dict() if user is not None else None,
+    }
+
+
+@app.get("/api/auth/google/login", summary="Initiate direct Google OAuth 2.0 PKCE sign-in")
+def auth_google_login(request: Request, next: str = "/") -> RedirectResponse:
+    redirect_uri = f"{_public_origin(request)}/api/auth/google/callback"
+    try:
+        authorize_url, state_cookie = build_google_authorize_url(redirect_uri, next_path=next)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    resp = RedirectResponse(url=authorize_url, status_code=302)
+    resp.set_cookie(
+        key=OAUTH_STATE_COOKIE_NAME,
+        value=state_cookie,
+        max_age=OAUTH_STATE_TTL_SEC,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        path="/",
+    )
+    return resp
+
+
+@app.get("/api/auth/google/callback", summary="Complete Google OAuth 2.0 callback and issue signed session cookie")
+def auth_google_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+) -> RedirectResponse:
+    if error:
+        msg = urllib.parse.quote("Google 登录已取消或被拒绝")
+        return RedirectResponse(url=f"/?auth_error={msg}", status_code=302)
+    state_cookie = request.cookies.get(OAUTH_STATE_COOKIE_NAME, "")
+    redirect_uri = f"{_public_origin(request)}/api/auth/google/callback"
+    try:
+        user, next_path = exchange_google_code(code, state, state_cookie, redirect_uri)
+    except AuthError as exc:
+        msg = urllib.parse.quote(exc.detail)
+        resp = RedirectResponse(url=f"/?auth_error={msg}", status_code=302)
+        resp.delete_cookie(OAUTH_STATE_COOKIE_NAME, path="/")
+        return resp
+
+    try:
+        get_platform_store().upsert_user(user.id, user.email, user.name, user.picture, user.role)
+    except Exception:
+        logger.exception("Failed to persist user profile uid=%s", user.id)
+
+    resp = RedirectResponse(url=next_path, status_code=302)
+    resp.delete_cookie(OAUTH_STATE_COOKIE_NAME, path="/")
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=create_session_cookie_value(user),
+        max_age=SESSION_TTL_SEC,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        path="/",
+    )
+    return resp
+
+
+@app.post("/api/auth/logout", summary="Clear current session cookie")
+def auth_logout() -> JSONResponse:
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return resp
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return get_runtime().health_payload()
+    payload = get_runtime().health_payload()
+    store = get_platform_store()
+    payload.update(
+        {
+            "authRequired": auth_required_for_compute(),
+            "googleConfigured": google_oauth_configured(),
+            "storageMode": store.mode,
+            "blobEnabled": VercelBlobAdapter().enabled,
+            "queueMode": "vercel-queue" if queue_mode_enabled() else "local",
+        }
+    )
+    return payload
 
 
 @app.get("/api/metrics")
@@ -220,6 +358,7 @@ def metrics() -> dict[str, Any]:
 
 
 async def _execute_study(request: Request, run) -> dict[str, Any]:
+    _require_compute_access(request)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端研究队列已满，请稍后重试")
@@ -258,26 +397,84 @@ async def uncertainty_endpoint(request: Request, req: UncertaintyRequest) -> dic
     return await _execute_study(request, lambda _, cancel: run_uncertainty(req, cancel))
 
 
-def _queued_job(job_id: str | None) -> JSONResponse:
+def _queued_job(job_id: str | None, mode: str = "local") -> JSONResponse:
     if job_id is None:
         raise HTTPException(status_code=429, detail="后台作业队列已满")
-    return JSONResponse({"id": job_id}, status_code=202, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"id": job_id, "mode": mode}, status_code=202, headers={"Cache-Control": "no-store"})
 
 
-@app.post("/api/jobs", status_code=202, summary="Queue a background simulation on a single server")
-def submit_job(req: SimulationRequest) -> JSONResponse:
-    return _queued_job(_jobs.submit(get_runtime(), req))
+async def _submit_durable_or_local(
+    request: Request,
+    kind: str,
+    payload: dict[str, Any],
+    local_submit,
+) -> JSONResponse:
+    user = _require_compute_access(request)
+    if queue_mode_enabled():
+        try:
+            job_id = await enqueue_durable_job(user, kind, payload)
+        except CapacityExceededError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        return _queued_job(job_id, mode="vercel-queue")
+
+    if user.id != "anonymous" and user.role != "admin":
+        active = get_platform_store().count_active_jobs(user.id)
+        if active >= user_max_concurrent_jobs():
+            raise HTTPException(status_code=429, detail="您当前已有正在运行的后台任务，请等待完成或中止后再提交")
+    title = summarize_job_title(kind, payload)
+    job_id = local_submit(user, title)
+    return _queued_job(job_id, mode="local")
+
+
+@app.post("/api/jobs", status_code=202, summary="Queue a background simulation")
+async def submit_job(request: Request, req: SimulationRequest) -> JSONResponse:
+    return await _submit_durable_or_local(
+        request,
+        "simulate",
+        req.model_dump(),
+        lambda user, title: _jobs.submit(
+            get_runtime(),
+            req,
+            user_id=user.id,
+            actor=user.email or user.name or user.id,
+            title=title,
+        ),
+    )
 
 
 @app.post("/api/jobs/mesh-study", status_code=202, summary="Queue a background grid study")
-def submit_mesh_study(req: SimulationRequest) -> JSONResponse:
+async def submit_mesh_study(request: Request, req: SimulationRequest) -> JSONResponse:
     runtime = get_runtime()
-    return _queued_job(_jobs.submit_study(runtime, lambda cancel: run_mesh_study(req, runtime, cancel)))
+    return await _submit_durable_or_local(
+        request,
+        "mesh-study",
+        req.model_dump(),
+        lambda user, title: _jobs.submit_study(
+            runtime,
+            lambda cancel: run_mesh_study(req, runtime, cancel),
+            user_id=user.id,
+            actor=user.email or user.name or user.id,
+            kind="mesh-study",
+            title=title,
+        ),
+    )
 
 
 @app.post("/api/jobs/uncertainty", status_code=202, summary="Queue a background uncertainty study")
-def submit_uncertainty(req: UncertaintyRequest) -> JSONResponse:
-    return _queued_job(_jobs.submit_study(get_runtime(), lambda cancel: run_uncertainty(req, cancel)))
+async def submit_uncertainty(request: Request, req: UncertaintyRequest) -> JSONResponse:
+    return await _submit_durable_or_local(
+        request,
+        "uncertainty",
+        req.model_dump(),
+        lambda user, title: _jobs.submit_study(
+            get_runtime(),
+            lambda cancel: run_uncertainty(req, cancel),
+            user_id=user.id,
+            actor=user.email or user.name or user.id,
+            kind="uncertainty",
+            title=title,
+        ),
+    )
 
 
 @app.post("/api/mechanism/check", summary="Check an inline Cantera YAML gas mechanism")
@@ -290,23 +487,90 @@ def check_mechanism(req: MechanismRequest) -> dict[str, Any]:
 
 
 @app.get("/api/jobs/{job_id}", summary="Get progress or retrieve a finished job")
-def get_job(job_id: str, result: bool = False) -> JSONResponse:
-    snapshot = _jobs.snapshot(job_id, include_result=result)
-    if snapshot is None:
+def get_job(request: Request, job_id: str, result: bool = False) -> Response:
+    user = resolve_request_user(request.headers, request.cookies)
+    if auth_required_for_compute() and user is None:
+        raise HTTPException(status_code=401, detail="请先登录后查看后台作业")
+    req_uid = user.id if user is not None else "anonymous"
+    is_admin = bool(user is not None and user.role == "admin")
+
+    snapshot = _jobs.snapshot(job_id, include_result=result, requester_id=req_uid, is_admin=is_admin)
+    if snapshot is not None:
+        return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
+
+    record = get_platform_store().get_job(job_id, include_result=result)
+    if record is None:
         raise HTTPException(status_code=404, detail="作业已过期或不存在")
-    return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
+    if req_uid != "anonymous" and not is_admin and record["userId"] not in (req_uid, "anonymous"):
+        raise HTTPException(status_code=403, detail="无权访问其他用户的仿真任务")
+
+    base = {
+        "id": record["id"],
+        "kind": record["kind"],
+        "title": record["title"],
+        "state": record["state"],
+        "progress": record["progress"],
+        "error": record["error"],
+        "hasResult": record["hasResult"],
+    }
+    if result and record["state"] == "complete":
+        bundle: dict[str, Any] | None = None
+        if record.get("resultBlobUrl"):
+            try:
+                raw_bytes = VercelBlobAdapter().get_json_gz_bytes(
+                    str(record["resultBlobUrl"]),
+                    access=record.get("resultBlobAccess"),
+                )
+                bundle = json.loads(raw_bytes.decode("utf-8"))
+            except Exception as exc:
+                logger.exception("Failed to read Blob result for job=%s", job_id)
+                raise HTTPException(status_code=502, detail=f"读取云端结果文件失败: {exc}") from exc
+        elif record.get("resultJson"):
+            bundle = json.loads(str(record["resultJson"]))
+        if bundle is not None:
+            base["result"] = bundle.get("result")
+            if bundle.get("arrangement") is not None:
+                base["arrangement"] = bundle.get("arrangement")
+        encoded = json.dumps(base, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+        def _chunks():
+            step = 65536
+            for idx in range(0, len(encoded), step):
+                yield encoded[idx : idx + step]
+
+        return StreamingResponse(
+            _chunks(),
+            media_type="application/json",
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(base, headers={"Cache-Control": "no-store"})
 
 
 @app.delete("/api/jobs/{job_id}", status_code=202, summary="Request cancellation of a background simulation")
-def cancel_job(job_id: str) -> JSONResponse:
-    snapshot = _jobs.snapshot(job_id, cancel=True)
-    if snapshot is None:
+def cancel_job(request: Request, job_id: str) -> JSONResponse:
+    user = _require_compute_access(request)
+    is_admin = user.role == "admin"
+    snapshot = _jobs.snapshot(job_id, cancel=True, requester_id=user.id, is_admin=is_admin)
+    record = get_platform_store().get_job(job_id)
+    if snapshot is None and record is None:
         raise HTTPException(status_code=404, detail="作业已过期或不存在")
-    return JSONResponse(snapshot, status_code=202, headers={"Cache-Control": "no-store"})
+    if record is not None and user.id != "anonymous" and not is_admin and record["userId"] not in (user.id, "anonymous"):
+        raise HTTPException(status_code=403, detail="无权中止其他用户的仿真任务")
+    if record is not None:
+        updated = get_platform_store().request_cancel_job(job_id)
+        if snapshot is None and updated is not None:
+            snapshot = {
+                "id": updated["id"],
+                "state": updated["state"],
+                "progress": updated["progress"],
+                "error": updated["error"],
+            }
+    return JSONResponse(snapshot or {"id": job_id, "state": "cancelling"}, status_code=202, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/simulate")
-async def simulate_endpoint(req: SimulationRequest) -> JSONResponse:
+async def simulate_endpoint(request: Request, req: SimulationRequest) -> JSONResponse:
+    _require_compute_access(request)
     rt = get_runtime()
     _, cached = rt.check_cache(req.config, req.arrangement)
     if cached is not None:
@@ -345,6 +609,7 @@ async def simulate_endpoint(req: SimulationRequest) -> JSONResponse:
 
 @app.post("/api/simulate/stream")
 async def simulate_stream_endpoint(request: Request, req: SimulationRequest) -> StreamingResponse:
+    _require_compute_access(request)
     rt = get_runtime()
     _, cached = rt.check_cache(req.config, req.arrangement)
     if cached is not None:
@@ -457,7 +722,8 @@ def literature_benchmarks() -> dict[str, Any]:
 
 
 @app.post("/api/validation/run")
-async def validation_run_endpoint(req: BenchmarkRunRequest) -> dict[str, Any]:
+async def validation_run_endpoint(request: Request, req: BenchmarkRunRequest) -> dict[str, Any]:
+    _require_compute_access(request)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端验证队列已满，请稍后重试")
@@ -480,7 +746,8 @@ async def validation_run_endpoint(req: BenchmarkRunRequest) -> dict[str, Any]:
 
 
 @app.post("/api/calibrate")
-async def calibrate_endpoint(req: CalibrationRequest) -> dict[str, Any]:
+async def calibrate_endpoint(request: Request, req: CalibrationRequest) -> dict[str, Any]:
+    _require_compute_access(request)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端标定队列已满，请稍后重试")
@@ -509,7 +776,8 @@ async def calibrate_endpoint(req: CalibrationRequest) -> dict[str, Any]:
 
 
 @app.post("/api/sweep")
-async def sweep_endpoint(req: SweepRequest) -> dict[str, Any]:
+async def sweep_endpoint(request: Request, req: SweepRequest) -> dict[str, Any]:
+    _require_compute_access(request)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端仿真队列已满，请稍后重试")
@@ -547,6 +815,7 @@ async def sweep_endpoint(req: SweepRequest) -> dict[str, Any]:
 
 @app.post("/api/sweep/stream")
 async def sweep_stream_endpoint(request: Request, req: SweepRequest) -> StreamingResponse:
+    _require_compute_access(request)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端仿真队列已满，请稍后重试")
@@ -621,7 +890,8 @@ def openfoam_status() -> dict[str, Any]:
 
 
 @app.post("/api/openfoam/export-case", summary="Export a runnable OpenFOAM v2406 + Cantera case tarball")
-def export_openfoam_case_endpoint(req: SimulationRequest) -> Response:
+def export_openfoam_case_endpoint(request: Request, req: SimulationRequest) -> Response:
+    _require_compute_access(request)
     payload = create_openfoam_case_archive(req.config, req.arrangement)
     filename = f"cvi-openfoam-{req.config.layout}-{int(req.config.temperature)}C.tar.gz"
     return Response(
@@ -717,22 +987,30 @@ async def optimize_endpoint(request: Request, req: OptimizationRequest) -> dict[
 
 
 @app.post("/api/jobs/optimize", status_code=202, summary="Queue background multi-objective Pareto optimization")
-def submit_optimize_job(req: OptimizationRequest) -> JSONResponse:
+async def submit_optimize_job(request: Request, req: OptimizationRequest) -> JSONResponse:
     runtime = get_runtime()
-    return _queued_job(
-        _jobs.submit_study(
+    return await _submit_durable_or_local(
+        request,
+        "optimize",
+        req.model_dump(),
+        lambda user, title: _jobs.submit_study(
             runtime,
             lambda cancel: run_multi_objective_optimization(
                 req,
                 sim_runner=lambda cfg, arr, ce: runtime.run_cached_simulation(cfg, arr, cancel_event=ce)[0],
                 cancel_event=cancel,
             ),
-        )
+            user_id=user.id,
+            actor=user.email or user.name or user.id,
+            kind="optimize",
+            title=title,
+        ),
     )
 
 
 @app.post("/api/twin/parse-plc", summary="Parse industrial furnace PLC CSV into process segments")
-def twin_parse_plc(req: PlcParseRequest) -> dict[str, Any]:
+def twin_parse_plc(request: Request, req: PlcParseRequest) -> dict[str, Any]:
+    _require_compute_access(request)
     try:
         return parse_plc_csv(req.csvText, max_segments=req.maxSegments)
     except ValueError as exc:
@@ -757,7 +1035,8 @@ def twin_list_runs(limit: int = 50) -> dict[str, Any]:
 
 
 @app.delete("/api/twin/runs/{run_id}", summary="Delete an archived digital twin furnace run")
-def twin_delete_run(run_id: str) -> dict[str, Any]:
+def twin_delete_run(request: Request, run_id: str) -> dict[str, Any]:
+    _require_compute_access(request)
     deleted = get_twin_store().delete_run(run_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="炉次记录不存在")
@@ -778,11 +1057,13 @@ async def calibrate_multi_endpoint(request: Request, req: MultiCalibrationReques
 
 @app.get("/api/jobs", summary="List persisted background simulation jobs")
 def list_persisted_jobs(request: Request, limit: int = 50) -> dict[str, Any]:
-    try:
-        authorize_request(request.headers, min_role="viewer")
-    except AuthError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    return {"jobs": get_platform_store().list_jobs(limit=limit)}
+    user = resolve_request_user(request.headers, request.cookies)
+    if auth_required_for_compute() and user is None:
+        raise HTTPException(status_code=401, detail="请先使用 Google 账号登录后查看任务列表")
+    filter_uid = None
+    if user is not None and user.role != "admin" and user.id != "anonymous":
+        filter_uid = user.id
+    return {"jobs": get_platform_store().list_jobs(limit=limit, user_id=filter_uid)}
 
 
 @app.get("/api/metrics/prometheus", summary="Prometheus exposition metrics for runtime observability")

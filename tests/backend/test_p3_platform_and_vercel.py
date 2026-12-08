@@ -14,6 +14,16 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from backend.cvi_sim.auth import (
+    AuthUser,
+    SESSION_COOKIE_NAME,
+    build_google_authorize_url,
+    create_session_cookie_value,
+    require_compute_user,
+    sanitize_next_path,
+    sign_token,
+    verify_token,
+)
 from backend.cvi_sim.persistence import (
     PlatformStore,
     VercelBlobAdapter,
@@ -134,17 +144,80 @@ class TestP3PlatformAndVercel(unittest.TestCase):
         self.assertEqual(cfg["functions"]["api/index.py"]["maxDuration"], 300)
         self.assertTrue(
             any(
-                r.get("source") == "/api/(.*)" and r.get("destination") == "/api/index.py"
+                str(r.get("source", "")).startswith("/api/") and r.get("destination") == "/api/index.py"
                 for r in cfg.get("rewrites", [])
             )
         )
         # Ensure root Dockerfile.vercel does not hijack Vite + Python auto-detection
         self.assertFalse((Path(ROOT) / "Dockerfile.vercel").exists())
         self.assertTrue((Path(ROOT) / "docker" / "Dockerfile.vercel-container").exists())
-        # Ensure pyproject.toml declares lean Python dependencies for Vercel uv builder
+        # Ensure pyproject.toml declares lean Python dependencies + Neon/Blob/Queue SDKs
         pyproject_text = (Path(ROOT) / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn("fastapi", pyproject_text)
         self.assertIn("scipy", pyproject_text)
+        self.assertIn("psycopg[binary]", pyproject_text)
+        self.assertIn("vercel-blob", pyproject_text)
+        self.assertIn("vercel-queue", pyproject_text)
+        # Ensure queue worker trigger is registered cleanly
+        self.assertIn("api/queue_worker.py", cfg["functions"])
+        triggers = cfg["functions"]["api/queue_worker.py"].get("experimentalTriggers", [])
+        self.assertTrue(any(t.get("type") == "queue/v2beta" and t.get("topic") == "cvi-jobs" for t in triggers))
+
+    def test_google_oauth_signing_pkce_and_compute_guard(self) -> None:
+        tok = sign_token({"uid": "google:123", "exp": 9999999999}, secret="test-secret")
+        parsed = verify_token(tok, secret="test-secret")
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["uid"], "google:123")
+        # Tampered token rejected
+        self.assertIsNone(verify_token(tok[:-2] + "xx", secret="test-secret"))
+        # Expired token rejected
+        expired = sign_token({"uid": "google:123", "exp": 1}, secret="test-secret")
+        self.assertIsNone(verify_token(expired, secret="test-secret"))
+
+        # Next-path open-redirect sanitization
+        self.assertEqual(sanitize_next_path("/dashboard?tab=1"), "/dashboard?tab=1")
+        self.assertEqual(sanitize_next_path("//evil.com"), "/")
+        self.assertEqual(sanitize_next_path("https://evil.com"), "/")
+
+        env = {
+            "GOOGLE_CLIENT_ID": "cid-123.apps.googleusercontent.com",
+            "GOOGLE_CLIENT_SECRET": "csec-xyz",
+            "AUTH_SESSION_SECRET": "unit-test-session-secret-0123456789",
+            "CVI_REQUIRE_AUTH": "true",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            url, state_cookie = build_google_authorize_url("https://example.com/api/auth/google/callback", "/run")
+            self.assertIn("accounts.google.com/o/oauth2/v2/auth", url)
+            self.assertIn("code_challenge_method=S256", url)
+            self.assertIsNotNone(verify_token(state_cookie))
+
+            # Unauthenticated compute request raises 401
+            with self.assertRaises(AuthError) as ctx:
+                require_compute_user({}, {})
+            self.assertEqual(ctx.exception.status_code, 401)
+
+            # Valid signed session cookie passes compute guard
+            user = AuthUser(id="google:42", email="eng@example.com", name="Eng", picture="", role="engineer")
+            cookie_val = create_session_cookie_value(user)
+            resolved = require_compute_user({}, {SESSION_COOKIE_NAME: cookie_val})
+            self.assertEqual(resolved.id, "google:42")
+            self.assertEqual(resolved.email, "eng@example.com")
+
+    def test_platform_store_user_isolation_and_cancel_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = PlatformStore(db_path=Path(tmpdir) / "durable.db")
+            store.upsert_user("google:u1", "u1@example.com", "User 1", "", "engineer")
+            store.create_job("j1", user_id="google:u1", kind="simulate", title="T1", actor="u1@example.com", payload={"a": 1})
+            store.create_job("j2", user_id="google:u2", kind="simulate", title="T2", actor="u2@example.com", payload={"a": 2})
+
+            self.assertEqual(store.count_active_jobs("google:u1"), 1)
+            u1_jobs = store.list_jobs(user_id="google:u1")
+            self.assertEqual([j["id"] for j in u1_jobs], ["j1"])
+
+            self.assertFalse(store.is_cancel_requested("j1"))
+            store.request_cancel_job("j1")
+            self.assertTrue(store.is_cancel_requested("j1"))
 
 
 if __name__ == "__main__":

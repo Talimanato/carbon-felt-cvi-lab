@@ -34,6 +34,11 @@ export interface BackendHealthStatus {
   version?: string;
   activeJobs?: number;
   cacheHits?: number;
+  authRequired?: boolean;
+  googleConfigured?: boolean;
+  storageMode?: string;
+  blobEnabled?: boolean;
+  queueMode?: string;
   openfoam?: {
     available: boolean;
     mode: 'native' | 'docker' | 'unavailable';
@@ -41,6 +46,36 @@ export interface BackendHealthStatus {
     binary?: string | null;
     message?: string;
   };
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  picture: string;
+  role: string;
+}
+
+export interface AuthStatus {
+  authRequired: boolean;
+  googleConfigured: boolean;
+  authenticated: boolean;
+  user: AuthUser | null;
+}
+
+export interface PersistedJobSummary {
+  id: string;
+  userId?: string;
+  kind: string;
+  title: string;
+  state: 'queued' | 'running' | 'cancelling' | 'cancelled' | 'failed' | 'complete';
+  actor?: string;
+  progress: SimulationProgress | null;
+  hasResult?: boolean;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+  finishedAt?: number | null;
 }
 
 let requestId = 0;
@@ -283,10 +318,59 @@ export async function checkBackendHealth(): Promise<BackendHealthStatus> {
       version: data?.version,
       activeJobs: typeof data?.activeJobs === 'number' ? data.activeJobs : undefined,
       cacheHits: typeof data?.cache?.hits === 'number' ? data.cache.hits : undefined,
+      authRequired: Boolean(data?.authRequired),
+      googleConfigured: Boolean(data?.googleConfigured),
+      storageMode: typeof data?.storageMode === 'string' ? data.storageMode : undefined,
+      blobEnabled: Boolean(data?.blobEnabled),
+      queueMode: typeof data?.queueMode === 'string' ? data.queueMode : undefined,
     };
   } catch {
     return { online: false };
   }
+}
+
+export async function fetchAuthStatus(): Promise<AuthStatus> {
+  if (typeof window === 'undefined' || window.location.protocol === 'file:') {
+    return { authRequired: false, googleConfigured: false, authenticated: false, user: null };
+  }
+  try {
+    const resp = await fetch('/api/auth/me', { credentials: 'same-origin' });
+    if (!resp.ok) return { authRequired: false, googleConfigured: false, authenticated: false, user: null };
+    const data = await resp.json();
+    return {
+      authRequired: Boolean(data?.authRequired),
+      googleConfigured: Boolean(data?.googleConfigured),
+      authenticated: Boolean(data?.authenticated),
+      user: data?.user ?? null,
+    };
+  } catch {
+    return { authRequired: false, googleConfigured: false, authenticated: false, user: null };
+  }
+}
+
+export async function logoutUser(): Promise<void> {
+  await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+}
+
+export async function listBackgroundJobs(limit = 30): Promise<PersistedJobSummary[]> {
+  const data = await requestStudy<{ jobs?: PersistedJobSummary[] }>(`/api/jobs?limit=${limit}`);
+  return Array.isArray(data.jobs) ? data.jobs : [];
+}
+
+export async function fetchBackgroundJobResult(
+  jobId: string,
+): Promise<{ simulation: Simulation; arrangement: ArrangementObject[] | null }> {
+  const data = await requestStudy<JobStatus<unknown>>(`/api/jobs/${encodeURIComponent(jobId)}?result=true`);
+  if (data.result == null) throw new Error('该后台作业尚未生成可加载的仿真结果');
+  return { simulation: hydrateBackendSimulation(data.result), arrangement: data.arrangement ?? null };
+}
+
+export async function cancelBackgroundJob(jobId: string): Promise<void> {
+  const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  if (!resp.ok) throw await parseApiError(resp, '中止后台任务失败');
 }
 
 export function calculateWorker(
@@ -306,7 +390,7 @@ function isUnreachableStatus(status: number): boolean {
 }
 
 function isDirectApiErrorStatus(status: number): boolean {
-  return status === 400 || status === 422 || status === 429 || status === 500;
+  return status === 400 || status === 401 || status === 403 || status === 422 || status === 429 || status === 500;
 }
 
 function isProxyTransportFailure(resp: Response): boolean {

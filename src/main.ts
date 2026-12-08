@@ -49,7 +49,25 @@ import {
   updateArrangementForPreset,
   verticalSizeOf,
 } from './physics/arrangement-edit';
-import { calculate, calculateBackground, checkBackendHealth, exportOpenFoamCase, requestStudy, runCalibration, runLiteratureValidation, runSweep } from './simulation-client';
+import {
+  ApiError,
+  calculate,
+  calculateBackground,
+  cancelBackgroundJob,
+  checkBackendHealth,
+  exportOpenFoamCase,
+  fetchAuthStatus,
+  fetchBackgroundJobResult,
+  listBackgroundJobs,
+  logoutUser,
+  requestStudy,
+  runCalibration,
+  runLiteratureValidation,
+  runSweep,
+  type AuthStatus,
+  type BackendHealthStatus,
+  type PersistedJobSummary,
+} from './simulation-client';
 import { icon, element, escapeHtml } from './ui/dom';
 import { renderApp } from './workbench';
 import { generateEngineeringReportHtml } from './ui/report';
@@ -1283,9 +1301,16 @@ async function startSimulation(savedJob?: string): Promise<void> {
       statusEl.textContent = '求解已中止';
       statusEl.classList.remove('pending');
     } else {
-      element('#form-error').textContent = err instanceof Error ? err.message : '耦合仿真执行失败';
-      element('#form-error').hidden = false;
-      statusEl.textContent = '求解中断';
+      if (err instanceof ApiError && err.status === 401) {
+        element('#form-error').textContent = '请先点击右上角「Google 登录」后再提交云端仿真任务';
+        element('#form-error').hidden = false;
+        statusEl.textContent = '需要登录';
+        toast('请先使用 Google 账号登录，登录后任务支持云端后台持久运行');
+      } else {
+        element('#form-error').textContent = err instanceof Error ? err.message : '耦合仿真执行失败';
+        element('#form-error').hidden = false;
+        statusEl.textContent = '求解中断';
+      }
     }
   } finally {
     if (activeSimAbort === controller) {
@@ -2496,7 +2521,7 @@ window.addEventListener('keydown', e => {
     startSimulation();
     return;
   }
-  if (e.ctrlKey || e.metaKey || e.altKey || dialog.open) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || dialog.open || jobsDialog.open) return;
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
@@ -2528,10 +2553,225 @@ syncPreviewGeometry(storedConfig);
 syncSpatialVisuals?.();
 updateLegend();
 
+const jobsDialog = element<HTMLDialogElement>('#jobs-dialog');
+let currentAuth: AuthStatus = { authRequired: false, googleConfigured: false, authenticated: false, user: null };
+let latestHealth: BackendHealthStatus = { online: false };
+let jobsPollTimer: number | undefined;
+
+// Light-dismiss fallback for browsers without native dialog.closedBy (e.g. Safari)
+if (!('closedBy' in HTMLDialogElement.prototype)) {
+  const isOutside = (e: PointerEvent, dlg: HTMLDialogElement) => {
+    const r = dlg.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dlg of [jobsDialog, dialog]) {
+    let pressedOutside = false;
+    dlg.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e, dlg); });
+    dlg.addEventListener('pointerup', (e) => { if (pressedOutside && isOutside(e, dlg)) dlg.close(); });
+  }
+}
+
+function renderAuthSlot(auth: AuthStatus): void {
+  currentAuth = auth;
+  const slot = document.querySelector<HTMLElement>('#auth-slot');
+  if (!slot) return;
+  if (!auth.googleConfigured && !auth.authenticated) {
+    slot.innerHTML = '';
+    return;
+  }
+  if (auth.authenticated && auth.user) {
+    const initial = escapeHtml((auth.user.name || auth.user.email || 'U').slice(0, 1).toUpperCase());
+    const avatar = auth.user.picture
+      ? `<img class="auth-avatar" src="${escapeHtml(auth.user.picture)}" alt="" referrerpolicy="no-referrer" />`
+      : `<span class="auth-avatar" aria-hidden="true">${initial}</span>`;
+    slot.innerHTML = `<div class="auth-user-pill" title="${escapeHtml(auth.user.email)}">${avatar}<span class="auth-name">${escapeHtml(auth.user.name || auth.user.email)}</span><button id="auth-logout-btn" class="text-button" type="button">退出</button></div>`;
+    slot.querySelector<HTMLButtonElement>('#auth-logout-btn')?.addEventListener('click', async () => {
+      await logoutUser();
+      renderAuthSlot(await fetchAuthStatus());
+      toast('已退出登录');
+    });
+    return;
+  }
+  const googleSvg = '<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7Z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.8-2.1-6.8-5H1.2v3.1A12 12 0 0 0 12 24Z"/><path fill="#FBBC05" d="M5.2 14.2a7.2 7.2 0 0 1 0-4.4V6.7H1.2a12 12 0 0 0 0 10.6l4-3.1Z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.4.6 4.6 1.8l3.5-3.5C18 1.2 15.2 0 12 0 7.3 0 3.2 2.7 1.2 6.7l4 3.1c1-2.9 3.6-5 6.8-5Z"/></svg>';
+  slot.innerHTML = `<a class="button auth-google-btn" href="/api/auth/google/login">${googleSvg}<span>Google 登录</span></a>`;
+}
+
+function updateJobsBadge(jobs: PersistedJobSummary[]): void {
+  const badge = document.querySelector<HTMLElement>('#jobs-badge');
+  if (!badge) return;
+  const activeCount = jobs.filter(j => j.state === 'queued' || j.state === 'running' || j.state === 'cancelling').length;
+  badge.textContent = String(activeCount);
+  badge.hidden = activeCount === 0;
+}
+
+function formatJobTime(ts: number): string {
+  try {
+    return new Date(ts * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+const JOB_STATE_LABELS: Record<PersistedJobSummary['state'], string> = {
+  queued: '排队中',
+  running: '计算中',
+  cancelling: '中止中',
+  cancelled: '已中止',
+  failed: '失败',
+  complete: '已完成',
+};
+
+async function refreshJobsList(): Promise<void> {
+  const listEl = element('#jobs-list');
+  const modeBadge = document.querySelector<HTMLElement>('#jobs-mode-badge');
+  if (modeBadge) {
+    const isCloud = latestHealth.queueMode === 'vercel-queue';
+    modeBadge.textContent = isCloud ? '云端持久化 · Neon + Blob + Queue' : latestHealth.online ? '单机后台作业' : '后端离线';
+    modeBadge.classList.toggle('online', isCloud || latestHealth.online);
+  }
+  if (!latestHealth.online) {
+    listEl.innerHTML = '<p class="field-hint">当前未连接在线后端，后台任务列表不可用。</p>';
+    return;
+  }
+  if (currentAuth.authRequired && !currentAuth.authenticated) {
+    listEl.innerHTML = '<p class="field-hint">请先使用右上角「Google 登录」查看并管理您的云端后台任务。</p>';
+    return;
+  }
+  try {
+    const jobs = await listBackgroundJobs(30);
+    updateJobsBadge(jobs);
+    if (!jobs.length) {
+      listEl.innerHTML = '<p class="field-hint">暂无后台仿真任务。在“求解”步骤选择「后台作业」后点击运行，即可离线持续计算。</p>';
+      return;
+    }
+    listEl.innerHTML = jobs.map(job => {
+      const stateLabel = JOB_STATE_LABELS[job.state] ?? job.state;
+      const progText = job.progress
+        ? ` · ${job.progress.phase ?? `步 ${job.progress.step}/${job.progress.totalSteps}`}`
+        : '';
+      const errHtml = job.error ? `<div class="form-error">${escapeHtml(job.error)}</div>` : '';
+      const canLoad = job.state === 'complete' && job.kind === 'simulate' && job.hasResult;
+      const isActive = job.state === 'queued' || job.state === 'running';
+      return `<article class="job-card">
+        <div class="job-card-head">
+          <span class="job-card-title">${escapeHtml(job.title || job.kind)}</span>
+          <span class="job-state-pill job-state-${escapeHtml(job.state)}">${escapeHtml(stateLabel)}</span>
+        </div>
+        <div class="job-card-meta">${escapeHtml(formatJobTime(job.updatedAt))}${escapeHtml(progText)} · #${escapeHtml(job.id.slice(0, 8))}</div>
+        ${errHtml}
+        <div class="job-card-actions">
+          ${canLoad ? `<button type="button" class="button" data-load-job="${escapeHtml(job.id)}">载入结果</button>` : ''}
+          ${isActive && job.kind === 'simulate' ? `<button type="button" class="button" data-resume-job="${escapeHtml(job.id)}">续接进度</button>` : ''}
+          ${isActive ? `<button type="button" class="text-button" data-cancel-job="${escapeHtml(job.id)}">中止</button>` : ''}
+        </div>
+      </article>`;
+    }).join('');
+  } catch (err) {
+    listEl.innerHTML = `<p class="form-error">${escapeHtml(err instanceof Error ? err.message : '加载任务列表失败')}</p>`;
+  }
+}
+
+function stopJobsPolling(): void {
+  if (jobsPollTimer !== undefined) {
+    window.clearInterval(jobsPollTimer);
+    jobsPollTimer = undefined;
+  }
+}
+
+element('#open-jobs').addEventListener('click', () => {
+  jobsDialog.showModal();
+  void refreshJobsList();
+  stopJobsPolling();
+  jobsPollTimer = window.setInterval(() => {
+    if (!jobsDialog.open) { stopJobsPolling(); return; }
+    void refreshJobsList();
+  }, 4000);
+});
+element('#close-jobs-dialog').addEventListener('click', () => jobsDialog.close());
+jobsDialog.addEventListener('close', () => stopJobsPolling());
+element('#refresh-jobs').addEventListener('click', () => { void refreshJobsList(); });
+
+element('#jobs-list').addEventListener('click', async (event) => {
+  const target = (event.target as Element | null)?.closest<HTMLButtonElement>('button');
+  if (!target) return;
+  const loadId = target.dataset.loadJob;
+  if (loadId) {
+    target.disabled = true;
+    try {
+      const loaded = await fetchBackgroundJobResult(loadId);
+      const sim = loaded.simulation;
+      const runArr = loaded.arrangement ?? generateArrangement(sim.config);
+      applyConfigState(sim.config, runArr, { resetViewOverrides: true });
+      result = sim;
+      resultArrangement = runArr;
+      dirty = false;
+      scene?.setSimulation(sim);
+      syncSubbars();
+      scene?.setSensors(sim.sensors, sensorsVisible);
+      scene?.setStreamlinesVisible(streamlinesVisible);
+      frameIndex = 60;
+      updateFrame();
+      if (!panelMedia.matches) togglePanel('results', true);
+      element('#calculation-status').textContent = '已载入云端后台仿真结果';
+      jobsDialog.close();
+      toast('已载入云端任务结果');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '载入结果失败');
+    } finally {
+      target.disabled = false;
+    }
+    return;
+  }
+  const resumeId = target.dataset.resumeJob;
+  if (resumeId) {
+    jobsDialog.close();
+    element<HTMLSelectElement>('#run-location').value = 'background';
+    void startSimulation(resumeId);
+    return;
+  }
+  const cancelId = target.dataset.cancelJob;
+  if (cancelId) {
+    target.disabled = true;
+    try {
+      await cancelBackgroundJob(cancelId);
+      toast('已发送任务中止请求');
+      await refreshJobsList();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '中止任务失败');
+    } finally {
+      target.disabled = false;
+    }
+  }
+});
+
+// Check OAuth error notice from redirect query
+try {
+  const url = new URL(window.location.href);
+  const authErr = url.searchParams.get('auth_error');
+  if (authErr) {
+    toast(authErr);
+    url.searchParams.delete('auth_error');
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+  }
+} catch { /* ignore */ }
+
 (async () => {
-  const health = await checkBackendHealth();
+  const [health, auth] = await Promise.all([checkBackendHealth(), fetchAuthStatus()]);
+  latestHealth = health;
+  renderAuthSlot(auth);
   const backgroundOption = document.querySelector<HTMLOptionElement>('#run-location option[value="background"]');
-  if (backgroundOption) backgroundOption.disabled = !health.online;
+  if (backgroundOption) {
+    backgroundOption.disabled = !health.online;
+    if (health.queueMode === 'vercel-queue') {
+      backgroundOption.textContent = '云端后台作业 (关页续算)';
+    }
+  }
+  if (health.queueMode === 'vercel-queue' && auth.authenticated) {
+    element<HTMLSelectElement>('#run-location').value = 'background';
+  }
+  if (health.online && (!auth.authRequired || auth.authenticated)) {
+    void listBackgroundJobs(20).then(updateJobsBadge).catch(() => {});
+  }
   const importMechanism = element<HTMLButtonElement>('#import-mechanism');
   importMechanism.disabled = !health.online;
   if (!health.online) importMechanism.title = '导入机理需要连接 Python FVM 后端';

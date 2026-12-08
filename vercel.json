@@ -6,10 +6,23 @@
     "api/index.py": {
       "maxDuration": 300,
       "excludeFiles": "{tests/**,docs/**,examples/**,solver/**,src/**,dist/**,node_modules/**}"
+    },
+    "api/queue_worker.py": {
+      "maxDuration": 300,
+      "excludeFiles": "{tests/**,docs/**,examples/**,solver/**,src/**,dist/**,node_modules/**}",
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "cvi-jobs",
+          "maxDeliveries": 3,
+          "retryAfterSeconds": 30,
+          "maxConcurrency": 4
+        }
+      ]
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index.py" },
+    { "source": "/api/((?!queue_worker).*)", "destination": "/api/index.py" },
     { "source": "/((?!api/|assets/).*)", "destination": "/index.html" }
   ]
 }

@@ -117,4 +117,8 @@ test('light theme tokens and top quick-switch sidebar step tabs are configured c
   assert.ok(workbench.includes('data-config-tab="solver"'));
   assert.ok(workbench.includes('hidden="until-found"'));
   assert.ok(workbench.indexOf('id="process-recipe"') < headerIdx);
+  // Google Auth slot and My Jobs modal dialog with scroll containment
+  assert.ok(workbench.includes('id="auth-slot"'));
+  assert.ok(workbench.includes('id="jobs-dialog"'));
+  assert.ok(css.includes('dialog:modal { overscroll-behavior: contain; }'));
 });
