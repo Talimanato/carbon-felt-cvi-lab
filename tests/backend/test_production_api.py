@@ -301,7 +301,7 @@ def test_auth_hardening_on_sensitive_endpoints(monkeypatch):
     )
     eng_client = TestClient(app, cookies={SESSION_COOKIE_NAME: eng_cookie})
     assert eng_client.get("/api/twin/runs").status_code == 200
-    assert eng_client.get("/api/artifacts/nonexistent/meta").status_code == 404
+    assert eng_client.get("/api/artifacts/0000000000000000/meta").status_code == 404
     assert eng_client.get("/api/audit/logs").status_code == 403
     assert eng_client.get("/api/metrics").status_code == 403
     assert eng_client.get("/api/metrics/prometheus").status_code == 403
