@@ -32,6 +32,7 @@ from .cvi_sim.auth import (
     create_session_cookie_value,
     exchange_google_code,
     google_oauth_configured,
+    require_admin_user,
     require_compute_user,
     resolve_request_user,
     user_max_concurrent_jobs,
@@ -54,7 +55,7 @@ from .cvi_sim.runtime import (
     SimulationCancelledError,
     SimulationRuntime,
 )
-from .cvi_sim.security import AuthError, authorize_request, format_prometheus_metrics
+from .cvi_sim.security import AuthError, format_prometheus_metrics
 from .cvi_sim.sweep import run_parameter_sweep
 from .cvi_sim.studies import UncertaintyRequest, run_mesh_study, run_uncertainty
 from .cvi_sim.twin_store import get_twin_store
@@ -259,6 +260,13 @@ def _require_compute_access(request: Request) -> AuthUser:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
+def _require_admin_access(request: Request) -> AuthUser:
+    try:
+        return require_admin_user(request.headers, request.cookies)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
 @app.get("/api/auth/me", summary="Inspect current Google OAuth / session authentication state")
 def auth_me(request: Request) -> dict[str, Any]:
     user = resolve_request_user(request.headers, request.cookies)
@@ -353,7 +361,8 @@ def health() -> dict[str, Any]:
 
 
 @app.get("/api/metrics")
-def metrics() -> dict[str, Any]:
+def metrics(request: Request) -> dict[str, Any]:
+    _require_admin_access(request)
     return get_runtime().metrics_payload()
 
 
@@ -478,7 +487,8 @@ async def submit_uncertainty(request: Request, req: UncertaintyRequest) -> JSONR
 
 
 @app.post("/api/mechanism/check", summary="Check an inline Cantera YAML gas mechanism")
-def check_mechanism(req: MechanismRequest) -> dict[str, Any]:
+def check_mechanism(request: Request, req: MechanismRequest) -> dict[str, Any]:
+    _require_compute_access(request)
     try:
         mechanism = GasMechanism(req.yaml, req.gas, req.carrier)
     except ValueError as error:
@@ -902,7 +912,8 @@ def export_openfoam_case_endpoint(request: Request, req: SimulationRequest) -> R
 
 
 @app.get("/api/artifacts/{artifact_id}/meta", summary="Get lossless field artifact metadata")
-def artifact_meta(artifact_id: str) -> dict[str, Any]:
+def artifact_meta(request: Request, artifact_id: str) -> dict[str, Any]:
+    _require_compute_access(request)
     try:
         return get_artifact_store().get_meta(artifact_id)
     except FileNotFoundError as exc:
@@ -912,7 +923,8 @@ def artifact_meta(artifact_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/artifacts/{artifact_id}/slice", summary="Extract a full-resolution 2D slice from an artifact")
-def artifact_slice(artifact_id: str, field: str = "density", axis: str = "xy", offset: float = 0.0, stage: int = -1) -> dict[str, Any]:
+def artifact_slice(request: Request, artifact_id: str, field: str = "density", axis: str = "xy", offset: float = 0.0, stage: int = -1) -> dict[str, Any]:
+    _require_compute_access(request)
     try:
         return get_artifact_store().extract_slice(artifact_id, field, axis, offset, stage)  # type: ignore[arg-type]
     except FileNotFoundError as exc:
@@ -923,6 +935,7 @@ def artifact_slice(artifact_id: str, field: str = "density", axis: str = "xy", o
 
 @app.get("/api/artifacts/{artifact_id}/line", summary="Sample a full-resolution 3D field along a line segment")
 def artifact_line(
+    request: Request,
     artifact_id: str,
     field: str = "density",
     x0: float = 0.0, y0: float = -200.0, z0: float = 0.0,
@@ -930,6 +943,7 @@ def artifact_line(
     samples: int = 64,
     stage: int = -1,
 ) -> dict[str, Any]:
+    _require_compute_access(request)
     try:
         return get_artifact_store().extract_line(artifact_id, field, (x0, y0, z0), (x1, y1, z1), samples, stage)
     except FileNotFoundError as exc:
@@ -939,7 +953,8 @@ def artifact_line(
 
 
 @app.get("/api/artifacts/{artifact_id}/vtu", summary="Download full-resolution ParaView VTK XML file")
-def artifact_vtu(artifact_id: str, stage: int = -1) -> Response:
+def artifact_vtu(request: Request, artifact_id: str, stage: int = -1) -> Response:
+    _require_compute_access(request)
     try:
         data = get_artifact_store().build_vtu_bytes(artifact_id, stage)
     except FileNotFoundError as exc:
@@ -1030,7 +1045,8 @@ async def twin_replay_endpoint(request: Request, req: TwinReplayRequest) -> dict
 
 
 @app.get("/api/twin/runs", summary="List archived factory digital twin furnace runs")
-def twin_list_runs(limit: int = 50) -> dict[str, Any]:
+def twin_list_runs(request: Request, limit: int = 50) -> dict[str, Any]:
+    _require_compute_access(request)
     return {"runs": get_twin_store().list_runs(limit=limit)}
 
 
@@ -1067,22 +1083,20 @@ def list_persisted_jobs(request: Request, limit: int = 50) -> dict[str, Any]:
 
 
 @app.get("/api/metrics/prometheus", summary="Prometheus exposition metrics for runtime observability")
-def prometheus_metrics() -> Response:
+def prometheus_metrics(request: Request) -> Response:
+    _require_admin_access(request)
     body = format_prometheus_metrics(get_runtime().metrics_payload())
     return Response(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
 @app.get("/api/audit/logs", summary="List RBAC audit log entries (admin role when auth enabled)")
 def audit_logs(request: Request, limit: int = 100) -> dict[str, Any]:
-    try:
-        actor = authorize_request(request.headers, min_role="admin")
-    except AuthError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    user = _require_admin_access(request)
     store = get_platform_store()
     store.record_audit(
         request_id=_request_id(request),
-        actor=actor.name,
-        role=actor.role,
+        actor=user.email or user.name or user.id,
+        role=user.role,
         method="GET",
         path="/api/audit/logs",
         status_code=200,

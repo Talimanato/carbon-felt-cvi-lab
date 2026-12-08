@@ -265,3 +265,51 @@ def test_cooperative_cancellation_raises_cancelled_error():
             ),
             cancel_event=ev,
         )
+
+
+def test_auth_hardening_on_sensitive_endpoints(monkeypatch):
+    from backend.cvi_sim.auth import AuthUser, SESSION_COOKIE_NAME, create_session_cookie_value
+
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid-test.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "csec-test")
+    monkeypatch.setenv("AUTH_SESSION_SECRET", "test-session-secret-for-api-hardening")
+    monkeypatch.setenv("CVI_REQUIRE_AUTH", "true")
+    monkeypatch.delenv("CVI_AUTH_ENABLED", raising=False)
+    monkeypatch.delenv("CVI_API_TOKENS", raising=False)
+
+    anon_client = TestClient(app)
+    for path in (
+        "/api/audit/logs",
+        "/api/metrics",
+        "/api/metrics/prometheus",
+        "/api/twin/runs",
+        "/api/artifacts/nonexistent/meta",
+        "/api/artifacts/nonexistent/slice",
+        "/api/artifacts/nonexistent/line",
+        "/api/artifacts/nonexistent/vtu",
+    ):
+        assert anon_client.get(path).status_code == 401, f"Expected 401 for anonymous GET {path}"
+
+    mech_resp = anon_client.post(
+        "/api/mechanism/check",
+        json={"gas": "methane", "carrier": "argon", "yaml": "test"},
+    )
+    assert mech_resp.status_code == 401
+
+    eng_cookie = create_session_cookie_value(
+        AuthUser(id="google:eng1", email="eng@example.com", name="Eng", picture="", role="engineer")
+    )
+    eng_client = TestClient(app, cookies={SESSION_COOKIE_NAME: eng_cookie})
+    assert eng_client.get("/api/twin/runs").status_code == 200
+    assert eng_client.get("/api/artifacts/nonexistent/meta").status_code == 404
+    assert eng_client.get("/api/audit/logs").status_code == 403
+    assert eng_client.get("/api/metrics").status_code == 403
+    assert eng_client.get("/api/metrics/prometheus").status_code == 403
+
+    adm_cookie = create_session_cookie_value(
+        AuthUser(id="google:adm1", email="admin@example.com", name="Admin", picture="", role="admin")
+    )
+    adm_client = TestClient(app, cookies={SESSION_COOKIE_NAME: adm_cookie})
+    assert adm_client.get("/api/audit/logs").status_code == 200
+    assert adm_client.get("/api/metrics").status_code == 200
+    assert adm_client.get("/api/metrics/prometheus").status_code == 200

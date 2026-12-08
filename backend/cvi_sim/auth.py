@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 
 from .persistence import is_vercel_runtime
-from .security import AuthError, auth_enabled, authorize_request
+from .security import AuthError, auth_enabled, resolve_token_actor
 
 SESSION_COOKIE_NAME = "cvi_session"
 OAUTH_STATE_COOKIE_NAME = "cvi_oauth_state"
@@ -278,20 +278,15 @@ def resolve_request_user(
             )
 
     # Optional API-token fallback for CLI / service automation
-    lower = {k.lower(): v for k, v in headers.items()}
-    has_token_header = lower.get("authorization", "").lower().startswith("bearer ") or bool(lower.get("x-api-key"))
-    if has_token_header and os.getenv("CVI_API_TOKENS", "").strip():
-        try:
-            actor = authorize_request(headers, min_role="viewer")
-            return AuthUser(
-                id=f"token:{actor.name}",
-                email="",
-                name=actor.name,
-                picture="",
-                role=actor.role,
-            )
-        except AuthError:
-            return None
+    actor = resolve_token_actor(headers)
+    if actor is not None:
+        return AuthUser(
+            id=f"token:{actor.name}",
+            email="",
+            name=actor.name,
+            picture="",
+            role=actor.role,
+        )
     return None
 
 
@@ -308,6 +303,24 @@ def require_compute_user(
     user = resolve_request_user(headers, cookies)
     if user is None:
         raise AuthError(401, "请先使用 Google 账号登录后再提交仿真计算")
+    return user
+
+
+def require_admin_user(
+    headers: Mapping[str, str],
+    cookies: Mapping[str, str],
+) -> AuthUser:
+    if not (auth_required_for_compute() or auth_enabled()):
+        existing = resolve_request_user(headers, cookies)
+        if existing is not None:
+            return existing
+        return AuthUser(id="anonymous", email="", name="Local", picture="", role="admin")
+
+    user = resolve_request_user(headers, cookies)
+    if user is None:
+        raise AuthError(401, "需要管理员登录或有效认证凭据才能访问此接口")
+    if user.role != "admin":
+        raise AuthError(403, "权限不足：需要 admin 角色")
     return user
 
 

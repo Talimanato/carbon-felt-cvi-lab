@@ -23,3 +23,5 @@ venv/
 .cvi_platform.db
 .cvi_platform.db-wal
 .cvi_platform.db-shm
+.idea/
+uv.lock

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hmac
 import os
 from typing import Any, Mapping
 
@@ -43,24 +44,37 @@ def _parse_tokens() -> dict[str, Actor]:
     return tokens
 
 
+def _extract_token(headers: Mapping[str, str]) -> str:
+    lower = {k.lower(): v for k, v in headers.items()}
+    auth_header = lower.get("authorization", "").strip()
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+    if "x-api-key" in lower:
+        return lower["x-api-key"].strip()
+    return ""
+
+
+def resolve_token_actor(headers: Mapping[str, str]) -> Actor | None:
+    """Resolve an API token header against CVI_API_TOKENS without anonymous fallback."""
+    token = _extract_token(headers)
+    if not token:
+        return None
+    for configured_tok, actor in _parse_tokens().items():
+        if hmac.compare_digest(token, configured_tok):
+            return actor
+    return None
+
+
 def authorize_request(headers: Mapping[str, str], min_role: str = "viewer") -> Actor:
     """Authorize incoming request headers when CVI_AUTH_ENABLED=true; open anonymous admin otherwise."""
     if not auth_enabled():
         return Actor(name="anonymous", role="admin")
 
-    lower = {k.lower(): v for k, v in headers.items()}
-    token = ""
-    auth_header = lower.get("authorization", "").strip()
-    if auth_header.lower().startswith("bearer "):
-        token = auth_header[7:].strip()
-    elif "x-api-key" in lower:
-        token = lower["x-api-key"].strip()
-
+    token = _extract_token(headers)
     if not token:
         raise AuthError(401, "缺少认证凭据 (Authorization: Bearer <token> 或 X-API-Key)")
 
-    tokens = _parse_tokens()
-    actor = tokens.get(token)
+    actor = resolve_token_actor(headers)
     if actor is None:
         raise AuthError(401, "认证凭据无效")
 

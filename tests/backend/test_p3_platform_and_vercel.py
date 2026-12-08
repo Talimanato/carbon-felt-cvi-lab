@@ -19,7 +19,9 @@ from backend.cvi_sim.auth import (
     SESSION_COOKIE_NAME,
     build_google_authorize_url,
     create_session_cookie_value,
+    require_admin_user,
     require_compute_user,
+    resolve_request_user,
     sanitize_next_path,
     sign_token,
     verify_token,
@@ -34,6 +36,7 @@ from backend.cvi_sim.security import (
     AuthError,
     authorize_request,
     format_prometheus_metrics,
+    resolve_token_actor,
 )
 
 
@@ -218,6 +221,88 @@ class TestP3PlatformAndVercel(unittest.TestCase):
             self.assertFalse(store.is_cancel_requested("j1"))
             store.request_cancel_job("j1")
             self.assertTrue(store.is_cancel_requested("j1"))
+
+    def test_admin_guard_and_token_lookup_hardening(self) -> None:
+        oauth_env = {
+            "GOOGLE_CLIENT_ID": "cid-123.apps.googleusercontent.com",
+            "GOOGLE_CLIENT_SECRET": "csec-xyz",
+            "AUTH_SESSION_SECRET": "unit-test-admin-secret-0123456789",
+            "CVI_REQUIRE_AUTH": "true",
+            "CVI_AUTH_ENABLED": "",
+            "CVI_API_TOKENS": "",
+        }
+        with mock.patch.dict(os.environ, oauth_env, clear=False):
+            with self.assertRaises(AuthError) as ctx_anon:
+                require_admin_user({}, {})
+            self.assertEqual(ctx_anon.exception.status_code, 401)
+
+            eng_user = AuthUser(id="google:e1", email="eng@example.com", name="Eng", picture="", role="engineer")
+            eng_cookie = create_session_cookie_value(eng_user)
+            with self.assertRaises(AuthError) as ctx_eng:
+                require_admin_user({}, {SESSION_COOKIE_NAME: eng_cookie})
+            self.assertEqual(ctx_eng.exception.status_code, 403)
+
+            adm_user = AuthUser(id="google:a1", email="adm@example.com", name="Admin", picture="", role="admin")
+            adm_cookie = create_session_cookie_value(adm_user)
+            resolved_adm = require_admin_user({}, {SESSION_COOKIE_NAME: adm_cookie})
+            self.assertEqual(resolved_adm.role, "admin")
+            self.assertEqual(resolved_adm.email, "adm@example.com")
+
+        # Token lookup without CVI_AUTH_ENABLED=true must never escalate invalid tokens to anonymous admin
+        mixed_env = {
+            **oauth_env,
+            "CVI_API_TOKENS": "admin:tok-admin,engineer:tok-eng",
+        }
+        with mock.patch.dict(os.environ, mixed_env, clear=False):
+            self.assertIsNone(resolve_token_actor({"Authorization": "Bearer wrong-token"}))
+            self.assertIsNone(resolve_request_user({"Authorization": "Bearer wrong-token"}, {}))
+            with self.assertRaises(AuthError) as ctx_bad_tok:
+                require_admin_user({"Authorization": "Bearer wrong-token"}, {})
+            self.assertEqual(ctx_bad_tok.exception.status_code, 401)
+
+            tok_admin = resolve_token_actor({"Authorization": "Bearer tok-admin"})
+            self.assertIsNotNone(tok_admin)
+            assert tok_admin is not None
+            self.assertEqual(tok_admin.role, "admin")
+            self.assertEqual(require_admin_user({"Authorization": "Bearer tok-admin"}, {}).role, "admin")
+
+            tok_eng = resolve_token_actor({"X-API-Key": "tok-eng"})
+            self.assertIsNotNone(tok_eng)
+            assert tok_eng is not None
+            self.assertEqual(tok_eng.role, "engineer")
+            with self.assertRaises(AuthError) as ctx_tok_eng:
+                require_admin_user({"X-API-Key": "tok-eng"}, {})
+            self.assertEqual(ctx_tok_eng.exception.status_code, 403)
+
+        # Legacy CVI_AUTH_ENABLED=true without Google OAuth
+        legacy_env = {
+            "GOOGLE_CLIENT_ID": "",
+            "GOOGLE_CLIENT_SECRET": "",
+            "CVI_REQUIRE_AUTH": "",
+            "CVI_AUTH_ENABLED": "true",
+            "CVI_API_TOKENS": "admin:tok-admin,engineer:tok-eng",
+        }
+        with mock.patch.dict(os.environ, legacy_env, clear=False):
+            with self.assertRaises(AuthError) as ctx_legacy_anon:
+                require_admin_user({}, {})
+            self.assertEqual(ctx_legacy_anon.exception.status_code, 401)
+            with self.assertRaises(AuthError) as ctx_legacy_eng:
+                require_admin_user({"Authorization": "Bearer tok-eng"}, {})
+            self.assertEqual(ctx_legacy_eng.exception.status_code, 403)
+            self.assertEqual(require_admin_user({"Authorization": "Bearer tok-admin"}, {}).role, "admin")
+
+        # All auth disabled -> local dev compatibility
+        open_env = {
+            "GOOGLE_CLIENT_ID": "",
+            "GOOGLE_CLIENT_SECRET": "",
+            "CVI_REQUIRE_AUTH": "",
+            "CVI_AUTH_ENABLED": "",
+            "CVI_API_TOKENS": "",
+        }
+        with mock.patch.dict(os.environ, open_env, clear=False):
+            local_user = require_admin_user({}, {})
+            self.assertEqual(local_user.id, "anonymous")
+            self.assertEqual(local_user.role, "admin")
 
 
 if __name__ == "__main__":
