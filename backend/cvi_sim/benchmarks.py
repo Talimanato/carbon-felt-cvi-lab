@@ -4,6 +4,7 @@ from typing import Any, Literal, Optional
 from concurrent.futures import ProcessPoolExecutor
 import base64
 import math
+import time
 
 import numpy as np
 import os
@@ -12,8 +13,9 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import li2008
 from .acceptance import fixed_scorecard
-from .config import ArrangementObject, Config, SiteSaturation, SpeciesConvergenceMode
-from .geometry import CylindricalGrid, build_axisymmetric_grid
+from .boundary_audit import slm_to_actual_volumetric_flow, velocity_to_slm
+from .config import ArrangementObject, Config, InletControlMode, SiteSaturation, SpeciesConvergenceMode
+from .geometry import CylindricalGrid, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 from .solver_coupled import run_simulation
 
 RHO_PYC = 2.10
@@ -507,6 +509,7 @@ class BenchmarkRunRequest(BaseModel):
     speciesRtol: float = Field(default=1.0e-3, ge=1.0e-6, le=1.0e-1, allow_inf_nan=False)
     speciesMaxIterations: int = Field(default=40, ge=2, le=128)
     speciesRelaxation: float = Field(default=1.0, ge=0.2, le=1.0, allow_inf_nan=False)
+    inletControlMode: InletControlMode = "flow"
 
     @model_validator(mode="after")
     def validate_species_convergence(self) -> "BenchmarkRunRequest":
@@ -610,6 +613,7 @@ def _evaluate_case_row(
     species_rtol: float = 1.0e-3,
     species_max_iterations: int = 40,
     species_relaxation: float = 1.0,
+    inlet_control_mode: InletControlMode = "flow",
 ) -> dict[str, Any]:
     meta = next(case for case in QUANTITATIVE_BENCHMARKS if case["id"] == case_id)
     config = _benchmark_config(case_id)
@@ -618,7 +622,8 @@ def _evaluate_case_row(
     data["macroSteps"] = macro_steps
     data["kineticScale"] = kinetic_scale
     data["kineticScaleSource"] = "manual" if kinetic_scale != 1.0 else "nominal"
-    data["flow"] = min(100.0, max(0.1, data["flow"] * flow_multiplier))
+    scaled_flow = min(100.0, max(0.1, float(data["flow"]) * flow_multiplier))
+    data["flow"] = scaled_flow
     data["hydrogenInhibitionScale"] = hydrogen_scale
     data["surfaceActivationScale"] = activation_scale
     data["methaneActivationScale"] = methane_activation_scale
@@ -629,6 +634,23 @@ def _evaluate_case_row(
     data["speciesRelaxation"] = species_relaxation
     config = Config(**data)
     arrangement = _benchmark_arrangement(case_id, config)
+    if inlet_control_mode == "velocity":
+        grid_probe = (
+            build_axisymmetric_grid(config, arrangement)
+            if is_axisymmetric_case(config, arrangement)
+            else build_3d_grid(config, arrangement)
+        )
+        q_hot = slm_to_actual_volumetric_flow(scaled_flow, config.pressure * 1000.0, config.temperature + 273.15)
+        u_hot = min(50.0, max(1.0e-4, q_hot / max(grid_probe.inlet_area, 1.0e-12)))
+        vel_data = {
+            **data,
+            "inletControlMode": "velocity",
+            "inletVelocityMs": u_hot,
+            "inletVelocityTemperatureBasis": "hot-setpoint",
+            "inletAreaBasis": "open-grid",
+            "flow": None,
+        }
+        config = Config(**vel_data)
     result = run_simulation(config, arrangement)
     final = result["frames"][-1]
     target_porosity = float(meta["target"]["finalTotalPorosityPct"])
@@ -696,6 +718,7 @@ def _evaluate_case_row(
         "prediction": {
             "solverModeUsed": result["solverModeUsed"],
             "audit": result.get("diagnostics", {}).get("numericalAudit"),
+            "boundaryAudit": result.get("diagnostics", {}).get("boundaryAudit"),
             "speciesConvergenceSteps": result.get("diagnostics", {}).get("speciesConvergence"),
             "finalPorosityPct": predicted_porosity,
             "finalDensityGcm3": predicted_density,
@@ -734,6 +757,7 @@ def _evaluate_case_worker(payload: CasePayload) -> dict[str, Any]:
         species_rtol=req.speciesRtol,
         species_max_iterations=req.speciesMaxIterations,
         species_relaxation=req.speciesRelaxation,
+        inlet_control_mode=req.inletControlMode,
     )
 
 
@@ -784,15 +808,20 @@ def _li2008_reactor(
     objects = [felt, bottom, bottom.model_copy(update={"id": "top-seal", "y": -bottom.y})]
     radius_mm = 25 if boundary == "sealed-5mm" else 22
     config = Config(**{**config.model_dump(), "diameter": 2 * radius_mm,
-                       "inletOpeningMm": radius_mm, "outletOpeningMm": radius_mm})
+                       "inletOpeningMm": radius_mm, "outletOpeningMm": radius_mm,
+                       "inletRadiusMm": 0.0, "outletRadiusMm": 0.0})
     cells_per_mm = {"fast": 1, "standard": 2, "fine": 3}[config.gridResolution]
     mesh = build_axisymmetric_grid(config, objects, bare_dimensions=(
         radius_mm * cells_per_mm, round(config.height * cells_per_mm),
     ))
     if boundary != "sealed-2mm-fixed-flow":
-        # Convert the hot velocity over the actual open ring to standard L/min.
-        flow = (li2008.SOURCE["conditions"]["inletVelocityMS"] * mesh.inlet_area
-                * 60000 * config.pressure / 101.325 * 273.15 / (config.temperature + 273.15))
+        # Convert the hot velocity over the actual open ring to standard L/min (273.15 K / 101.325 kPa).
+        flow = velocity_to_slm(
+            li2008.SOURCE["conditions"]["inletVelocityMS"],
+            mesh.inlet_area,
+            config.pressure * 1000.0,
+            config.temperature + 273.15,
+        )
         config = Config(**{**config.model_dump(), "flow": flow})
     return config, objects, mesh
 
@@ -804,6 +833,7 @@ def run_li2008_transfer(
     species_rtol: float = 1.0e-3,
     species_max_iterations: int = 40,
     species_relaxation: float = 1.0,
+    inlet_control_mode: InletControlMode = "flow",
 ) -> dict:
     """Separate forward solves: never feed these errors back into the shared fit."""
     if steps not in (4, 8, 16):
@@ -823,21 +853,48 @@ def run_li2008_transfer(
             "speciesRelaxation": species_relaxation,
         })
         config, objects, mesh = _li2008_reactor(config, boundary)
+        if inlet_control_mode == "velocity":
+            ref_area = mesh.inlet_area if mesh is not None else build_axisymmetric_grid(config, objects).inlet_area
+            if boundary in ("sealed-5mm", "sealed-2mm"):
+                u_hot = float(conditions["inletVelocityMS"])
+            else:
+                q_hot_ref = slm_to_actual_volumetric_flow(
+                    float(config.flow), config.pressure * 1000.0, conditions["temperatureK"]
+                )
+                u_hot = q_hot_ref / max(ref_area, 1.0e-12)
+            config = Config(**{
+                **config.model_dump(),
+                "inletControlMode": "velocity",
+                "inletVelocityMs": u_hot,
+                "inletVelocityTemperatureBasis": "hot-setpoint",
+                "inletAreaBasis": "open-grid",
+                "flow": None,
+            })
         result = run_simulation(config, objects, isothermal_grid=mesh, species_iterations=min_iterations)
         area = result["diagnostics"]["meshStats"]["inletAreaMm2"]
         sc_summary = result["diagnostics"]["numericalAudit"]["speciesConvergence"]
+        boundary_audit = result["diagnostics"].get("boundaryAudit")
         iterations = int(sc_summary["maxIterations"])
+        effective_flow = (
+            float(boundary_audit["flowAndVelocity"]["effectiveFlowSlm"])
+            if boundary_audit and boundary_audit["flowAndVelocity"]["effectiveFlowSlm"] is not None
+            else float(config.flow or 0.0)
+        )
         # Compare all ports at the paper's hot reference state, not the
         # actual cold-face velocity in the coupled furnace proxy.
-        hot_flow = config.flow / 60000 * 101.325 / config.pressure * conditions["temperatureK"] / 273.15
-        cases.append({**li2008.evaluate(result, fiber_pct), "flowSLM": config.flow,
+        hot_flow = slm_to_actual_volumetric_flow(
+            effective_flow, config.pressure * 1000.0, conditions["temperatureK"]
+        )
+        cases.append({**li2008.evaluate(result, fiber_pct), "flowSLM": effective_flow,
                       "inletAreaMm2": area, "hotEquivalentVelocityMS": hot_flow / (area * 1e-6),
+                      "boundaryAudit": boundary_audit,
                       "speciesIterations": iterations,
                       "speciesConvergence": sc_summary,
                       "speciesConvergenceSteps": result["diagnostics"]["speciesConvergence"],
                       "initialDensityGcm3": config.initialDensity, "fiberRadiusUm": config.fiberRadiusUm})
     return {"source": li2008.SOURCE, "gridResolution": grid, "macroSteps": steps,
             "boundary": boundary, "minIterations": min_iterations,
+            "inletControlMode": inlet_control_mode,
             "speciesConvergenceMode": species_convergence_mode,
             "speciesRtol": species_rtol,
             "speciesMaxIterations": species_max_iterations,
@@ -999,9 +1056,20 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         and nominal_scales
         and {row["id"] for row in rows} == {case["id"] for case in QUANTITATIVE_BENCHMARKS}
     )
-    is_trial = bool(req.hydrogenSiteSaturation) or req.speciesConvergenceMode != "fixed"
+    any_velocity_row = any(
+        ((row.get("prediction") or {}).get("boundaryAudit") or {}).get("controlMode") not in (None, "flow")
+        for row in rows
+    )
+    is_trial = (
+        bool(req.hydrogenSiteSaturation)
+        or req.speciesConvergenceMode != "fixed"
+        or req.inletControlMode != "flow"
+        or any_velocity_row
+    )
     score = fixed_scorecard(rows, mean_abs) if fixed_suite else None
-    if req.speciesConvergenceMode == "adaptive":
+    if req.inletControlMode != "flow" or any_velocity_row:
+        interpretation = "入口速度控制模式试算，不计入固定 CVI-7/1 验收；请结合边界一致性审计表核查名义面积、通流面积与有效流量。"
+    elif req.speciesConvergenceMode == "adaptive":
         if req.hydrogenSiteSaturation == "local":
             interpretation = "局部温氢饱和模型叠加非线性自适应组分收敛试算，属于样本内与数值收敛试算，不计入固定 CVI-7/1 验收或独立验证。"
         elif req.hydrogenSiteSaturation:
@@ -1017,11 +1085,12 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
     return {
         "status": "ok",
         "hydrogenSiteSaturation": req.hydrogenSiteSaturation,
+        "inletControlMode": req.inletControlMode,
         "speciesConvergenceMode": req.speciesConvergenceMode,
         "speciesRtol": req.speciesRtol,
         "speciesMaxIterations": req.speciesMaxIterations,
         "speciesRelaxation": req.speciesRelaxation,
-        # Never publish in-sample or adaptive convergence trials as a nominal CVI-7/1 acceptance score.
+        # Never publish in-sample, velocity-controlled, or adaptive convergence trials as a nominal CVI-7/1 acceptance score.
         "scorecard": None if is_trial else score,
         "developmentMetrics": score["metrics"] if is_trial and score else None,
         "timeScaleStatus": time_scale_status,
@@ -1044,6 +1113,168 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             species_rtol=req.speciesRtol,
             species_max_iterations=req.speciesMaxIterations,
             species_relaxation=req.speciesRelaxation,
+            inlet_control_mode=req.inletControlMode,
         ) if req.includeLi2008 else None,
         "interpretation": interpretation,
+    }
+
+
+SEALED2MM_ABLATION_SPECS: dict[str, dict[str, Any]] = {
+    "A0": {"label": "Baseline anchor (sealed-2mm, standard, iso 1368 K, 0.315918 SLM / 0.45 m/s)", "gapMm": 2, "grid": "standard", "isothermal": True, "ch4Kpa": 22.5, "h2Kpa": 0.0, "flowMode": "velocity-match-0.45"},
+    "A1a": {"label": "Flow 0.5x (0.157959 SLM / 0.225 m/s)", "gapMm": 2, "grid": "standard", "isothermal": True, "ch4Kpa": 22.5, "h2Kpa": 0.0, "flowMode": "scale-0.5"},
+    "A1b": {"label": "Flow 2.0x (0.631836 SLM / 0.90 m/s)", "gapMm": 2, "grid": "standard", "isothermal": True, "ch4Kpa": 22.5, "h2Kpa": 0.0, "flowMode": "scale-2.0"},
+    "A1c": {"label": "Flow legacy 0.846 SLM (1.205 m/s, sealed-2mm-fixed-flow)", "gapMm": 2, "grid": "standard", "isothermal": True, "ch4Kpa": 22.5, "h2Kpa": 0.0, "flowMode": "fixed-0.846"},
+    "A2": {"label": "Non-isothermal bare sealed-2mm (T_in=300 K, heated outer wall 1368 K)", "gapMm": 2, "grid": "standard", "isothermal": False, "ch4Kpa": 22.5, "h2Kpa": 0.0, "flowMode": "velocity-match-0.45"},
+    "A3a": {"label": "Gap 5 mm at matched velocity 0.45 m/s (0.846392 SLM)", "gapMm": 5, "grid": "standard", "isothermal": True, "ch4Kpa": 22.5, "h2Kpa": 0.0, "flowMode": "velocity-match-0.45"},
+    "A3b": {"label": "Gap 5 mm at constant A0 flow (0.315918 SLM, 0.1680 m/s)", "gapMm": 5, "grid": "standard", "isothermal": True, "ch4Kpa": 22.5, "h2Kpa": 0.0, "flowMode": "anchor-flow"},
+    "A4a": {"label": "Grid fast (1 cell/mm, 22x50, exact A_open=263.89 mm^2)", "gapMm": 2, "grid": "fast", "isothermal": True, "ch4Kpa": 22.5, "h2Kpa": 0.0, "flowMode": "velocity-match-0.45"},
+    "A4b": {"label": "Grid fine (3 cells/mm, 66x150, exact A_open=263.89 mm^2)", "gapMm": 2, "grid": "fine", "isothermal": True, "ch4Kpa": 22.5, "h2Kpa": 0.0, "flowMode": "velocity-match-0.45"},
+    "A5a": {"label": "20 kPa CH4 + 0 kPa H2 (0.280816 SLM / 0.45 m/s)", "gapMm": 2, "grid": "standard", "isothermal": True, "ch4Kpa": 20.0, "h2Kpa": 0.0, "flowMode": "velocity-match-0.45"},
+    "A5b": {"label": "20 kPa CH4 + 4 kPa H2 (0.336979 SLM / 0.45 m/s)", "gapMm": 2, "grid": "standard", "isothermal": True, "ch4Kpa": 20.0, "h2Kpa": 4.0, "flowMode": "velocity-match-0.45"},
+    "A5c": {"label": "20 kPa CH4 + 10 kPa H2 (0.421224 SLM / 0.45 m/s)", "gapMm": 2, "grid": "standard", "isothermal": True, "ch4Kpa": 20.0, "h2Kpa": 10.0, "flowMode": "velocity-match-0.45"},
+    "A6a": {"label": "Velocity mode (0.45 m/s, hot-setpoint, open-grid) on A0", "gapMm": 2, "grid": "standard", "isothermal": True, "ch4Kpa": 22.5, "h2Kpa": 0.0, "flowMode": "velocity-control-hot"},
+    "A6b": {"label": "Velocity mode (0.45 m/s, inlet temp basis, open-grid) on A2", "gapMm": 2, "grid": "standard", "isothermal": False, "ch4Kpa": 22.5, "h2Kpa": 0.0, "flowMode": "velocity-control-inlet"},
+    "H0": {"label": "Historical proxy (standard, coupled thermal, 0.8460 SLM, A_open=246.66 mm^2)", "proxy": True, "grid": "standard", "isothermal": False, "ch4Kpa": 22.5, "h2Kpa": 0.0},
+}
+
+
+def run_sealed2mm_ablation(
+    case_ids: Optional[list[str]] = None,
+    *,
+    site_models: tuple[SiteSaturation, ...] = (False, "local"),
+    fiber_pcts: tuple[float, ...] = (7.1, 14.2),
+    macro_steps: int = 8,
+    species_convergence_mode: SpeciesConvergenceMode = "adaptive",
+    species_rtol: float = 1.0e-3,
+    species_max_iterations: int = 40,
+    species_relaxation: float = 0.7,
+) -> dict[str, Any]:
+    """Execute the M2 single-variable sealed-2mm ablation matrix (A0–A6 + H0) on fixed M1 adaptive settings."""
+    selected_ids = list(case_ids) if case_ids is not None else list(SEALED2MM_ABLATION_SPECS.keys())
+    unknown = [cid for cid in selected_ids if cid not in SEALED2MM_ABLATION_SPECS]
+    if unknown:
+        raise ValueError("未知 sealed-2mm 消融算例: " + ", ".join(unknown))
+
+    t_k_ref = float(li2008.SOURCE["conditions"]["temperatureK"])
+    u_ref = float(li2008.SOURCE["conditions"]["inletVelocityMS"])
+    a0_area_m2 = math.pi * (0.022 ** 2 - 0.020 ** 2)
+    a0_flow_slm = velocity_to_slm(u_ref, a0_area_m2, 22500.0, t_k_ref)
+
+    rows: list[dict[str, Any]] = []
+    for cid in selected_ids:
+        spec = SEALED2MM_ABLATION_SPECS[cid]
+        for site_model in site_models:
+            for fiber_pct in fiber_pcts:
+                t0 = time.perf_counter()
+                ch4_kpa = float(spec["ch4Kpa"])
+                h2_kpa = float(spec["h2Kpa"])
+                base = _li_reactor_config(ch4_kpa, h2_kpa, fiber_pct / 100.0)
+                common = {
+                    **base.model_dump(),
+                    "temperature": t_k_ref - 273.15,
+                    "gridResolution": spec["grid"],
+                    "macroSteps": macro_steps,
+                    "hydrogenSiteSaturation": site_model,
+                    "speciesConvergenceMode": species_convergence_mode,
+                    "speciesRtol": species_rtol,
+                    "speciesMaxIterations": species_max_iterations,
+                    "speciesRelaxation": species_relaxation,
+                }
+                if spec.get("proxy"):
+                    cfg = Config(**common)
+                    objs = li2006_arrangement(cfg)
+                    result = run_simulation(cfg, objs)
+                else:
+                    gap_mm = int(spec["gapMm"])
+                    radius_mm = 20 + gap_mm
+                    felt, bottom, _ = li2006_arrangement(base)
+                    objs = [felt, bottom, bottom.model_copy(update={"id": "top-seal", "y": -bottom.y})]
+                    cells_per_mm = {"fast": 1, "standard": 2, "fine": 3}[spec["grid"]]
+                    bare_data = {
+                        **common,
+                        "diameter": 2.0 * radius_mm,
+                        "inletOpeningMm": float(radius_mm),
+                        "outletOpeningMm": float(radius_mm),
+                        "inletRadiusMm": 0.0,
+                        "outletRadiusMm": 0.0,
+                    }
+                    probe_cfg = Config(**bare_data)
+                    mesh = build_axisymmetric_grid(
+                        probe_cfg,
+                        objs,
+                        bare_dimensions=(radius_mm * cells_per_mm, round(probe_cfg.height * cells_per_mm)),
+                    )
+                    flow_mode = spec["flowMode"]
+                    if flow_mode == "velocity-match-0.45":
+                        flow_slm = velocity_to_slm(u_ref, mesh.inlet_area, probe_cfg.pressure * 1000.0, t_k_ref)
+                        cfg = Config(**{**bare_data, "flow": flow_slm})
+                    elif flow_mode == "scale-0.5":
+                        cfg = Config(**{**bare_data, "flow": 0.5 * a0_flow_slm})
+                    elif flow_mode == "scale-2.0":
+                        cfg = Config(**{**bare_data, "flow": 2.0 * a0_flow_slm})
+                    elif flow_mode == "fixed-0.846":
+                        cfg = Config(**{**bare_data, "flow": 0.846})
+                    elif flow_mode == "anchor-flow":
+                        cfg = Config(**{**bare_data, "flow": a0_flow_slm})
+                    elif flow_mode == "velocity-control-hot":
+                        cfg = Config(**{
+                            **bare_data,
+                            "inletControlMode": "velocity",
+                            "inletVelocityMs": u_ref,
+                            "inletVelocityTemperatureBasis": "hot-setpoint",
+                            "inletAreaBasis": "open-grid",
+                            "flow": None,
+                        })
+                    elif flow_mode == "velocity-control-inlet":
+                        cfg = Config(**{
+                            **bare_data,
+                            "inletControlMode": "velocity",
+                            "inletVelocityMs": u_ref,
+                            "inletVelocityTemperatureBasis": "inlet",
+                            "inletAreaBasis": "open-grid",
+                            "flow": None,
+                        })
+                    else:
+                        raise ValueError(f"Unknown flowMode: {flow_mode}")
+
+                    if spec["isothermal"]:
+                        result = run_simulation(cfg, objs, isothermal_grid=mesh)
+                    else:
+                        result = run_simulation(cfg, objs, custom_grid=mesh)
+
+                elapsed_s = time.perf_counter() - t0
+                diag = result["diagnostics"]
+                final_frame = result["frames"][-1]
+                li_eval = (
+                    li2008.evaluate(result, fiber_pct)
+                    if (math.isclose(ch4_kpa, 22.5) and math.isclose(h2_kpa, 0.0) and fiber_pct in li2008.CURVES)
+                    else None
+                )
+                rows.append({
+                    "caseId": cid,
+                    "label": spec["label"],
+                    "siteModel": site_model,
+                    "fiberVolumeFractionPct": fiber_pct,
+                    "gridResolution": spec["grid"],
+                    "macroSteps": macro_steps,
+                    "finalMeanDensityGcm3": float(final_frame["mean"]),
+                    "finalPorosityPct": float(final_frame["porosity"]),
+                    "massGainG": float(final_frame["gain"]),
+                    "feltMeanTempC": diag["feltMeanTempC"],
+                    "boundaryAudit": diag["boundaryAudit"],
+                    "numericalAudit": diag["numericalAudit"],
+                    "li2008": li_eval,
+                    "elapsedSec": round(elapsed_s, 3),
+                })
+
+    return {
+        "protocol": "M2-sealed2mm-single-variable-ablation",
+        "solver": {
+            "speciesConvergenceMode": species_convergence_mode,
+            "speciesRtol": species_rtol,
+            "speciesMaxIterations": species_max_iterations,
+            "speciesRelaxation": species_relaxation,
+            "macroSteps": macro_steps,
+        },
+        "rows": rows,
     }

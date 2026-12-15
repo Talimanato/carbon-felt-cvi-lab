@@ -5,6 +5,11 @@ from dataclasses import dataclass
 import numpy as np
 
 R_GAS = 8.314462618  # J/(mol*K)
+T_STD_K = 273.15  # K (0 °C STP reference for SLM)
+P_STD_PA = 101325.0  # Pa (1 atm STP reference for SLM)
+P_STD_KPA = 101.325  # kPa
+SLM_TO_STD_M3_S = 1.0 / 60000.0  # (std m^3/s) per SLM
+STP_MOLAR_VOLUME_M3_PER_MOL = R_GAS * T_STD_K / P_STD_PA  # ~0.022413969545 m^3/mol
 SIGMA_SB = 5.670374419e-8  # W/(m^2*K^4)
 RHO_PYC = 2100.0  # kg/m^3 (2.10 g/cm^3 pyrolytic carbon skeleton)
 EPS_CLOSED = 0.06  # Percolation / pore closure threshold

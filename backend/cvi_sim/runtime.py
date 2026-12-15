@@ -229,6 +229,7 @@ class SimulationRuntime:
             "kineticScaleSource": config.kineticScaleSource,
             "kineticScaleModelVersion": config.kineticScaleModelVersion,
             "speciesConvergenceMode": config.speciesConvergenceMode,
+            "inletControlMode": config.inletControlMode,
         }
         self.cache.put(key, result)
         elapsed_ms = float(result.get("elapsedMs") or 0.0)

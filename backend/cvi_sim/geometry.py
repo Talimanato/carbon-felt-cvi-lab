@@ -86,6 +86,9 @@ class CylindricalGrid:
     layer_centers_m: list[float]
     layer_thickness_m: float
     r_load_m: float
+    outlet_area: float = 0.0  # m^2
+    unoccluded_inlet_area: float = 0.0  # m^2
+    inlet_fallback_relocated: bool = False
 
 
 @dataclass
@@ -119,6 +122,9 @@ class CartesianGrid3D:
     layer_centers_m: list[float]
     layer_thickness_m: float
     r_load_m: float
+    outlet_area: float = 0.0
+    unoccluded_inlet_area: float = 0.0
+    inlet_fallback_relocated: bool = False
 
 
 def _rz_dimensions(resolution: str) -> tuple[int, int]:
@@ -332,24 +338,11 @@ def build_axisymmetric_grid(
     else:
         outlet_nozzle_r = r_centers <= r_nozzle
     permeable_port = (region == GAS) | (region == POROUS) | (region == GRATE) | (region == DISTRIBUTOR) | (region == CONDUCTIVE_SPACER)
-    inlet_nozzle_r &= permeable_port[0 if config.route == "bottom" else -1]
-    outlet_nozzle_r &= permeable_port[-1 if config.route == "bottom" else 0]
-    if config.inletOpeningMm == 0.0 and not np.any(inlet_nozzle_r):
-        row = permeable_port[0 if config.route == "bottom" else -1]
-        if inlet_radius > 0.0 and np.any(row):
-            nearest = int(np.argmin(np.where(row, np.abs(r_centers - inlet_radius), 1.0e9)))
-            inlet_nozzle_r[nearest] = True
-        elif np.any(row):
-            nearest = int(np.argmin(np.where(row, np.abs(r_centers), 1.0e9)))
-            inlet_nozzle_r[nearest] = True
-    if config.outletOpeningMm == 0.0 and not np.any(outlet_nozzle_r):
-        row = permeable_port[-1 if config.route == "bottom" else 0]
-        if outlet_radius > 0.0 and np.any(row):
-            nearest = int(np.argmin(np.where(row, np.abs(r_centers - outlet_radius), 1.0e9)))
-            outlet_nozzle_r[nearest] = True
-        elif np.any(row):
-            nearest = int(np.argmin(np.where(row, np.abs(r_centers), 1.0e9)))
-            outlet_nozzle_r[nearest] = True
+    inlet_cap_idx = 0 if config.route == "bottom" else -1
+    outlet_cap_idx = -1 if config.route == "bottom" else 0
+    unoccluded_inlet_area = float(np.sum(area_y[inlet_cap_idx, inlet_nozzle_r]))
+    inlet_nozzle_r = inlet_nozzle_r & permeable_port[inlet_cap_idx]
+    outlet_nozzle_r = outlet_nozzle_r & permeable_port[outlet_cap_idx]
 
     if config.route == "bottom":
         inlet_mask[0, inlet_nozzle_r] = True
@@ -366,7 +359,8 @@ def build_axisymmetric_grid(
     if not bare:
         region[iy_dist, dist_mask] = DISTRIBUTOR
 
-    inlet_area = float(np.sum(area_y[0 if config.route == "bottom" else -1, inlet_nozzle_r]))
+    inlet_area = float(np.sum(area_y[inlet_cap_idx, inlet_nozzle_r]))
+    outlet_area = float(np.sum(area_y[outlet_cap_idx, outlet_nozzle_r]))
 
     return CylindricalGrid(
         nr=nr,
@@ -388,10 +382,13 @@ def build_axisymmetric_grid(
         owner_layer=owner_layer,
         inlet_mask=inlet_mask,
         outlet_mask=outlet_mask,
-        inlet_area=max(inlet_area, 1e-6),
+        inlet_area=inlet_area,
         layer_centers_m=[y / 1000.0 for y in layer_ys],
         layer_thickness_m=config.thickness / 1000.0,
         r_load_m=r_load_m,
+        outlet_area=outlet_area,
+        unoccluded_inlet_area=unoccluded_inlet_area,
+        inlet_fallback_relocated=False,
     )
 
 
@@ -802,15 +799,25 @@ def build_3d_grid(
     )
 
     if config.route in ("bottom", "top"):
-        def end_opening(x: float, z: float, opening: float) -> np.ndarray:
-            radius_mm = config.diameter / 2
-            size = opening or 0.24 * radius_mm
+        def end_opening(x: float, z: float, opening: float, annular_radius: float) -> np.ndarray:
+            radius_mm = config.diameter / 2.0
+            if opening > 0.0:
+                size = opening
+                offset = math.hypot(x, z)
+                scale = min(1.0, (radius_mm - size) / offset) if offset else 1.0
+                return ((px_2d - x * scale) ** 2 + (pz_2d - z * scale) ** 2 <= size ** 2) & (~outside_2d)
+            if annular_radius > 0.0:
+                r_target = min(annular_radius, radius_mm)
+                half_w = max(dx_mm * 1.05, 1.0)
+                return (np.abs(radial_2d - r_target) <= half_w) & (~outside_2d)
+            size = 0.24 * radius_mm
             offset = math.hypot(x, z)
             scale = min(1.0, (radius_mm - size) / offset) if offset else 1.0
             return ((px_2d - x * scale) ** 2 + (pz_2d - z * scale) ** 2 <= size ** 2) & (~outside_2d)
 
-        inlet_xz = end_opening(config.inletX, config.inletZ, config.inletOpeningMm)
-        outlet_xz = end_opening(config.outletX, config.outletZ, config.outletOpeningMm)
+        inlet_xz = end_opening(config.inletX, config.inletZ, config.inletOpeningMm, config.inletRadiusMm)
+        outlet_xz = end_opening(config.outletX, config.outletZ, config.outletOpeningMm, config.outletRadiusMm)
+        unoccluded_inlet_area = float(np.sum(inlet_xz)) * dx * dz
         if config.route == "bottom":
             inlet_mask[:, 0, :] = inlet_xz & port_permeable[:, 0, :]
             outlet_mask[:, -1, :] = outlet_xz & port_permeable[:, -1, :]
@@ -824,6 +831,7 @@ def build_3d_grid(
         dist_xz = (radial_2d / 1000.0 <= 0.86 * r_furnace) & (~outside_2d)
         region[:, iy_dist, :] = np.where(dist_xz & (region[:, iy_dist, :] == GAS), DISTRIBUTOR, region[:, iy_dist, :])
         inlet_area = float(np.sum(inlet_mask)) * dx * dz
+        outlet_area = float(np.sum(outlet_mask)) * dx * dz
     else:  # 'side' inlet on -x wall -> outlet on +x wall
         def side_opening(y_mm: float, z_mm: float, opening_mm: float) -> tuple[np.ndarray, np.ndarray]:
             half_z = opening_mm / 1000.0 or 0.26 * r_furnace
@@ -837,12 +845,14 @@ def build_3d_grid(
         inlet_y, inlet_z = side_opening(config.inletY, config.inletZ, config.inletOpeningMm)
         outlet_y, outlet_z = side_opening(config.outletY, config.outletZ, config.outletOpeningMm)
         # The first chamber cell is the wall face, even when a fixture covers it.
+        unoccluded_inlet_count = 0
         for iz in np.where(inlet_z)[0]:
             chamber_x = np.flatnonzero(~outside_2d[iz])
             if not chamber_x.size:
                 continue
             ix = chamber_x[0]
             for iy in np.where(inlet_y)[0]:
+                unoccluded_inlet_count += 1
                 inlet_mask[iz, iy, ix] = port_permeable[iz, iy, ix]
         for iz in np.where(outlet_z)[0]:
             chamber_x = np.flatnonzero(~outside_2d[iz])
@@ -851,7 +861,9 @@ def build_3d_grid(
             ix = chamber_x[-1]
             for iy in np.where(outlet_y)[0]:
                 outlet_mask[iz, iy, ix] = port_permeable[iz, iy, ix]
+        unoccluded_inlet_area = float(unoccluded_inlet_count) * dy * dz
         inlet_area = float(np.sum(inlet_mask)) * dy * dz
+        outlet_area = float(np.sum(outlet_mask)) * dy * dz
 
     return CartesianGrid3D(
         nx=nx,
@@ -872,8 +884,11 @@ def build_3d_grid(
         owner_layer=owner_layer,
         inlet_mask=inlet_mask,
         outlet_mask=outlet_mask,
-        inlet_area=max(inlet_area, 1e-6),
+        inlet_area=inlet_area,
         layer_centers_m=[y / 1000.0 for y in layer_ys],
         layer_thickness_m=config.thickness / 1000.0,
         r_load_m=r_load_m,
+        outlet_area=outlet_area,
+        unoccluded_inlet_area=unoccluded_inlet_area,
+        inlet_fallback_relocated=False,
     )

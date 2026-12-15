@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .mesh_import import validate_surface_mesh
@@ -22,6 +22,9 @@ GridResolution = Literal["fast", "standard", "fine"]
 SiteSaturation = bool | Literal["local"]
 KineticScaleSource = Literal["nominal", "manual", "calibrated", "multi-calibrated"]
 SpeciesConvergenceMode = Literal["fixed", "adaptive"]
+InletControlMode = Literal["flow", "velocity"]
+InletVelocityTemperatureBasis = Literal["inlet", "hot-setpoint"]
+InletAreaBasis = Literal["open-grid", "nominal"]
 
 
 KINETIC_MODEL_VERSION = "methane-li2008-split-v3"
@@ -104,7 +107,11 @@ class Config(BaseModel):
     mechanismYaml: str = Field(default="", max_length=65536, repr=False)
     carrier: Carrier = "nitrogen"
     fraction: float = Field(default=45.0, ge=0.0, le=100.0)
-    flow: float = Field(default=15.0, ge=0.1, le=100.0)
+    flow: Optional[float] = Field(default=15.0, ge=0.1, le=100.0, allow_inf_nan=False)
+    inletControlMode: InletControlMode = "flow"
+    inletVelocityMs: Optional[float] = Field(default=None, gt=0.0, le=50.0, allow_inf_nan=False)
+    inletVelocityTemperatureBasis: InletVelocityTemperatureBasis = "hot-setpoint"
+    inletAreaBasis: InletAreaBasis = "open-grid"
     temperature: float = Field(default=1050.0, ge=800.0, le=1300.0)
     pressure: float = Field(default=10.0, ge=1.0, le=100.0)
     hours: float = Field(default=100.0, ge=0.0, le=500.0)
@@ -193,8 +200,50 @@ class Config(BaseModel):
     speciesMaxIterations: int = Field(default=40, ge=2, le=128)
     speciesRelaxation: float = Field(default=1.0, ge=0.2, le=1.0, allow_inf_nan=False)
 
+    @model_validator(mode="before")
+    @classmethod
+    def validate_inlet_control_inputs(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        mode = data.get("inletControlMode", "flow")
+        has_flow = "flow" in data and data.get("flow") is not None
+        has_vel = "inletVelocityMs" in data and data.get("inletVelocityMs") is not None
+        if mode == "velocity":
+            if has_flow:
+                raise ValueError(
+                    "给定标准流量 (flow) 与给定入口速度 (inletVelocityMs) 不得同时强制指定；velocity 模式请省略 flow 或设为 null"
+                )
+            updated = dict(data)
+            updated["flow"] = None
+            return updated
+        if mode == "flow" and has_vel:
+            raise ValueError(
+                "流量控制模式 (flow) 与给定入口速度 (inletVelocityMs) 不得同时强制指定；若需定速请将 inletControlMode 设为 'velocity' 且不提供 flow"
+            )
+        return data
+
     @model_validator(mode="after")
     def validate_loading_height(self) -> "Config":
+        if self.inletControlMode == "flow":
+            if self.inletVelocityMs is not None:
+                raise ValueError(
+                    "流量控制模式 (flow) 与给定入口速度 (inletVelocityMs) 不得同时强制指定；若需定速请将 inletControlMode 设为 'velocity' 且不提供 flow"
+                )
+            if self.flow is None:
+                raise ValueError("流量控制模式 (flow) 必须提供 0.1–100 SLM 的标准流量")
+        else:
+            if self.flow is not None:
+                raise ValueError(
+                    "给定标准流量 (flow) 与给定入口速度 (inletVelocityMs) 不得同时强制指定；velocity 模式请省略 flow 或设为 null"
+                )
+            if self.inletVelocityMs is None:
+                raise ValueError("速度控制模式 (velocity) 必须提供 (0, 50] m/s 范围内的入口速度 inletVelocityMs")
+            if self.solverEngine != "python-fvm":
+                raise ValueError("速度控制模式 (velocity) 仅支持 Python FVM 求解器")
+            if self.couplingMode != "coupled":
+                raise ValueError("速度控制模式 (velocity) 仅支持双向耦合模式 (coupled)")
+            if self.schedule:
+                raise ValueError("速度控制模式 (velocity) 暂不支持工艺时间表 (schedule)，多段工艺请使用流量控制模式")
         if self.speciesConvergenceMode == "adaptive":
             if self.solverEngine != "python-fvm":
                 raise ValueError("自适应组分收敛仅支持 Python FVM 求解器")
@@ -355,6 +404,8 @@ class SweepRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_sweep_bounds(self) -> "SweepRequest":
+        if self.config.inletControlMode == "velocity" and self.parameter == "flow":
+            raise ValueError("速度控制模式 (velocity) 下不能扫描标准流量 (flow)，请切换到 flow 模式或选择其他扫描参数")
         schedule = self.config.schedule
         if schedule and (self.parameter in {"hours", "pressure", "flow"}
                          or (self.parameter == "temperature" and not schedule[0].ramp)):

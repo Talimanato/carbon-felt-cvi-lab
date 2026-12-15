@@ -8,6 +8,12 @@ import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
+from .boundary_audit import (
+    inlet_face_areas,
+    resolve_inlet_flow_slm,
+    slm_to_actual_volumetric_flow,
+    slm_to_carbon_molar_flow,
+)
 from .config import Config
 from .geometry import (
     CONDUCTIVE_SPACER,
@@ -62,6 +68,9 @@ class SpeciesResult:
     byproduct_c_rate: float = 0.0  # independently integrated formation, mol C/s
     convergence: dict[str, Any] | None = None
     instantaneous_carbon_imbalance_pct: float | None = None
+    inlet_vol_flow_m3_s: float = 0.0
+    discrete_inlet_c_flux: float = 0.0
+    effective_flow_slm: float = 0.0
 
 
 SPECIES_KEYS = ("precursor", "ethylene", "pah", "hydrogen", "acetylene", "byproductCarbon")
@@ -536,6 +545,7 @@ def solve_species_2d(
     picard_iters: int = 5,
     mechanism: GasMechanism | None = None,
     cancel_event: threading.Event | None = None,
+    effective_flow_slm: float | None = None,
 ) -> SpeciesResult:
     _check_cancel(cancel_event)
     if config.speciesConvergenceMode == "adaptive" and mechanism is not None:
@@ -546,7 +556,15 @@ def solve_species_2d(
     idx = np.arange(n_tot, dtype=np.int32).reshape(ny, nr)
 
     p_pa = config.pressure * 1000.0
-    t_in_k = float(np.mean(T_K[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
+    if np.any(grid.inlet_mask):
+        t_in_vals = T_K[grid.inlet_mask]
+        if float(np.max(t_in_vals) - np.min(t_in_vals)) == 0.0:
+            t_in_k = float(np.mean(t_in_vals))
+        else:
+            in_areas = inlet_face_areas(config, grid)
+            t_in_k = float(np.sum(in_areas) / np.sum(in_areas / np.maximum(t_in_vals, 1.0)))
+    else:
+        t_in_k = 300.0
     c_tot_in = p_pa / (R_GAS * t_in_k)
     x_prec_in = 0.0 if config.gas == "argon" else config.fraction / 100.0
     x_h2_in = (1.0 - x_prec_in) if config.carrier == "hydrogen" else 0.0
@@ -554,10 +572,11 @@ def solve_species_2d(
     c1_in = c_tot_in * x_prec_in
     c4_in = c_tot_in * x_h2_in
 
-    # Physical inlet carbon molar flow rate [mol C/s] from SLM
+    # Physical inlet carbon molar flow rate [mol C/s] from SLM (273.15 K / 101.325 kPa)
+    flow_slm = float(effective_flow_slm) if effective_flow_slm is not None else resolve_inlet_flow_slm(config, grid, t_in_k)[0]
     n_c1 = 3.0 if config.gas == "propane" else 1.0
-    mol_tot_s = (config.flow / 60000.0) * (101325.0 / (R_GAS * 273.15))
-    inlet_c_flux = mol_tot_s * x_prec_in * n_c1
+    inlet_c_flux = slm_to_carbon_molar_flow(flow_slm, config.gas, config.fraction)
+    q_in_total = slm_to_actual_volumetric_flow(flow_slm, p_pa, t_in_k)
 
     if config.gas == "argon" or config.fraction <= 0.0:
         zeros = np.zeros((ny, nr), dtype=np.float64)
@@ -566,6 +585,9 @@ def solve_species_2d(
             zeros, zeros, zeros, c4_only, zeros, zeros, zeros, 0.0, 0.0, 0.0,
             convergence=make_no_reaction_record(config.speciesConvergenceMode),
             instantaneous_carbon_imbalance_pct=None,
+            inlet_vol_flow_m3_s=q_in_total,
+            discrete_inlet_c_flux=0.0,
+            effective_flow_slm=flow_slm,
         )
 
     opaque = (
@@ -589,13 +611,13 @@ def solve_species_2d(
     q_e[face_opaque_r] = 0.0
     q_n[face_opaque_y] = 0.0
     # Imposed inlet volume flux for the mass-conserving boundary source
-    q_in_total = (config.flow / 60000.0) * (101325.0 / p_pa) * (t_in_k / 273.15)
     inlet_row = 0 if config.route == "bottom" else ny - 1
     boundary_area = np.zeros((ny, nr), dtype=np.float64)
     boundary_area[inlet_row, :] = grid.area_y[0 if config.route == "bottom" else -1, :]
-    inlet_face_areas = boundary_area[grid.inlet_mask]
+    inlet_face_areas_2d = boundary_area[grid.inlet_mask]
     q_in_cell = np.zeros((ny, nr), dtype=np.float64)
-    q_in_cell[grid.inlet_mask] = q_in_total * inlet_face_areas / max(float(np.sum(inlet_face_areas)), 1.0e-18)
+    q_in_cell[grid.inlet_mask] = q_in_total * inlet_face_areas_2d / max(float(np.sum(inlet_face_areas_2d)), 1.0e-18)
+    discrete_inlet_c_flux = float(np.sum(q_in_cell[grid.inlet_mask]) * c1_in * n_c1)
     outlet_row = ny - 1 if config.route == "bottom" else 0
     inlet_r_mask = grid.inlet_mask[inlet_row, :]
     outlet_r_mask = grid.outlet_mask[outlet_row, :]
@@ -726,8 +748,9 @@ def solve_species_2d(
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1_lag, c2_lag, c3_lag, c4_lag, c5_lag, kin)
         effectiveness = terms["eta2"]
         if mechanism is not None:
+            c_tot_local = p_pa / (R_GAS * np.maximum(T_K, 250.0))
             c1_s, c2_s, c3_s, c4_s, c5_s = _mechanism_iteration(
-                mechanism, solve_with_mechanism, T_K, p_pa, c_tot_in, void, grid.porous_frac,
+                mechanism, solve_with_mechanism, T_K, p_pa, c_tot_local, void, grid.porous_frac,
                 terms, kin, (c1_lag, c2_lag, c3_lag, c4_lag, c5_lag), (c1_in, c4_in),
             )
         else:
@@ -873,6 +896,9 @@ def solve_species_2d(
         residuals=residuals,
         convergence=convergence,
         instantaneous_carbon_imbalance_pct=inst_imbalance_pct,
+        inlet_vol_flow_m3_s=q_in_total,
+        discrete_inlet_c_flux=discrete_inlet_c_flux,
+        effective_flow_slm=flow_slm,
     )
 
 
@@ -889,6 +915,7 @@ def solve_species_3d(
     picard_iters: int = 4,
     mechanism: GasMechanism | None = None,
     cancel_event: threading.Event | None = None,
+    effective_flow_slm: float | None = None,
 ) -> SpeciesResult:
     _check_cancel(cancel_event)
     if config.speciesConvergenceMode == "adaptive" and mechanism is not None:
@@ -899,7 +926,14 @@ def solve_species_3d(
     idx = np.arange(n_tot, dtype=np.int32).reshape(nz, ny, nx)
 
     p_pa = config.pressure * 1000.0
-    t_in_k = float(np.mean(T_K[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
+    if np.any(grid.inlet_mask):
+        t_in_vals = T_K[grid.inlet_mask]
+        if float(np.max(t_in_vals) - np.min(t_in_vals)) == 0.0:
+            t_in_k = float(np.mean(t_in_vals))
+        else:
+            t_in_k = float(t_in_vals.size / np.sum(1.0 / np.maximum(t_in_vals, 1.0)))
+    else:
+        t_in_k = 300.0
     c_tot_in = p_pa / (R_GAS * t_in_k)
     x_prec_in = 0.0 if config.gas == "argon" else config.fraction / 100.0
     x_h2_in = (1.0 - x_prec_in) if config.carrier == "hydrogen" else 0.0
@@ -907,14 +941,15 @@ def solve_species_3d(
     c1_in = c_tot_in * x_prec_in
     c4_in = c_tot_in * x_h2_in
 
+    flow_slm = float(effective_flow_slm) if effective_flow_slm is not None else resolve_inlet_flow_slm(config, grid, t_in_k)[0]
     n_c1 = 3.0 if config.gas == "propane" else 1.0
-    mol_tot_s = (config.flow / 60000.0) * (101325.0 / (R_GAS * 273.15))
-    inlet_c_flux = mol_tot_s * x_prec_in * n_c1
-    q_in_total = (config.flow / 60000.0) * (101325.0 / p_pa) * (t_in_k / 273.15)
+    inlet_c_flux = slm_to_carbon_molar_flow(flow_slm, config.gas, config.fraction)
+    q_in_total = slm_to_actual_volumetric_flow(flow_slm, p_pa, t_in_k)
     q_in_cell = np.zeros((nz, ny, nx), dtype=np.float64)
     n_inlet = int(np.sum(grid.inlet_mask))
     if n_inlet > 0:
         q_in_cell[grid.inlet_mask] = q_in_total / n_inlet
+    discrete_inlet_c_flux = float(np.sum(q_in_cell[grid.inlet_mask]) * c1_in * n_c1)
 
     if config.gas == "argon" or config.fraction <= 0.0:
         zeros = np.zeros((nz, ny, nx), dtype=np.float64)
@@ -923,6 +958,9 @@ def solve_species_3d(
             zeros, zeros, zeros, c4_only, zeros, zeros, zeros, 0.0, 0.0, 0.0,
             convergence=make_no_reaction_record(config.speciesConvergenceMode),
             instantaneous_carbon_imbalance_pct=None,
+            inlet_vol_flow_m3_s=q_in_total,
+            discrete_inlet_c_flux=0.0,
+            effective_flow_slm=flow_slm,
         )
 
     opaque = (
@@ -1084,8 +1122,9 @@ def solve_species_3d(
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1_lag, c2_lag, c3_lag, c4_lag, c5_lag, kin)
         effectiveness = terms["eta2"]
         if mechanism is not None:
+            c_tot_local = p_pa / (R_GAS * np.maximum(T_K, 250.0))
             c1_s, c2_s, c3_s, c4_s, c5_s = _mechanism_iteration(
-                mechanism, solve_scalar_3d, T_K, p_pa, c_tot_in, void, grid.porous_frac,
+                mechanism, solve_scalar_3d, T_K, p_pa, c_tot_local, void, grid.porous_frac,
                 terms, kin, (c1_lag, c2_lag, c3_lag, c4_lag, c5_lag), (c1_in, c4_in),
             )
         else:
@@ -1229,4 +1268,7 @@ def solve_species_3d(
         residuals=residuals,
         convergence=convergence,
         instantaneous_carbon_imbalance_pct=inst_imbalance_pct,
+        inlet_vol_flow_m3_s=q_in_total,
+        discrete_inlet_c_flux=discrete_inlet_c_flux,
+        effective_flow_slm=flow_slm,
     )

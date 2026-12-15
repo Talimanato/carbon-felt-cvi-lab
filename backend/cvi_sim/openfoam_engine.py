@@ -19,6 +19,14 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 import numpy as np
 
+from .boundary_audit import (
+    R_GAS,
+    slm_standard_metadata,
+    slm_to_actual_volumetric_flow,
+    slm_to_carbon_molar_flow,
+    slm_to_mass_flow,
+    slm_to_molar_flow,
+)
 from .config import (
     ArrangementObject,
     Config,
@@ -28,6 +36,7 @@ from .config import (
 )
 from .em3d_bridge import compute_3d_em_field, generate_elmer_sif, write_openfoam_qem_field
 from .field_store import get_artifact_store
+from .materials import SPECIES_DB
 
 
 def fiber_orientation_tensor(
@@ -247,6 +256,18 @@ def generate_openfoam_case(
     # 1. system/blockMeshDict
     pad = 1.04
     xm, ym, zm = r_f * pad, h_f / 2.0, r_f * pad
+    if config.route == "top":
+        inlet_face = "(3 2 6 7)"
+        outlet_face = "(0 4 5 1)"
+        wall_faces = "(0 3 7 4) (1 2 6 5) (0 1 2 3) (4 5 6 7)"
+    elif config.route == "side":
+        inlet_face = "(0 3 7 4)"
+        outlet_face = "(1 2 6 5)"
+        wall_faces = "(0 4 5 1) (3 2 6 7) (0 1 2 3) (4 5 6 7)"
+    else:
+        inlet_face = "(0 4 5 1)"
+        outlet_face = "(3 2 6 7)"
+        wall_faces = "(0 3 7 4) (1 2 6 5) (0 1 2 3) (4 5 6 7)"
     (case_dir / "system" / "blockMeshDict").write_text(
         _foam_header("dictionary", "blockMeshDict", "system")
         + f"""
@@ -274,17 +295,17 @@ boundary
     inlet
     {{
         type patch;
-        faces ( (0 4 5 1) );
+        faces ( {inlet_face} );
     }}
     outlet
     {{
         type patch;
-        faces ( (3 2 6 7) );
+        faces ( {outlet_face} );
     }}
     walls
     {{
         type wall;
-        faces ( (0 3 7 4) (1 2 6 5) (0 1 2 3) (4 5 6 7) );
+        faces ( {wall_faces} );
     }}
 );
 """,
@@ -532,16 +553,39 @@ mechanismYaml       "{mech_path}";
     )
 
     # 5. Initial 0/* fields
+    if config.flow is None:
+        raise ValueError("OpenFOAM 引擎仅支持流量控制模式 (flow)")
+    flow_slm = float(config.flow)
     t_k = config.temperature + 273.15
-    p_pa = config.pressure * 1000.0
+    t_in_k = 300.0
+    p_pa = max(config.pressure * 1000.0, 100.0)
     eps0 = max(0.06, 1.0 - config.initialDensity / config.fiberDensity)
-    # Inlet velocity from SLM at operating P, T
-    q_m3_s = (config.flow / 60000.0) * (101325.0 / max(p_pa, 100.0)) * (t_k / 273.15)
-    a_in = max(1e-4, math.pi * (0.24 * r_f) ** 2)
-    u_in = q_m3_s / a_in
-    c_tot = p_pa / (8.314462618 * t_k)
-    c_prec = 0.0 if config.gas == "argon" else c_tot * (config.fraction / 100.0)
-    c_h2 = c_tot * (1.0 - config.fraction / 100.0) if config.carrier == "hydrogen" else 0.0
+
+    # Consistent cold-inlet velocity and molar concentrations over the true OpenFOAM inlet patch
+    if config.route == "side":
+        a_in = max(1e-6, (2.0 * r_f) * h_f)
+        inlet_patch_basis = "openfoam-side-patch"
+    else:
+        a_in = max(1e-6, math.pi * (r_f ** 2))
+        inlet_patch_basis = "openfoam-cylinder-endcap"
+
+    q_in_m3_s = slm_to_actual_volumetric_flow(flow_slm, p_pa, t_in_k)
+    q_hot_m3_s = slm_to_actual_volumetric_flow(flow_slm, p_pa, t_k)
+    u_in = q_in_m3_s / a_in
+    u_hot_equiv = q_hot_m3_s / a_in
+
+    x_prec = 0.0 if config.gas == "argon" else float(config.fraction) / 100.0
+    x_h2 = (1.0 - x_prec) if config.carrier == "hydrogen" else 0.0
+    c_tot_in = p_pa / (R_GAS * t_in_k)
+    c_prec_in = c_tot_in * x_prec
+    c_h2_in = c_tot_in * x_h2
+    c_tot_hot = p_pa / (R_GAS * t_k)
+    c_prec_hot = c_tot_hot * x_prec
+    c_h2_hot = c_tot_hot * x_h2
+
+    sp_g = SPECIES_DB[config.gas]
+    sp_c = SPECIES_DB[config.carrier]
+    m_mix = x_prec * sp_g.molar_mass + (1.0 - x_prec) * sp_c.molar_mass
 
     def write_scalar(name: str, dims: str, internal: float, inlet_val: float) -> None:
         (case_dir / "0" / name).write_text(
@@ -560,14 +604,14 @@ boundaryField
         )
 
     write_scalar("p", "[1 -1 -2 0 0 0 0]", p_pa, p_pa)
-    write_scalar("T", "[0 0 0 1 0 0 0]", t_k, 300.0)
+    write_scalar("T", "[0 0 0 1 0 0 0]", t_k, t_in_k)
     write_scalar("porosity", "[0 0 0 0 0 0 0]", eps0, 1.0)
     write_scalar("rhoFelt", "[1 -3 0 0 0 0 0]", config.initialDensity * 1000.0, 0.0)
-    write_scalar("CH4", "[0 -3 0 0 1 0 0]", c_prec, c_prec)
+    write_scalar("CH4", "[0 -3 0 0 1 0 0]", c_prec_hot, c_prec_in)
     write_scalar("C2H4", "[0 -3 0 0 1 0 0]", 0.0, 0.0)
     write_scalar("C2H2", "[0 -3 0 0 1 0 0]", 0.0, 0.0)
     write_scalar("C6H6", "[0 -3 0 0 1 0 0]", 0.0, 0.0)
-    write_scalar("H2", "[0 -3 0 0 1 0 0]", c_h2, c_h2)
+    write_scalar("H2", "[0 -3 0 0 1 0 0]", c_h2_hot, c_h2_in)
 
     u_vec = f"(0 {u_in:.6g} 0)" if config.route == "bottom" else f"(0 {-u_in:.6g} 0)" if config.route == "top" else f"({u_in:.6g} 0 0)"
     (case_dir / "0" / "U").write_text(
@@ -626,6 +670,23 @@ foamToVTK -latestTime
         "turbulence": config.openfoamTurbulence,
         "fiberOrientation": config.fiberOrientation,
         "stls": sorted(stls.keys()),
+        "boundaryAudit": {
+            "slmStandard": slm_standard_metadata(),
+            "route": config.route,
+            "flowSlm": flow_slm,
+            "inletTempK": t_in_k,
+            "setpointTempK": t_k,
+            "inletPatchBasis": inlet_patch_basis,
+            "inletPatchAreaMm2": a_in * 1.0e6,
+            "inletVelocityMs": u_in,
+            "hotEquivalentVelocityMs": u_hot_equiv,
+            "inletVolumetricFlowM3S": q_in_m3_s,
+            "inletPrecursorConcMolM3": c_prec_in,
+            "inletH2ConcMolM3": c_h2_in,
+            "analyticalMolarFlowMolS": slm_to_molar_flow(flow_slm),
+            "analyticalCarbonMolarFlowMolS": slm_to_carbon_molar_flow(flow_slm, config.gas, config.fraction),
+            "analyticalMassFlowKgS": slm_to_mass_flow(flow_slm, m_mix),
+        },
     }
     (case_dir / "cvi_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest

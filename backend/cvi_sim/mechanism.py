@@ -128,9 +128,11 @@ class GasMechanism:
         tracked = np.maximum(0, np.stack([field.ravel()[active] for field in fields], axis=1))
         mole = np.zeros((count, self.gas.n_species))
         mole[:, self.transported] = tracked
-        # The incompressible transport fields are on the inlet concentration
-        # basis. Recover mole fractions on that same basis before applying T/P.
-        mole[:, self.carrier] += np.maximum(0.0, reference_total - tracked.sum(axis=1))
+        # Recover mole fractions against local total molar density (or a
+        # caller-supplied scalar reference) before applying T/P.
+        ref = np.asarray(reference_total, dtype=np.float64)
+        ref_active = ref.ravel()[active] if ref.ndim > 0 else ref
+        mole[:, self.carrier] += np.maximum(0.0, ref_active - tracked.sum(axis=1))
         temp = temperature.ravel()[active].clip(280, 2600)
         self.state.TPX = temp, pressure_pa, mole
         production = self.state.creation_rates[:, self.transported] * 1000

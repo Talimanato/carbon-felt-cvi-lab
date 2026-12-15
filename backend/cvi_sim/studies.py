@@ -148,6 +148,8 @@ class UncertaintyRequest(SimulationRequest):
 
     @model_validator(mode="after")
     def validate_bounds(self) -> UncertaintyRequest:
+        if self.config.inletControlMode == "velocity" and "flow" in self.bounds:
+            raise ValueError("速度控制模式 (velocity) 下不能对标准流量 (flow) 进行不确定度采样")
         if not self.bounds or not self.bounds.keys() <= INPUT_BOUNDS.keys():
             raise ValueError("请提供至少一个受支持的采样参数")
         if self.config.solverEngine != "python-fvm":

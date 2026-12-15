@@ -6,6 +6,7 @@ import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
+from .boundary_audit import resolve_inlet_flow_slm, slm_to_mass_flow
 from .config import Config
 from .geometry import (
     CONDUCTIVE_SPACER,
@@ -38,6 +39,10 @@ class FlowResult2D:
     reynolds_number: float
     iterations: int
     residuals: list[dict[str, float]] = field(default_factory=list)
+    inlet_velocity_ms: float = 0.0
+    inlet_mass_flow_kg_s: float = 0.0
+    inlet_vol_flow_m3_s: float = 0.0
+    effective_flow_slm: float = 0.0
 
 
 @dataclass
@@ -55,6 +60,10 @@ class FlowResult3D:
     reynolds_number: float
     iterations: int
     residuals: list[dict[str, float]] = field(default_factory=list)
+    inlet_velocity_ms: float = 0.0
+    inlet_mass_flow_kg_s: float = 0.0
+    inlet_vol_flow_m3_s: float = 0.0
+    effective_flow_slm: float = 0.0
 
 
 def _opaque_mask(region: np.ndarray) -> np.ndarray:
@@ -89,8 +98,13 @@ def solve_flow_2d(
     T_K: np.ndarray,
     initial_guess: Optional[FlowResult2D] = None,
     max_iters: int = 6,
+    effective_flow_slm: Optional[float] = None,
 ) -> FlowResult2D:
     """Solve axisymmetric Navier-Stokes + Darcy-Brinkman + Boussinesq on a staggered MAC grid via Oseen-Picard."""
+    if not np.any(grid.inlet_mask) or grid.inlet_area <= 0.0:
+        raise ValueError("进气口完全无可通流网格单元，请增大开口、加密网格或移动遮挡构件")
+    if not np.any(grid.outlet_mask):
+        raise ValueError("出气口没有可通流网格单元，请增大开口、加密网格或移动遮挡构件")
     ny, nr = grid.ny, grid.nr
     rho = gas.rho
     mu = gas.mu
@@ -98,19 +112,34 @@ def solve_flow_2d(
     drag_horizontal = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityRadial)
     drag_axial = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityAxial)
 
-    q_std = config.flow / 60000.0
-    rho_std = 101325.0 * gas.molar_mass / (R_GAS * 273.15)
-    m_dot_in = q_std * rho_std
-
-    rho_in_mean = float(np.mean(rho[grid.inlet_mask])) if np.any(grid.inlet_mask) else float(np.mean(rho))
-    in_sign = 1.0 if config.route == "bottom" else -1.0
-    u_in_mag = m_dot_in / max(rho_in_mean * grid.inlet_area, 1.0e-12)
-    uy_in = in_sign * u_in_mag
-
     inlet_row = 0 if config.route == "bottom" else ny - 1
     inlet_r_mask = grid.inlet_mask[inlet_row, :]
-    inlet_area_row = grid.area_y[0, inlet_r_mask]
+    inlet_area_row = grid.area_y[0 if config.route == "bottom" else -1, inlet_r_mask]
+    inlet_area_sum = float(np.sum(inlet_area_row))
+
+    rho_in_vals = rho[inlet_row, inlet_r_mask]
+    if float(np.max(rho_in_vals) - np.min(rho_in_vals)) == 0.0:
+        rho_in_mean = float(np.mean(rho_in_vals))
+    else:
+        rho_in_mean = float(np.sum(rho_in_vals * inlet_area_row) / max(inlet_area_sum, 1.0e-30))
+
+    if effective_flow_slm is None:
+        t_in_vals = T_K[inlet_row, inlet_r_mask]
+        if float(np.max(t_in_vals) - np.min(t_in_vals)) == 0.0:
+            t_in_k = float(np.mean(t_in_vals))
+        else:
+            t_in_k = float(inlet_area_sum / np.sum(inlet_area_row / np.maximum(t_in_vals, 1.0)))
+        flow_slm, _ = resolve_inlet_flow_slm(config, grid, t_in_k)
+    else:
+        flow_slm = float(effective_flow_slm)
+    m_dot_in = slm_to_mass_flow(flow_slm, gas.molar_mass)
+
+    in_sign = 1.0 if config.route == "bottom" else -1.0
+    u_in_mag = m_dot_in / max(rho_in_mean * grid.inlet_area, 1.0e-30)
+    uy_in = in_sign * u_in_mag
+
     m_dot_in_actual = float(np.sum(rho[inlet_row, inlet_r_mask] * u_in_mag * inlet_area_row))
+    q_in_vol_actual = float(u_in_mag * inlet_area_sum)
 
     # Staggered face sizes
     n_ur = ny * (nr - 1)
@@ -449,6 +478,10 @@ def solve_flow_2d(
         reynolds_number=reynolds,
         iterations=iters_done,
         residuals=residuals,
+        inlet_velocity_ms=float(u_in_mag),
+        inlet_mass_flow_kg_s=m_dot_in_actual,
+        inlet_vol_flow_m3_s=q_in_vol_actual,
+        effective_flow_slm=flow_slm,
     )
 
 
@@ -460,8 +493,13 @@ def solve_flow_3d(
     T_K: np.ndarray,
     initial_guess: Optional[FlowResult3D] = None,
     max_iters: int = 24,
+    effective_flow_slm: Optional[float] = None,
 ) -> FlowResult3D:
     """Solve 3D Navier-Stokes + Darcy-Brinkman + Boussinesq on a staggered MAC grid via SIMPLE."""
+    if not np.any(grid.inlet_mask) or grid.inlet_area <= 0.0:
+        raise ValueError("进气口完全无可通流网格单元，请增大开口、加密网格或移动遮挡构件")
+    if not np.any(grid.outlet_mask):
+        raise ValueError("出气口没有可通流网格单元，请增大开口、加密网格或移动遮挡构件")
     nz, ny, nx = grid.nz, grid.ny, grid.nx
     n_p = nz * ny * nx
     rho = gas.rho
@@ -470,15 +508,24 @@ def solve_flow_3d(
     drag_horizontal = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityRadial)
     drag_axial = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityAxial)
 
-    q_std = config.flow / 60000.0
-    rho_std = 101325.0 * gas.molar_mass / (R_GAS * 273.15)
-    m_dot_in = q_std * rho_std
+    rho_in_vals = rho[grid.inlet_mask]
+    rho_in_mean = float(np.mean(rho_in_vals))
+    if effective_flow_slm is None:
+        t_in_vals = T_K[grid.inlet_mask]
+        if float(np.max(t_in_vals) - np.min(t_in_vals)) == 0.0:
+            t_in_k = float(np.mean(t_in_vals))
+        else:
+            t_in_k = float(t_in_vals.size / np.sum(1.0 / np.maximum(t_in_vals, 1.0)))
+        flow_slm, _ = resolve_inlet_flow_slm(config, grid, t_in_k)
+    else:
+        flow_slm = float(effective_flow_slm)
+    m_dot_in = slm_to_mass_flow(flow_slm, gas.molar_mass)
 
-    rho_in_mean = float(np.mean(rho[grid.inlet_mask])) if np.any(grid.inlet_mask) else float(np.mean(rho))
-    u_in_mag = m_dot_in / max(rho_in_mean * grid.inlet_area, 1.0e-12)
+    u_in_mag = m_dot_in / max(rho_in_mean * grid.inlet_area, 1.0e-30)
 
     inlet_face_area = (grid.dx * grid.dz) if config.route in ("bottom", "top") else (grid.dy * grid.dz)
     m_dot_in_actual = float(np.sum(rho[grid.inlet_mask] * u_in_mag * inlet_face_area))
+    q_in_vol_actual = float(u_in_mag * grid.inlet_area)
 
     ax, ay, az = grid.dy * grid.dz, grid.dx * grid.dz, grid.dx * grid.dy
     vol = grid.cell_vol
@@ -851,4 +898,8 @@ def solve_flow_3d(
         reynolds_number=reynolds,
         iterations=iters_done,
         residuals=residuals,
+        inlet_velocity_ms=float(u_in_mag),
+        inlet_mass_flow_kg_s=m_dot_in_actual,
+        inlet_vol_flow_m3_s=q_in_vol_actual,
+        effective_flow_slm=flow_slm,
     )

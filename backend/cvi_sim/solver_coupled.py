@@ -11,6 +11,11 @@ import numpy as np
 from scipy.ndimage import distance_transform_edt, maximum_filter
 
 from .acceptance import CARBON_LIMIT_PCT
+from .boundary_audit import (
+    build_boundary_audit,
+    inlet_temperature_stats,
+    resolve_inlet_flow_slm,
+)
 from .config import ArrangementObject, Config, generate_arrangement, layer_count, loading_height
 from .geometry import (
     OUTSIDE,
@@ -578,6 +583,7 @@ def run_simulation(
     cancel_event: Optional[threading.Event] = None,
     *,
     isothermal_grid: CylindricalGrid | None = None,
+    custom_grid: CylindricalGrid | None = None,
     species_iterations: int = 3,
 ) -> dict[str, Any]:
     def _check_cancel() -> None:
@@ -598,12 +604,20 @@ def run_simulation(
         ):
             raise ValueError("两尺度求解每个层位需要一块与工艺厚度一致的平板预制体")
     use_rz = config.radiationMode != "surface" and is_axisymmetric_case(config, objects)
+    if isothermal_grid is not None and custom_grid is not None:
+        raise ValueError("不能同时指定 isothermal_grid 与 custom_grid")
     if isothermal_grid is not None and (
         not use_rz or config.heatingMode != "resistance" or config.schedule
         or not math.isclose(isothermal_grid.r_furnace * 2000, config.diameter)
         or not math.isclose(isothermal_grid.height * 1000, config.height)
     ):
         raise ValueError("等温对照需要尺寸匹配的轴对称网格及恒定电阻炉工况")
+    if custom_grid is not None and (
+        not use_rz or config.heatingMode != "resistance" or config.schedule
+        or not math.isclose(custom_grid.r_furnace * 2000, config.diameter)
+        or not math.isclose(custom_grid.height * 1000, config.height)
+    ):
+        raise ValueError("自定义轴对称网格需要尺寸匹配的恒定电阻炉工况")
     if config.solverMode == "axisymmetric" and not use_rz:
         raise ValueError("轴对称求解只适用于居中圆柱/环形碳毡；分块料架或偏心碳毡请使用三维求解")
 
@@ -641,7 +655,12 @@ def run_simulation(
     n_macro = len(stages) - 1
 
     if use_rz:
-        grid = isothermal_grid if isothermal_grid is not None else build_axisymmetric_grid(config, objects)
+        if isothermal_grid is not None:
+            grid = isothermal_grid
+        elif custom_grid is not None:
+            grid = custom_grid
+        else:
+            grid = build_axisymmetric_grid(config, objects)
         shape = (grid.ny, grid.nr)
         vol = grid.vol
         porous_mask = grid.region == POROUS
@@ -653,9 +672,9 @@ def run_simulation(
         porous_mask = grid.region == POROUS
         felt_vol = np.where(porous_mask, grid.porous_frac * vol, 0.0)
 
-    if not np.any(grid.inlet_mask):
+    if not np.any(grid.inlet_mask) or grid.inlet_area <= 0.0:
         raise ValueError("进气口完全无可通流网格单元，请增大开口、加密网格或移动遮挡构件")
-    if not np.any(grid.outlet_mask):
+    if not np.any(grid.outlet_mask) or getattr(grid, "outlet_area", 1.0) <= 0.0:
         raise ValueError("出气口没有可通流网格单元，请增大开口、加密网格或移动遮挡构件")
     surface_radiation = (
         build_surface_radiation(grid, route=config.route)
@@ -835,15 +854,14 @@ def run_simulation(
         rho_g_curr = np.where(porous_mask, rho_kg_curr / 1000.0, 0.0)
         por_pct = np.where(porous_mask, eps_curr * 100.0, 0.0)
         temp_c = therm_curr.temperature_k - 273.15
-        # Species are solved on the same incompressible inlet-temperature molar
-        # basis as the flow field. Export mole fractions on that basis as well;
-        # dividing by the hot local molar density would fake compressible
-        # expansion and can produce impossible >100% readings.
-        t_in_k = float(np.mean(therm_curr.temperature_k[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
-        c_tot_ref = p_pa / (R_GAS * max(t_in_k, 250.0))
+        # Species concentrations expand thermally with the variable-density flow
+        # field (div(rho u) = 0 -> c ~ P / (R * T_local)). Normalize exported
+        # vol% by the local ideal-gas molar density while capping by active sum
+        # so total active species percentage never exceeds 100%.
+        c_tot_local = p_pa / (R_GAS * np.maximum(therm_curr.temperature_k, 250.0))
         c5_field = spec_curr.c5 if spec_curr.c5 is not None else np.zeros_like(spec_curr.c4)
         c_active_sum = spec_curr.c1 + spec_curr.c2 + spec_curr.c3 + spec_curr.c4 + c5_field
-        c_norm = np.maximum(c_tot_ref, c_active_sum)
+        c_norm = np.maximum(c_tot_local, c_active_sum)
         c1_pct = spec_curr.c1 / c_norm * 100.0
         c2_pct = spec_curr.c2 / c_norm * 100.0
         c3_pct = spec_curr.c3 / c_norm * 100.0
@@ -934,6 +952,9 @@ def run_simulation(
     byproduct_outlet_g = 0.0
     cumulative_removed_g = 0.0
     stage_operations = []
+    effective_flow_slm = 0.0
+    last_boundary_audit: Optional[dict[str, Any]] = None
+    step_boundary_warnings: list[str] = []
     for step_idx, stage in enumerate(stages):
         _check_cancel()
         if stage.flip or stage.strip_depth_mm:
@@ -1007,16 +1028,21 @@ def run_simulation(
             k0_list = micro.kappa[porous_mask]
             kappa0_val = float(np.mean(k0_list)) if k0_list.size else 1.0
 
-        # 2 outer buoyancy-thermal coupling passes on step 0 (1 pass suffices on subsequent warm-started steps)
+        # 2 outer buoyancy-thermal coupling passes on step 0 and on schedule discontinuities
+        # so temperature/pressure/flow jumps re-sync flow density with the new thermal field.
         solve_reactor = not two_scale or step_idx == 0
-        n_outer = (2 if step_idx == 0 else 1) if solve_reactor else 0
+        n_outer = (2 if step_idx == 0 or stage.discontinuity else 1) if solve_reactor else 0
         for _ in range(n_outer):
             _check_cancel()
+            t_in_stats = inlet_temperature_stats(active, grid, T_k)
+            t_in_curr = t_in_stats["inletTempHarmonicK"] if t_in_stats["inletTempHarmonicK"] is not None else 300.0
+            effective_flow_slm, _ = resolve_inlet_flow_slm(active, grid, t_in_curr)
             if use_rz:
                 em_res = solve_em_2d(active, grid, micro.sigma)
                 flow_res = solve_flow_2d(
                     active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
                     max_iters=4 if flow_prev is None else 2,
+                    effective_flow_slm=effective_flow_slm,
                 )
                 if isothermal_grid is not None:
                     # Fixed hot inlet as well as hot zone. Flow, species and
@@ -1037,6 +1063,7 @@ def run_simulation(
                 flow_res = solve_flow_3d(
                     active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
                     max_iters=22 if flow_prev is None else 14,
+                    effective_flow_slm=effective_flow_slm,
                 )
                 therm_res = solve_thermal_3d(
                     active, grid, gas_props, micro.k_eff, flow_res.ux, flow_res.uy, flow_res.uz,
@@ -1056,12 +1083,33 @@ def run_simulation(
                 spec_res = solve_species_2d(
                     active, grid, gas_props, micro, T_k, flow_prev.ur_face, flow_prev.uy_face, em_res.j_mag,
                     picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
+                    effective_flow_slm=effective_flow_slm,
                 )
             else:
                 spec_res = solve_species_3d(
                     active, grid, gas_props, micro, T_k, flow_prev.ux_face, flow_prev.uy_face, flow_prev.uz_face, em_res.j_mag,
                     picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
+                    effective_flow_slm=effective_flow_slm,
                 )
+            step_audit = build_boundary_audit(
+                active,
+                grid,
+                gas_props,
+                T_k,
+                flow_prev,
+                spec_res,
+                effective_flow_slm=effective_flow_slm,
+                solver_mode_used="axisymmetric" if use_rz else "3d",
+                isothermal=isothermal_grid is not None,
+            )
+            step_vol_diff = step_audit["fluxConservation"]["flowVsSpeciesInletVolRelDiffPct"]
+            if step_vol_diff is not None and abs(step_vol_diff) > 0.05:
+                msg = (
+                    f"第 {step_idx} 步流动与组分入口体积通量存在 {step_vol_diff:+.3f}% 温态松弛偏差（B6a 审计）"
+                )
+                if msg not in step_boundary_warnings:
+                    step_boundary_warnings.append(msg)
+            last_boundary_audit = step_audit
             step_conv = (
                 dict(spec_res.convergence)
                 if spec_res.convergence is not None
@@ -1134,9 +1182,11 @@ def run_simulation(
 
         # Evaluate virtual sensors on final macro state
         if step_idx == n_macro or config.hours == 0.0:
-            t_in_k = float(np.mean(T_k[grid.inlet_mask])) if np.any(grid.inlet_mask) else 300.0
-            c_tot_ref = p_pa / (R_GAS * max(t_in_k, 250.0))
-            conc_pct_field = spec_res.c1 / c_tot_ref * 100.0
+            c_tot_local = p_pa / (R_GAS * np.maximum(T_k, 250.0))
+            c5_sensor = spec_res.c5 if spec_res.c5 is not None else np.zeros_like(spec_res.c4)
+            c_active_sensor = spec_res.c1 + spec_res.c2 + spec_res.c3 + spec_res.c4 + c5_sensor
+            c_norm_sensor = np.maximum(c_tot_local, c_active_sensor)
+            conc_pct_field = spec_res.c1 / c_norm_sensor * 100.0
             if use_rz:
                 def sample_rz(px_mm: float, py_mm: float, pz_mm: float) -> tuple[float, float, float, float]:
                     r_m = math.hypot(px_mm, pz_mm) / 1000.0
@@ -1428,6 +1478,13 @@ def run_simulation(
     except Exception:
         artifact_id = None
 
+    if last_boundary_audit is not None and step_boundary_warnings:
+        existing_w = list(last_boundary_audit.get("warnings") or [])
+        for msg in step_boundary_warnings:
+            if msg not in existing_w:
+                existing_w.append(msg)
+        last_boundary_audit["warnings"] = existing_w
+
     return {
         "engine": "python-fvm-coupled",
         "artifactId": artifact_id,
@@ -1530,6 +1587,7 @@ def run_simulation(
             "residualHistory": residual_history,
             "carbonBalance": carbon_balance,
             "numericalAudit": audit,
+            "boundaryAudit": last_boundary_audit,
             "cacheHit": False,
         },
     }

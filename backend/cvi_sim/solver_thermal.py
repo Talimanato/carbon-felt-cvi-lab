@@ -163,11 +163,18 @@ def solve_thermal_2d(
         t_wall_ext = t_amb_k
 
     heater_fixed = (grid.region == HEATER) if config.heatingMode == "resistance" else np.zeros((ny, nr), dtype=bool)
+    bare_wall_heated = config.heatingMode == "resistance" and not np.any(heater_fixed)
     t_heater_profile = _zone_heater_temperature_k(config, ny)
     t_heater = float(np.mean(t_heater_profile))
+    t_bare_wall_profile = t_heater_profile - 18.0
     fixed_t = heater_fixed | grid.inlet_mask
 
-    ua_r = u_wall * grid.area_r[:, -1]
+    if bare_wall_heated:
+        ua_r = (k_eff[:, -1] / (0.5 * grid.dr)) * grid.area_r[:, -1]
+        c_outer_rad = np.where(rad_active[:, -1], h_marshak * grid.area_r[:, -1], 0.0)
+    else:
+        ua_r = u_wall * grid.area_r[:, -1]
+        c_outer_rad = np.zeros(ny, dtype=np.float64)
     cap_bot = (~grid.inlet_mask[0, :]) & (~grid.outlet_mask[0, :])
     cap_top = (~grid.inlet_mask[-1, :]) & (~grid.outlet_mask[-1, :])
     ua_bot = np.where(cap_bot, u_wall * grid.area_y[0, :], 0.0)
@@ -200,6 +207,8 @@ def solve_thermal_2d(
     ap_g_base[:, 1:] += np.where(m_rl, c_lr, 0.0)
     ap_g_base[:-1, :] += np.where(m_bt, c_bt, 0.0)
     ap_g_base[1:, :] += np.where(m_tb, c_bt, 0.0)
+    if bare_wall_heated:
+        ap_g_base[:, -1] += c_outer_rad
     ap_g_m = np.where(rad_opaque, 1.0, ap_g_base)
 
     re_m = np.where(rad_opaque[:, :-1] | rad_opaque[:, 1:], 0.0, re_rad)
@@ -220,7 +229,7 @@ def solve_thermal_2d(
 
         ap_t = ap_t_cond.copy()
         rhs_t = q_src * grid.vol
-        rhs_t[:, -1] += ua_r * t_wall_ext
+        rhs_t[:, -1] += ua_r * (t_bare_wall_profile if bare_wall_heated else t_wall_ext)
         rhs_t[0, :] += ua_bot * t_wall_ext
         rhs_t[-1, :] += ua_top * t_wall_ext
 
@@ -293,6 +302,8 @@ def solve_thermal_2d(
         rhs_g[:, 1:] -= np.where(m_rl, c_lr * lin_12[:, :-1], 0.0)
         rhs_g[:-1, :] -= np.where(m_bt, c_bt * lin_12[1:, :], 0.0)
         rhs_g[1:, :] -= np.where(m_tb, c_bt * lin_12[:-1, :], 0.0)
+        if bare_wall_heated:
+            rhs_g[:, -1] += c_outer_rad * (4.0 * SIGMA_SB * (t_bare_wall_profile ** 4))
 
         rhs_both = np.concatenate([rhs_t.ravel(), rhs_g.ravel()])
         mat = sp.coo_matrix(
@@ -316,7 +327,7 @@ def solve_thermal_2d(
             break
 
     if config.heatingMode == "resistance":
-        p_wall = float(np.sum(ua_r * (T[:, -1] - t_wall_ext)))
+        p_wall = 0.0 if bare_wall_heated else float(np.sum(ua_r * (T[:, -1] - t_wall_ext)))
         p_wall += float(np.sum(ua_bot * (T[0, :] - t_wall_ext)))
         p_wall += float(np.sum(ua_top * (T[-1, :] - t_wall_ext)))
         if config.route == "bottom":
@@ -417,7 +428,7 @@ def solve_thermal_3d(
 
     heater_fixed = (grid.region == HEATER) if config.heatingMode == "resistance" else np.zeros((nz, ny, nx), dtype=bool)
     t_heater = t_set_k + 18.0
-    fixed_t = heater_fixed | (grid.inlet_mask & (grid.region == GAS)) | out_mask
+    fixed_t = heater_fixed | grid.inlet_mask | out_mask
 
     row_cat = np.concatenate([
         idx.ravel(),
