@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { DEFAULT, simulate, type SpeciesConvergenceStep, type SpeciesConvergenceSummary } from '../src/model.ts';
 import {
+  RECOMMENDED_ADAPTIVE_SPECIES_RELAXATION,
   auditSummary,
   parseSiteModel,
   siteModelOptions,
   speciesConvergenceStepTable,
+  speciesRelaxationOnModeSwitch,
   validationTable,
   type Matrix,
 } from '../src/ui/acceptance.ts';
@@ -501,4 +505,38 @@ test('meshStudyTable surfaces species-convergence-failed status with audit-warn 
   assert.match(failedHtml, /class="audit-warn"[\s\S]*Richardson GCI 不可用/);
   assert.match(failedHtml, /<td class="audit-warn">组分未收敛，无法估计<\/td>/);
   assert.doesNotMatch(failedHtml, /undefined/);
+});
+
+test('UI mode-switch relaxation prefill recommends 0.7 on fixed->adaptive while preserving explicit 1.0 and resetting on adaptive->fixed', () => {
+  assert.equal(DEFAULT.speciesRelaxation, 1);
+  assert.equal(RECOMMENDED_ADAPTIVE_SPECIES_RELAXATION, 0.7);
+
+  // Interactive fixed -> adaptive prefills 0.7 when relaxation is at the fixed-mode value 1
+  assert.equal(speciesRelaxationOnModeSwitch('fixed', 'adaptive', 1), 0.7);
+  assert.equal(speciesRelaxationOnModeSwitch('fixed', 'adaptive', 1.0), 0.7);
+  // Does not overwrite an already customized non-1 relaxation or an adaptive->adaptive event (e.g. loaded JSON with 1.0)
+  assert.equal(speciesRelaxationOnModeSwitch('fixed', 'adaptive', 0.85), null);
+  assert.equal(speciesRelaxationOnModeSwitch('adaptive', 'adaptive', 1), null);
+  // Switching back to fixed always resets relaxation cleanly to 1 so validation never traps the user
+  assert.equal(speciesRelaxationOnModeSwitch('adaptive', 'fixed', 0.7), 1);
+  assert.equal(speciesRelaxationOnModeSwitch('adaptive', 'fixed', 0.1), 1);
+  assert.equal(speciesRelaxationOnModeSwitch('adaptive', 'fixed', Number.NaN), 1);
+
+  // Verify both solver panel and credibility benchmark panel expose the recommended label and mode-switch wiring
+  const root = resolve(import.meta.dirname, '..');
+  const workbench = readFileSync(resolve(root, 'src/workbench.ts'), 'utf8');
+  const main = readFileSync(resolve(root, 'src/main.ts'), 'utf8');
+  const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
+
+  assert.ok(workbench.includes('滞后欠松弛 ω（推荐 0.7）'));
+  assert.ok(workbench.includes("'species-convergence-mode'"));
+  assert.ok(studies.includes('滞后欠松弛 ω（推荐 0.7）'));
+  assert.ok(studies.includes('id="matrix-species-mode"'));
+  assert.ok(studies.includes('speciesRelaxationOnModeSwitch('));
+  assert.ok(main.includes('speciesRelaxationOnModeSwitch('));
+  // Loading saved config JSON goes through applyConfigState/setForm, never triggering the mode-switch prefill
+  const applyStart = main.indexOf('function applyConfigState(');
+  const onFormStart = main.indexOf('function onFormChanged(');
+  assert.ok(applyStart > 0 && onFormStart > applyStart);
+  assert.equal(main.slice(applyStart, onFormStart).includes('speciesRelaxationOnModeSwitch'), false);
 });

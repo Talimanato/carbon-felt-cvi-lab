@@ -22,6 +22,7 @@ import {
   type GridResolution,
   type SensorPoint,
   type Simulation,
+  type SpeciesConvergenceMode,
   type SweepResult,
 } from './model';
 import {
@@ -78,6 +79,7 @@ import {
   isSpeciesConvergenceFailed,
   parseSiteModel,
   speciesConvergenceShortStatus,
+  speciesRelaxationOnModeSwitch,
 } from './ui/acceptance';
 import { FurnaceCampaign } from './ui/furnace-campaign';
 import { FieldProbe } from './ui/field-probe';
@@ -1146,17 +1148,28 @@ function applyConfigState(
 
 function onFormChanged(ev?: Event): void {
   if (ev?.target instanceof HTMLElement && ev.target.id === 'process-recipe') return;
-  if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'speciesConvergenceMode' && ev.target.value === 'fixed') {
+  if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'speciesConvergenceMode') {
     const form = element<HTMLFormElement>('#config-form');
+    const nextMode: SpeciesConvergenceMode = ev.target.value === 'adaptive' ? 'adaptive' : 'fixed';
     const relaxInput = form.elements.namedItem('speciesRelaxation') as HTMLInputElement | null;
-    if (relaxInput) relaxInput.value = String(DEFAULT.speciesRelaxation);
-    const rtolInput = form.elements.namedItem('speciesRtol') as HTMLInputElement | null;
-    if (rtolInput && (!Number.isFinite(rtolInput.valueAsNumber) || rtolInput.valueAsNumber < 1e-6 || rtolInput.valueAsNumber > 1e-1)) {
-      rtolInput.value = String(DEFAULT.speciesRtol);
+    if (relaxInput) {
+      const nextRelaxation = speciesRelaxationOnModeSwitch(
+        storedConfig.speciesConvergenceMode,
+        nextMode,
+        relaxInput.valueAsNumber,
+        DEFAULT.speciesRelaxation,
+      );
+      if (nextRelaxation != null) relaxInput.value = String(nextRelaxation);
     }
-    const maxIterInput = form.elements.namedItem('speciesMaxIterations') as HTMLInputElement | null;
-    if (maxIterInput && (!Number.isInteger(maxIterInput.valueAsNumber) || maxIterInput.valueAsNumber < 2 || maxIterInput.valueAsNumber > 128)) {
-      maxIterInput.value = String(DEFAULT.speciesMaxIterations);
+    if (nextMode === 'fixed') {
+      const rtolInput = form.elements.namedItem('speciesRtol') as HTMLInputElement | null;
+      if (rtolInput && (!Number.isFinite(rtolInput.valueAsNumber) || rtolInput.valueAsNumber < 1e-6 || rtolInput.valueAsNumber > 1e-1)) {
+        rtolInput.value = String(DEFAULT.speciesRtol);
+      }
+      const maxIterInput = form.elements.namedItem('speciesMaxIterations') as HTMLInputElement | null;
+      if (maxIterInput && (!Number.isInteger(maxIterInput.valueAsNumber) || maxIterInput.valueAsNumber < 2 || maxIterInput.valueAsNumber > 128)) {
+        maxIterInput.value = String(DEFAULT.speciesMaxIterations);
+      }
     }
   }
   if ((ev?.target instanceof HTMLInputElement || ev?.target instanceof HTMLSelectElement) && ['kineticScale', 'surfaceActivationScale',

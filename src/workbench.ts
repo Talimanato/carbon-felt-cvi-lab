@@ -14,8 +14,8 @@ function numeric(
   return `<label class="field"><span>${label}<small>${unit}</small></span><input name="${name}" type="number" min="${min}" max="${max}" step="${step}" value="${config[name]}" required /></label>`;
 }
 
-function select(config: Config, label: string, name: keyof Config, options: [string, string][]): string {
-  return `<label class="field"><span>${label}</span><select name="${name}">${options
+function select(config: Config, label: string, name: keyof Config, options: [string, string][], id = ''): string {
+  return `<label class="field"><span>${label}</span><select${id ? ` id="${id}"` : ''} name="${name}">${options
     .map(([value, text]) => `<option value="${value}" ${config[name] === value ? 'selected' : ''}>${text}</option>`)
     .join('')}</select></label>`;
 }
@@ -300,10 +300,10 @@ function solverControls(config: Config): string {
       ${select(config, '组分收敛策略', 'speciesConvergenceMode', [
         ['fixed', '固定迭代（默认）'],
         ['adaptive', '非线性自适应（试算）'],
-      ])}
+      ], 'species-convergence-mode')}
       ${numeric(config, '相对容差 rtol', 'speciesRtol', '—', 1e-6, 0.1, 'any')}
       ${numeric(config, '最大迭代上限', 'speciesMaxIterations', '次', 2, 128, 1)}
-      ${numeric(config, '滞后欠松弛 ω', 'speciesRelaxation', '—', 0.2, 1, 'any')}
+      ${numeric(config, '滞后欠松弛 ω（推荐 0.7）', 'speciesRelaxation', '—', 0.2, 1, 'any')}
     </div>
     <p class="field-hint" id="species-convergence-hint">默认固定迭代保持既有基线一致；自适应模式仅支持 Python FVM 内置机理，不计入固定验收。</p>`;
 

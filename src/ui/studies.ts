@@ -13,6 +13,7 @@ import {
   parseSiteModel,
   siteModelOptions,
   speciesConvergenceStepTable,
+  speciesRelaxationOnModeSwitch,
   validationTable,
   type Matrix,
 } from './acceptance.ts';
@@ -242,7 +243,7 @@ export class StudiesPanel {
           <label class="toolbar-select">迭代上限
             <input id="matrix-species-max-iter" type="number" min="2" max="128" step="1" value="${speciesMaxIter}" ${this.validationRunning || !isAdaptive ? 'disabled' : ''}>
           </label>
-          <label class="toolbar-select">松弛 ω
+          <label class="toolbar-select">滞后欠松弛 ω（推荐 0.7）
             <input id="matrix-species-relaxation" type="number" min="0.2" max="1" step="any" value="${speciesRelaxation}" ${this.validationRunning || !isAdaptive ? 'disabled' : ''}>
           </label>
         </div>
@@ -393,7 +394,21 @@ export class StudiesPanel {
       if (relaxEl) relaxEl.disabled = this.validationRunning || !adaptive;
       if (iterEl) iterEl.disabled = this.validationRunning || adaptive;
     };
-    currentHost('#matrix-species-mode')?.addEventListener('change', syncMatrixSpeciesControls);
+    currentHost('#matrix-species-mode')?.addEventListener('change', () => {
+      const modeEl = host.querySelector<HTMLSelectElement>('#matrix-species-mode');
+      const nextMode: SpeciesConvergenceMode = modeEl?.value === 'adaptive' ? 'adaptive' : 'fixed';
+      const relaxEl = host.querySelector<HTMLInputElement>('#matrix-species-relaxation');
+      const nextRelaxation = speciesRelaxationOnModeSwitch(
+        this.validationSpeciesMode,
+        nextMode,
+        relaxEl ? relaxEl.valueAsNumber : this.validationSpeciesRelaxation,
+      );
+      if (nextRelaxation != null) {
+        this.validationSpeciesRelaxation = nextRelaxation;
+        if (relaxEl) relaxEl.value = String(nextRelaxation);
+      }
+      syncMatrixSpeciesControls();
+    });
     currentHost('#matrix-species-rtol')?.addEventListener('change', event => {
       const val = (event.currentTarget as HTMLInputElement).valueAsNumber;
       if (Number.isFinite(val)) this.validationSpeciesRtol = val;

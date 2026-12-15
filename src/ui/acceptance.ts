@@ -82,6 +82,25 @@ const speciesMetricLabels: Record<string, string> = {
   depositionRate: '局部沉积率',
 };
 
+export const RECOMMENDED_ADAPTIVE_SPECIES_RELAXATION = 0.7;
+
+export function speciesRelaxationOnModeSwitch(
+  previousMode: SpeciesConvergenceMode,
+  nextMode: SpeciesConvergenceMode,
+  currentRelaxation: number,
+  fixedRelaxation = 1,
+): number | null {
+  if (nextMode === 'fixed') return fixedRelaxation;
+  if (
+    previousMode === 'fixed'
+    && nextMode === 'adaptive'
+    && (!Number.isFinite(currentRelaxation) || Math.abs(currentRelaxation - fixedRelaxation) < 1e-12)
+  ) {
+    return RECOMMENDED_ADAPTIVE_SPECIES_RELAXATION;
+  }
+  return null;
+}
+
 export function isSpeciesConvergenceFailed(summary?: SpeciesConvergenceSummary | null): boolean {
   return Boolean(summary && (summary.failedSteps > 0 || summary.speciesConverged === false));
 }

@@ -132,6 +132,15 @@ test('M1 species convergence defaults, legacy JSON import, and opt-in adaptive c
   assert.equal(adaptive.speciesMaxIterations, 64);
   assert.equal(adaptive.speciesRelaxation, 0.7);
 
+  // Explicit saved adaptive config with speciesRelaxation: 1.0 preserves 1.0 (no hidden damping)
+  const adaptiveUnrelaxed = validateConfig({
+    ...DEFAULT,
+    speciesConvergenceMode: 'adaptive',
+    speciesRelaxation: 1.0,
+  });
+  assert.equal(adaptiveUnrelaxed.speciesConvergenceMode, 'adaptive');
+  assert.equal(adaptiveUnrelaxed.speciesRelaxation, 1);
+
   // Built-in propane and two-scale stack remain valid in adaptive mode
   const propaneAdaptive = validateConfig({
     ...DEFAULT,
