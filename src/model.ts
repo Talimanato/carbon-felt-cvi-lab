@@ -328,7 +328,7 @@ export interface NumericalAudit {
   maxFlowImbalancePct: number;
   solidInventoryDefectG: number;
   maxAbsEnergyEquationDefectW: number | null;
-  maxFinalResiduals?: Record<string, number>;
+  maxFinalResiduals?: Record<string, number | null>;
   speciesConvergence?: SpeciesConvergenceSummary | null;
 }
 

@@ -10,6 +10,7 @@ import {
   type Matrix,
 } from '../src/ui/acceptance.ts';
 import { generateEngineeringReportHtml } from '../src/ui/report.ts';
+import { meshStudyTable, type MeshStudy } from '../src/ui/mesh-study.ts';
 
 test('journal transfer shows errors independently of the fixed scorecard', () => {
   const source = { paper: 'Li <2008>', doi: '10.1016/j.compscitech.2007.07.007', knownGap: '单件切片' };
@@ -478,4 +479,23 @@ test('speciesConvergenceStepTable highlights failed steps and engineering report
   assert.match(reportHtml, /非线性自适应组分收敛试算：相对容差 rtol = 0\.0005，单宏步上限 32 次，滞后欠松弛系数 ω = 0\.8/);
   assert.match(reportHtml, /组分未收敛（数值检查未通过）/);
   assert.match(reportHtml, /—（等温）/);
+});
+
+test('meshStudyTable surfaces species-convergence-failed status with audit-warn instead of undefined', () => {
+  const grids: MeshStudy['grids'] = [
+    { resolution: 'fast', shape: [16, 12], cellCount: 192, flowBalancePassed: true, meanDensity: 0.72, uniformity: 88.1, crustingRatio: 1.12 },
+    { resolution: 'standard', shape: [24, 18], cellCount: 432, flowBalancePassed: true, meanDensity: 0.74, uniformity: 87.5, crustingRatio: 1.15 },
+    { resolution: 'fine', shape: [36, 26], cellCount: 936, flowBalancePassed: true, meanDensity: 0.75, uniformity: 87.2, crustingRatio: 1.16 },
+  ];
+  const failedHtml = meshStudyTable({
+    grids,
+    metrics: {
+      meanDensity: { status: 'species-convergence-failed' },
+      uniformity: { status: 'species-convergence-failed' },
+      crustingRatio: { status: 'species-convergence-failed' },
+    },
+  });
+  assert.match(failedHtml, /class="audit-warn"[\s\S]*Richardson GCI 不可用/);
+  assert.match(failedHtml, /<td class="audit-warn">组分未收敛，无法估计<\/td>/);
+  assert.doesNotMatch(failedHtml, /undefined/);
 });
