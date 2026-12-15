@@ -344,8 +344,8 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
     ${result ? `<p class="field-hint">${escapeHtml(liBoundaries[result.boundary ?? 'proxy'])}
       ${port?.flowSLM != null && port.inletAreaMm2 != null && port.hotEquivalentVelocityMS != null
         ? `<br>${port.flowSLM.toFixed(4)} SLM · 网格入口 ${port.inletAreaMm2.toFixed(1)} mm² · 折算至 1368 K 为 ${port.hotEquivalentVelocityMS.toFixed(3)} m/s` : ''}
-      ${transferAdaptive && (result.speciesRtol != null || result.speciesMaxIterations != null)
-        ? `<br>自适应组分收敛试算 · rtol ${formatCompact(result.speciesRtol ?? 1e-3)} · 上限 ${result.speciesMaxIterations ?? 40} 次` : ''}</p>
+      ${transferAdaptive && (result.speciesRtol != null || result.speciesMaxIterations != null || result.speciesRelaxation != null)
+        ? `<br>自适应组分收敛试算 · rtol ${formatCompact(result.speciesRtol ?? 1e-3)} · 上限 ${result.speciesMaxIterations ?? 40} 次 · ω=${formatCompact(result.speciesRelaxation ?? 1)}` : ''}</p>
       <div class="score-header"><span>${result.macroSteps} 宏步${iterSummary} · 实验符号读图</span><span>RMSE (g/cm³)</span></div>
       ${result.cases.map(row => {
         const pct = row.audit?.carbonImbalancePct, limit = row.audit?.carbonLimitPct;
@@ -390,7 +390,7 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
   const trial = run?.hydrogenSiteSaturation === 'local'
     ? '局部温氢饱和 · Li、Tang 等数据参与模型开发' : '入口氢双位点 · Li 数据参与模型开发';
   return `${isSiteTrial ? `<p class="audit-warn">${trial}，不计入固定验收，不是独立验证。</p>` : ''}
-    ${isAdaptive ? `<p class="audit-warn">非线性自适应组分收敛试算（rtol ${formatCompact(run?.speciesRtol ?? 1e-3)}，上限 ${run?.speciesMaxIterations ?? 40} 次），不计入固定验收，不生成固定协议通过标记。</p>` : ''}
+    ${isAdaptive ? `<p class="audit-warn">非线性自适应组分收敛试算（rtol ${formatCompact(run?.speciesRtol ?? 1e-3)}，上限 ${run?.speciesMaxIterations ?? 40} 次，ω=${formatCompact(run?.speciesRelaxation ?? 1)}），不计入固定验收，不生成固定协议通过标记。</p>` : ''}
     ${failedCaseCount > 0 ? `<p class="audit-warn">存在 ${failedCaseCount} 个基准案例组分未收敛，以下误差指标不可作为有效数值结果。</p>` : ''}
     ${score ? scorecard(score, failedCaseCount > 0) : `<p class="field-hint">${run ? `本次为${escapeHtml(grid ?? '')}网格试算，不计入固定指标。` : '运行标准网格获得四项固定指标。'}</p>`}
     <p class="field-hint">${sources.size ? `${sources.size} 篇来源 · ` : ''}${cases.length} 个单件代理案例 · ${radialCount} 个径向测点。未验证多层、料架或圆筒的实测精度。</p>

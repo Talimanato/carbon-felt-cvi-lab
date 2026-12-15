@@ -189,6 +189,7 @@ export class StudiesPanel {
   private validationSpeciesMode: SpeciesConvergenceMode = 'fixed';
   private validationSpeciesRtol = 1e-3;
   private validationSpeciesMaxIter = 40;
+  private validationSpeciesRelaxation = 1;
   private validationRunning = false;
   private uncertainty?: Uncertainty;
   private timeStudy?: TimeStudy;
@@ -215,6 +216,7 @@ export class StudiesPanel {
     const isAdaptive = speciesMode === 'adaptive';
     const speciesRtol = this.validationSpeciesRtol;
     const speciesMaxIter = this.validationSpeciesMaxIter;
+    const speciesRelaxation = this.validationSpeciesRelaxation;
     host.innerHTML = `<div class="study-stack">
       <div class="study-status">
         <p id="study-message" role="status">${escapeHtml(this.message || (allowed ? '' : '完成在线 FVM 求解后可研究当前工况。'))}</p>
@@ -239,6 +241,9 @@ export class StudiesPanel {
           </label>
           <label class="toolbar-select">迭代上限
             <input id="matrix-species-max-iter" type="number" min="2" max="128" step="1" value="${speciesMaxIter}" ${this.validationRunning || !isAdaptive ? 'disabled' : ''}>
+          </label>
+          <label class="toolbar-select">松弛 ω
+            <input id="matrix-species-relaxation" type="number" min="0.2" max="1" step="any" value="${speciesRelaxation}" ${this.validationRunning || !isAdaptive ? 'disabled' : ''}>
           </label>
         </div>
         <p class="field-hint">仅名义模型与固定迭代的标准网格结果计入固定验收。</p>
@@ -381,9 +386,11 @@ export class StudiesPanel {
       currentHost('#matrix-iterations-wrap')?.toggleAttribute('hidden', adaptive);
       const rtolEl = host.querySelector<HTMLInputElement>('#matrix-species-rtol');
       const maxIterEl = host.querySelector<HTMLInputElement>('#matrix-species-max-iter');
+      const relaxEl = host.querySelector<HTMLInputElement>('#matrix-species-relaxation');
       const iterEl = host.querySelector<HTMLSelectElement>('#matrix-iterations');
       if (rtolEl) rtolEl.disabled = this.validationRunning || !adaptive;
       if (maxIterEl) maxIterEl.disabled = this.validationRunning || !adaptive;
+      if (relaxEl) relaxEl.disabled = this.validationRunning || !adaptive;
       if (iterEl) iterEl.disabled = this.validationRunning || adaptive;
     };
     currentHost('#matrix-species-mode')?.addEventListener('change', syncMatrixSpeciesControls);
@@ -394,6 +401,10 @@ export class StudiesPanel {
     currentHost('#matrix-species-max-iter')?.addEventListener('change', event => {
       const val = (event.currentTarget as HTMLInputElement).valueAsNumber;
       if (Number.isFinite(val)) this.validationSpeciesMaxIter = val;
+    });
+    currentHost('#matrix-species-relaxation')?.addEventListener('change', event => {
+      const val = (event.currentTarget as HTMLInputElement).valueAsNumber;
+      if (Number.isFinite(val)) this.validationSpeciesRelaxation = val;
     });
     currentHost('#matrix-run')?.addEventListener('click', async event => {
       if (this.validationRunning) return;
@@ -407,6 +418,9 @@ export class StudiesPanel {
       const speciesMaxIterations = speciesConvergenceMode === 'adaptive'
         ? host.querySelector<HTMLInputElement>('#matrix-species-max-iter')!.valueAsNumber
         : 40;
+      const speciesRelaxation = speciesConvergenceMode === 'adaptive'
+        ? host.querySelector<HTMLInputElement>('#matrix-species-relaxation')!.valueAsNumber
+        : 1.0;
       if (speciesConvergenceMode === 'adaptive') {
         if (!Number.isFinite(speciesRtol) || speciesRtol < 1e-6 || speciesRtol > 1e-1) {
           showMessage('自适应组分相对容差 rtol 必须在 1e-6–0.1 范围内。');
@@ -416,8 +430,13 @@ export class StudiesPanel {
           showMessage('自适应组分最大迭代上限必须为 2–128 的整数。');
           return;
         }
+        if (!Number.isFinite(speciesRelaxation) || speciesRelaxation < 0.2 || speciesRelaxation > 1.0) {
+          showMessage('滞后欠松弛系数 ω 必须在 0.2–1.0 范围内。');
+          return;
+        }
         this.validationSpeciesRtol = speciesRtol;
         this.validationSpeciesMaxIter = speciesMaxIterations;
+        this.validationSpeciesRelaxation = speciesRelaxation;
       }
       this.validationSpeciesMode = speciesConvergenceMode;
       this.validationRunning = true;
@@ -433,6 +452,7 @@ export class StudiesPanel {
       currentHost('#matrix-species-mode')?.setAttribute('disabled', '');
       currentHost('#matrix-species-rtol')?.setAttribute('disabled', '');
       currentHost('#matrix-species-max-iter')?.setAttribute('disabled', '');
+      currentHost('#matrix-species-relaxation')?.setAttribute('disabled', '');
       currentHost('#validation-grid')?.setAttribute('disabled', '');
       const output = currentHost('#matrix-output');
       if (output) output.setAttribute('aria-busy', 'true');
@@ -457,10 +477,14 @@ export class StudiesPanel {
           speciesConvergenceMode,
           speciesRtol,
           speciesMaxIterations,
-          speciesRelaxation: 1.0,
+          speciesRelaxation,
         });
         if (hydrogenSiteSaturation !== (result.hydrogenSiteSaturation ?? false)) throw new Error('后端模型不匹配，请更新 Python FVM 服务。');
         if (speciesConvergenceMode !== (result.speciesConvergenceMode ?? 'fixed')) throw new Error('后端组分收敛模式不匹配，请更新 Python FVM 服务。');
+        if (speciesConvergenceMode === 'adaptive' && result.speciesRelaxation != null
+          && Math.abs(result.speciesRelaxation - speciesRelaxation) > 1e-9) {
+          throw new Error('后端组分松弛系数不匹配，请更新 Python FVM 服务。');
+        }
         if (includeLi2008 && !result.li2008Transfer) throw new Error('后端未返回 Li 2008 结果，请更新 Python FVM 服务。');
         if (includeLi2008 && result.li2008Transfer?.boundary !== li2008Boundary) throw new Error('Li 2008 边界设置不匹配，请更新 Python FVM 服务。');
         if (includeLi2008 && speciesConvergenceMode === 'fixed' && result.li2008Transfer?.minIterations !== li2008MinIterations) {

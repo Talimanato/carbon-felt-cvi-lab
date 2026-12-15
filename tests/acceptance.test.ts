@@ -263,6 +263,7 @@ test('validationTable excludes adaptive trials from CVI-7/1 and surfaces per-cas
     speciesConvergenceMode: 'adaptive',
     speciesRtol: 1e-3,
     speciesMaxIterations: 40,
+    speciesRelaxation: 0.7,
     // Even if a scorecard were present, UI must never render CVI-7/1 on an adaptive run
     scorecard: {
       protocol: 'CVI-7/1',
@@ -271,7 +272,7 @@ test('validationTable excludes adaptive trials from CVI-7/1 and surfaces per-cas
     developmentMetrics: { meanGainPct: metric, worstEndpointPct: metric, worstRadialRMSE: metric, worstCarbonPct: metric },
   };
   const html = validationTable(catalog, adaptiveRun, 'standard');
-  assert.match(html, /class="audit-warn"[\s\S]*非线性自适应组分收敛试算[\s\S]*不计入固定验收/);
+  assert.match(html, /class="audit-warn"[\s\S]*非线性自适应组分收敛试算[\s\S]*ω=0\.7[\s\S]*不计入固定验收/);
   assert.match(html, /自适应试算/);
   assert.doesNotMatch(html, /CVI-7/);
   assert.match(html, /存在 1 个基准案例组分未收敛/);
@@ -339,6 +340,7 @@ test('transferTable displays adaptive summary and flags numerical failures witho
       speciesConvergenceMode: 'adaptive',
       speciesRtol: 1e-3,
       speciesMaxIterations: 40,
+      speciesRelaxation: 0.7,
       cases: [
         {
           fiberVolumeFractionPct: 7.1,
@@ -360,6 +362,7 @@ test('transferTable displays adaptive summary and flags numerical failures witho
     },
   });
   assert.match(html, /8 宏步 · 自适应（最大 40 \/ 总 260 次）/);
+  assert.match(html, /ω=0\.7/);
   assert.match(html, /14\.2% 组分未收敛 · 失败 3 \/ 8 步 · 首个 45 h · 发散 \(diverging\)/);
   assert.match(html, /RMSE 不可采信/);
   assert.match(html, /纤维 14\.2% · 均密度[\s\S]*class="audit-warn">组分未收敛<\/span><b>0\.012<\/b>/);
