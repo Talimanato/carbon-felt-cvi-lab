@@ -39,21 +39,15 @@ class CalibrationPoint(BaseModel):
         return self
 
 
-class CalibrationRequest(BaseModel):
+class Observations(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     config: Config
     arrangement: Optional[list[ArrangementObject]] = Field(default=None, max_length=128)
     points: list[CalibrationPoint] = Field(min_length=1, max_length=12)
-    minScale: float = Field(default=0.1, ge=0.02, le=50.0)
-    maxScale: float = Field(default=10.0, ge=0.02, le=50.0)
-    maxEvaluations: int = Field(default=6, ge=3, le=8)
-    useFastSurrogate: bool = True
 
     @model_validator(mode="after")
-    def validate_request(self) -> "CalibrationRequest":
-        if self.minScale >= self.maxScale:
-            raise ValueError("minScale 必须小于 maxScale")
+    def validate_observations(self) -> "Observations":
         times = [p.timeHours for p in self.points]
         if len(set(times)) != len(times):
             raise ValueError("标定点时间不能重复")
@@ -66,6 +60,19 @@ class CalibrationRequest(BaseModel):
                 raise ValueError("meanDensity 标定点低于初始密度，物理上不可用于增密标定")
             if p.meanDensity is not None and p.meanDensity > max_bulk_density + 1.0e-9:
                 raise ValueError("meanDensity 标定点超过求解器在 6% 闭口残余孔隙率下可达到的致密化上限")
+        return self
+
+
+class CalibrationRequest(Observations):
+    minScale: float = Field(default=0.1, ge=0.02, le=50.0)
+    maxScale: float = Field(default=10.0, ge=0.02, le=50.0)
+    maxEvaluations: int = Field(default=6, ge=3, le=8)
+    useFastSurrogate: bool = True
+
+    @model_validator(mode="after")
+    def validate_request(self) -> "CalibrationRequest":
+        if self.minScale >= self.maxScale:
+            raise ValueError("minScale 必须小于 maxScale")
         return self
 
 
@@ -386,7 +393,10 @@ def fit_kinetic_scale(
 def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[float] = None) -> dict[str, Any]:
     source = getattr(config, "kineticScaleSource", "nominal")
     scale_changed = abs(config.kineticScale - 1.0) > 1.0e-9
-    if source == "calibrated":
+    if source == "multi-calibrated":
+        quantitative_status = "multi-factor-calibrated"
+        accuracy_statement = "当前结果使用联合反演参数。拟合和局部可辨识性不等于独立盲测通过。"
+    elif source == "calibrated":
         quantitative_status = "single-factor-calibrated"
         accuracy_statement = "当前结果使用论文/实验数据拟合的单一沉积动力学系数；只应在相近工况窗口内解释定量结果。"
     elif scale_changed or source == "manual":
@@ -406,6 +416,12 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
         window_issues.append("面对面辐射采用透明气体和等温炉壁，需要独立热场验证。")
     if config.couplingMode == "two-scale":
         window_issues.append("两尺度模型固定反应器气场，需验证增密反馈及平板厚度方向剖面。")
+    if config.poreDiameterLogStd:
+        window_issues.append("双孔径扩散需要孔径分布测量和独立增密实验验证。")
+    if config.hydrogenSiteSaturation:
+        window_issues.append("氢气双位点模型使用 Li 径向数据开发，不是独立验证；入口 H₂/CH₄ 超过 0.5 时位点比例不再增加。")
+    elif config.textureDensityCoupling:
+        window_issues.append("局部织构与热解碳密度的关系需独立测量。")
     if config.mechanismYaml:
         window_issues.append("导入机理改变了均相反应，现有文献标定窗口需要重新验证。")
     if any(factor != 1.0 for factor in (config.permeabilityRadial, config.permeabilityAxial, config.diffusivityRadial, config.diffusivityAxial)):
@@ -458,10 +474,40 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
     }
 
 
-class MultiCalibrationRequest(CalibrationRequest):
+class LayerObservations(Observations):
+    finalLayerDensities: list[float] = Field(default_factory=list, max_length=128)
+
+    @model_validator(mode="after")
+    def check_measurements(self) -> "LayerObservations":
+        if (self.config.schedule or self.finalLayerDensities) and max(p.timeHours for p in self.points) > self.config.hours:
+            raise ValueError("观测时间不能超过炉次时长")
+        if any(s.targetMeanDensity is not None for s in self.config.schedule):
+            raise ValueError("标定需要确定的炉次时长，不能启用目标密度提前停机")
+        if any(not 0 < density <= 3 for density in self.finalLayerDensities):
+            raise ValueError("分层密度应在 (0, 3] g/cm³ 内")
+        return self
+
+
+class FurnaceRun(LayerObservations):
+    runId: str = Field(min_length=1, max_length=80, pattern=r"^\S+$")
+
+
+class MultiCalibrationRequest(CalibrationRequest, LayerObservations):
+    runId: str = Field(default="primary", min_length=1, max_length=80, pattern=r"^\S+$")
+    trainingRuns: list[FurnaceRun] = Field(default_factory=list, max_length=3)
+    holdoutRuns: list[FurnaceRun] = Field(default_factory=list, max_length=4)
     fitActivationScale: bool = True
     fitPyrocarbonDensity: bool = True
+    fitHydrogenInhibition: bool = False
+    fitAxialDiffusivity: bool = False
     regWeight: float = Field(default=1.0e-2, ge=0.0, le=10.0)
+
+    @model_validator(mode="after")
+    def check_split(self) -> "MultiCalibrationRequest":
+        ids = [self.runId, *(r.runId for r in self.trainingRuns + self.holdoutRuns)]
+        if len(set(ids)) != len(ids):
+            raise ValueError("训练与盲测炉次编号不能重复")
+        return self
 
 
 def fit_multi_parameters(
@@ -469,7 +515,7 @@ def fit_multi_parameters(
     sim_runner: Optional[SimRunner] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> dict[str, Any]:
-    """Regularized multi-parameter inverse calibration over [kineticScale, surfaceActivationScale, pyrocarbonDensity]."""
+    """Share material parameters across training runs; score held-out runs only after fitting."""
     if sim_runner is None:
         from .solver_coupled import run_simulation
 
@@ -477,13 +523,6 @@ def fit_multi_parameters(
             return run_simulation(cfg, arr, cancel_event=ce)
 
         sim_runner = default_runner
-
-    max_time = max(p.timeHours for p in request.points)
-    raw = request.config.model_dump()
-    raw["hours"] = max_time
-    raw["gridResolution"] = "fast"
-    raw["macroSteps"] = min(4, max(2, request.config.macroSteps))
-    arrangement = request.arrangement
 
     names = ["kineticScale"]
     initial = [float(request.config.kineticScale)]
@@ -497,35 +536,84 @@ def fit_multi_parameters(
         initial.append(float(request.config.pyrocarbonDensity))
         bounds.append((1.55, 2.20))
 
-    def eval_residuals(vec: np.ndarray) -> np.ndarray:
+    if request.fitHydrogenInhibition:
+        names.append("hydrogenInhibitionScale")
+        initial.append(request.config.hydrogenInhibitionScale)
+        bounds.append((0.1, 10.0))
+    if request.fitAxialDiffusivity:
+        names.append("diffusivityAxial")
+        initial.append(request.config.diffusivityAxial)
+        bounds.append((0.05, 3.0))
+
+    training = [request, *request.trainingRuns]
+
+    def evaluate(run: FurnaceRun | MultiCalibrationRequest, patch: dict[str, float], *, inverse=False):
         if cancel_event is not None and cancel_event.is_set():
             raise SimulationCancelledError("多参数标定已中止")
-        patch = {name: float(val) for name, val in zip(names, vec)}
+        raw = run.config.model_dump()
+        if not run.config.schedule and not run.finalLayerDensities:
+            raw["hours"] = max(p.timeHours for p in run.points)
+        if inverse and request.useFastSurrogate:
+            raw.update(gridResolution="fast", macroSteps=min(4, run.config.macroSteps))
         cfg = Config(**{**raw, **patch})
-        arr = arrangement if arrangement is not None else generate_arrangement(cfg)
+        arr = run.arrangement if run.arrangement is not None else generate_arrangement(cfg)
         sim = sim_runner(cfg, arr, cancel_event)
-        _, _, pred, target, norm_err = _cost_and_rows(sim, request.points)
-        return norm_err
+        if sim["frames"][-1]["time"] < max(p.timeHours for p in run.points) - 1e-9:
+            raise ValueError(f"{run.runId} 观测时间超出仿真范围")
+        _, rows, _, _, errors = _cost_and_rows(sim, run.points)
+        keep = [p.timeHours > 0 for p in run.points]
+        weights = np.array([p.weight for p in run.points])[keep]
+        errors = errors[keep]
+        diag = sim.get("diagnostics", {})
+        audit = diag.get("numericalAudit")
+        flow_passed = audit["maxFlowImbalancePct"] < 5 if audit else diag.get("converged")
+        if inverse and flow_passed is False:
+            raise ValueError(f"{run.runId} 训练炉次流量平衡未达标")
+        result = {
+            "runId": run.runId, "points": rows, "gridResolution": cfg.gridResolution,
+            "meanAbsGainErrorPct": float(np.mean(np.abs(errors))) * 100,
+            "flowBalancePassed": flow_passed, "audit": audit,
+        }
+        observed = run.finalLayerDensities
+        if observed and not inverse:
+            layers = sim["frames"][-1]["layerStats"]
+            if len(layers) != len(observed) or any(layer["volume"] <= 0 for layer in layers):
+                raise ValueError(f"{run.runId} 分层数据与网格解析的装填层不匹配")
+            delta = np.array([layer["mean"] for layer in layers]) - observed
+            result.update(layerDensityErrors=delta.tolist(), layerDensityRMSE=float(np.sqrt(np.mean(delta**2))))
+        return errors * np.sqrt(weights), result
+
+    def eval_residuals(vec: np.ndarray) -> np.ndarray:
+        patch = dict(zip(names, map(float, vec)))
+        return np.concatenate([evaluate(run, patch, inverse=True)[0] for run in training])
 
     fitted = multi_param_regularized_calibration(
         eval_residuals,
         np.array(initial, dtype=np.float64),
         bounds,
         reg_weight=request.regWeight,
-        max_iters=12,
+        max_iters=request.maxEvaluations,
     )
     param_map = dict(zip(names, fitted["params"]))
-    ci_map = dict(zip(names, fitted["ci95"]))
-    calibrated_cfg = request.config.model_copy(
-        update={
-            **param_map,
-            "kineticScaleSource": "calibrated",
-            "kineticScaleModelVersion": KINETIC_MODEL_VERSION,
-        }
-    )
+    identifiable = fitted["jacobianRank"] == len(names) and fitted["observations"] > len(names)
+    train_results = [evaluate(run, param_map)[1] for run in training]
+    holdout_results = [evaluate(run, param_map)[1] for run in request.holdoutRuns]
+    usable = identifiable and fitted["converged"] and all(r["flowBalancePassed"] for r in train_results)
+    ci_map = dict(zip(names, fitted["ci95"])) if usable else None
+    source = "multi-calibrated" if len(names) > 1 else "calibrated"
+    calibrated_cfg = Config(**{
+        **request.config.model_dump(), **param_map,
+        "kineticScaleSource": source if usable else "manual",
+        "kineticScaleModelVersion": KINETIC_MODEL_VERSION,
+    })
     return {
         "status": "ok",
         "parameters": param_map,
+        "training": train_results,
+        "holdout": holdout_results,
+        "jacobianRank": fitted["jacobianRank"],
+        "observations": fitted["observations"],
+        "identifiable": identifiable,
         "ci95": ci_map,
         "rmseNormalized": fitted["rmse"],
         "iterations": fitted["iterations"],

@@ -39,6 +39,7 @@ class ThermalResult:
     thermal_power_w: float
     iterations: int
     residuals: list[dict[str, float]] = field(default_factory=list)
+    energy_defect_w: float = 0.0
 
 
 def _build_k_eff(region: np.ndarray, porous_frac: np.ndarray, k_gas: np.ndarray, k_felt: np.ndarray) -> np.ndarray:
@@ -332,6 +333,7 @@ def solve_thermal_2d(
     return ThermalResult(
         temperature_k=T,
         radiation_g=G,
+        energy_defect_w=float(np.sum((lhs[:n_tot] - rhs_t.ravel())[~fixed_t.ravel()])),
         mean_c=float(np.mean(T_c)),
         min_c=float(np.min(T_c)),
         max_c=float(np.max(T_c)),
@@ -507,7 +509,8 @@ def solve_thermal_3d(
         T_new = np.clip(sol.reshape(nz, ny, nx), 285.0, 2500.0)
         d_t = float(np.max(np.abs(T_new - T)))
         T = 0.75 * T_new + 0.25 * T
-        residuals.append({"energy": relative_residual(mat @ T.ravel(), rhs_t.ravel())})
+        lhs = mat @ T.ravel()
+        residuals.append({"energy": relative_residual(lhs, rhs_t.ravel())})
         if surface_radiation is not None:
             residuals[-1]["radiation"] = radiation_residual
         if d_t < 0.3:
@@ -527,6 +530,7 @@ def solve_thermal_3d(
     return ThermalResult(
         temperature_k=T,
         radiation_g=4.0 * SIGMA_SB * (T ** 4),
+        energy_defect_w=float(np.sum((lhs - rhs_t.ravel())[~fixed_t.ravel()])),
         mean_c=float(np.mean(in_vals)),
         min_c=float(np.min(in_vals)),
         max_c=float(np.max(in_vals)),

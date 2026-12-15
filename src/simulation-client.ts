@@ -548,6 +548,11 @@ export async function calculate(
   if (config.feltMesh.length) throw new Error('STL 体素化求解需要连接 Python FVM 后端。');
   if (config.radiationMode === 'surface') throw new Error('面对面辐射需要连接 Python FVM 后端。');
   if (config.couplingMode === 'two-scale') throw new Error('两尺度求解需要连接 Python FVM 后端。');
+  if (config.poreDiameterLogStd) throw new Error('双孔径扩散需要连接 Python FVM 后端。');
+  if (config.hydrogenSiteSaturation || config.textureDensityCoupling) throw new Error('织构或双位点模型需要连接 Python FVM 后端。');
+  if (config.surfaceActivationScale !== 1 || config.hydrogenInhibitionScale !== 1) {
+    throw new Error('自定义活化能与氢抑制系数需要连接 Python FVM 后端。');
+  }
   if (config.mechanismYaml) throw new Error('Cantera 气相机理需要连接 Python FVM 后端。');
   if ([config.permeabilityRadial, config.permeabilityAxial, config.diffusivityRadial, config.diffusivityAxial].some(value => value !== 1)) {
     throw new Error('定向渗透率和扩散需要连接 Python FVM 后端。');

@@ -63,6 +63,36 @@ def test_gci_infers_order_with_unequal_refinement_ratios():
     assert grid_estimate(spacings, [1.0, 1.0, 1.0])["status"] == "undetermined"
 
 
+def test_two_pore_diffusion_and_time_refinement():
+    from backend.cvi_sim.config import SimulationRequest
+    from backend.cvi_sim.materials import felt_microstructure, mixture_gas_properties
+    from backend.cvi_sim.studies import run_time_study
+
+    temperature = np.array([1300., 1300.])
+    gas = mixture_gas_properties(temperature, 20000, "methane", "nitrogen", 50)
+    args = (np.array([0.88, 0.12]), 0.88, temperature, gas, "methane")
+    mono = felt_microstructure(*args)
+    split = felt_microstructure(*args, pore_log_std=0.7)
+    for a, b, molecular in zip(mono.d_eff, split.d_eff, gas.d_mol):
+        assert np.all((a < b) & (b < molecular))
+        assert b[1] < b[0]
+    np.testing.assert_array_equal(mono.kappa, split.kappa)
+    with pytest.raises(ValidationError):
+        Config(poreDiameterLogStd=0.7, couplingMode="two-scale")
+
+    class Runtime:
+        def run_cached_simulation(self, cfg, arrangement, cancel_event):
+            assert cfg.gridResolution == "fast"
+            density = 1 + (cfg.hours / cfg.macroSteps)**2
+            return {"frames": [{"mean": density, "gain": 0}],
+                    "diagnostics": {"numericalAudit": {"maxFlowImbalancePct": 0}, "crustingRatio": 1}}, False
+
+    req = SimulationRequest(config=Config(hours=2, gridResolution="fast"))
+    study = run_time_study(req, Runtime(), Event())
+    assert study["metrics"]["meanDensity"]["order"] == pytest.approx(2)
+    assert study["metrics"]["massGainG"]["lastChangePct"] is None
+
+
 def test_process_ramp_and_boundary_changes_land_on_exact_times():
     cfg = Config(
         macroSteps=4,
@@ -164,6 +194,26 @@ def test_uncertainty_bounds_and_reproducible_ranked_samples(monkeypatch):
     assert output["band"][-1]["p5"] < output["band"][-1]["p95"]
     with pytest.raises(ValidationError):
         UncertaintyRequest(config=Config(), bounds={**bounds, "fiberRadiusUm": {"low": 0, "high": 4}})
+
+
+def test_uncertainty_single_input_layer_quantiles_and_flow_gate(monkeypatch):
+    def simulate(config, *_args, **_kwargs):
+        density = config.temperature / 1000
+        return {"diagnostics": {"converged": True, "numericalAudit": {
+                    "carbonImbalancePct": 6, "maxFlowImbalancePct": 10 if config.flow == 1 else 0}},
+                "frames": [{"time": 1, "mean": density, "gain": 2 * density,
+                            "layerStats": [{"volume": 1, "mean": density}]}]}
+
+    monkeypatch.setattr("backend.cvi_sim.studies.run_simulation", simulate)
+    req = UncertaintyRequest(config=Config(), bounds={"temperature": {"low": 950, "high": 1050}})
+    result = run_uncertainty(req, Event())
+    assert result["finalLayerDensities"] == [result["finalDensity"]]
+    assert result["finalMassGainG"]["p50"] == 2 * result["finalDensity"]["p50"]
+    assert result["maxCarbonImbalancePct"] == 6
+    req.config.flow = 1
+    assert run_uncertainty(req, Event())["band"] == []
+    with pytest.raises(ValidationError):
+        UncertaintyRequest(config=Config(zoneTemperatures=[980]*3), bounds=req.bounds)
 
 
 def test_surface_radiation_view_factors_are_closed_reciprocal_and_isothermal():

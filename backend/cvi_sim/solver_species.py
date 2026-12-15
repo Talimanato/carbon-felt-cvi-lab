@@ -48,9 +48,26 @@ class SpeciesResult:
     outlet_c_flux: float = 0.0  # mol C/s evaluated at the outlet boundary
     reaction_enthalpy_w_m3: np.ndarray | None = None
     residuals: list[dict[str, float]] = field(default_factory=list)
+    byproduct_c_flux: float = 0.0  # passive carbon subset of outlet_c_flux, mol C/s
+    byproduct_c_rate: float = 0.0  # independently integrated formation, mol C/s
 
 
-SPECIES_KEYS = ("precursor", "ethylene", "pah", "hydrogen", "acetylene")
+SPECIES_KEYS = ("precursor", "ethylene", "pah", "hydrogen", "acetylene", "byproductCarbon")
+
+
+def _byproduct_carbon(config, mechanism, kin, void, c2, solve, volume, outlet):
+    """Transport the non-acetylene branch of ethylene cracking as passive mol C.
+
+    The reduced methane mechanism specifies a yield, not the identities of
+    these products. Use ethylene mobility and no deposition or feedback.
+    Never infer the source from a global inlet/outlet discrepancy.
+    """
+    if mechanism is not None or config.gas != "methane":
+        return 0.0, 0.0
+    source = 2.0 * (1.0 - kin["y_c2h2"]) * void * kin["k_g2"] * c2
+    zeros = np.zeros_like(source)
+    tracer = solve(5, source, zeros, 0.0, zeros)
+    return float(np.sum(source * volume)), float(np.sum(tracer * outlet))
 
 
 def _gas_void_fraction(region: np.ndarray, porous_frac: np.ndarray, eps_felt: np.ndarray, solid_frac: np.ndarray | None = None) -> np.ndarray:
@@ -95,10 +112,11 @@ def _species_effective_diff(
 
 def _directional_diffusion(config, grid, gas, micro):
     def fields(multiplier):
-        return [
+        diffusion = [
             _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], multiplier * micro.d_eff[i])
             for i in range(5)
         ]
+        return [*diffusion, diffusion[1]]
 
     horizontal = fields(config.diffusivityRadial)
     axial = horizontal if config.diffusivityAxial == config.diffusivityRadial else fields(config.diffusivityAxial)
@@ -329,6 +347,18 @@ def _creck_methane_activation_h2_inhibition(T_K: np.ndarray, c_h2: np.ndarray, c
     return np.clip(a / np.maximum(a + ratio, 1.0e-30), 0.0, 1.0)
 
 
+def _saturating_site_fraction(config: Config) -> float:
+    """Empirical Hill response to added H2, not reaction-generated H2.
+
+    Selected using the Li profiles, not an elementary reaction order.
+    Freeze at the upper end of the development range for richer H2 feeds.
+    """
+    if not config.hydrogenSiteSaturation or config.carrier != "hydrogen" or config.fraction <= 0:
+        return 0.0
+    ratio = min(0.5, (100.0 - config.fraction) / config.fraction)
+    return ratio ** 3 / (ratio ** 3 + 0.2 ** 3)
+
+
 def _surface_terms(
     config: Config,
     micro: FeltMicrostructure,
@@ -357,6 +387,13 @@ def _surface_terms(
         # reduced network; retain the former absolute-H2 engineering inhibition.
         i1 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
     i2 = _ratio_inhibition(c4, c2, 1.104 * h_scale)
+    site_fraction = _saturating_site_fraction(config)
+    if site_fraction:
+        # Exploratory two-site fit to Li, not part of the published constants.
+        # Replace a fraction of the ratio-inhibited sites with saturable
+        # ethylene uptake c/(1+Kc), K in m³/mol. The same sink drives gas
+        # removal, deposition and H2 production in both spatial solvers.
+        i2 = (1.0 - site_fraction) * i2 + site_fraction / (1.0 + 29.0 * c2)
     i5 = _ratio_inhibition(c4, c5, 3.269 * h_scale)
     i3 = _ratio_inhibition(c4, c3, 0.5887 * h_scale)
 
@@ -580,7 +617,7 @@ def solve_species_2d(
     def solve_with_mechanism(index, source, sink, inlet, _previous):
         return solve_scalar_2d(index, source, sink, inlet)
 
-    for _ in range(max(picard_iters, 8) if mechanism is not None else picard_iters):
+    for _ in range(max(picard_iters, 8) if mechanism is not None or _saturating_site_fraction(config) else picard_iters):
         residuals.append({})
         # CRECK's detailed homogeneous methane mechanism does not reproduce the
         # strong added-H2 inhibition assumed by the old lumped gas-phase model.
@@ -664,6 +701,9 @@ def solve_species_2d(
     )
 
     total_c_rate = float(np.sum(r_c * grid.vol))
+    byproduct_rate, byproduct_flux = _byproduct_carbon(
+        config, mechanism, kin, void, c2, solve_with_mechanism, grid.vol, np.where(grid.outlet_mask, q_out_cells, 0.0),
+    )
     efficiency = (total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
 
     return SpeciesResult(
@@ -680,7 +720,8 @@ def solve_species_2d(
         effectiveness=effectiveness,
         c5=c5,
         thiele_allocation=thiele_allocation,
-        outlet_c_flux=float(np.sum((q_out_cells * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5))[grid.outlet_mask])),
+        byproduct_c_rate=byproduct_rate, byproduct_c_flux=byproduct_flux,
+        outlet_c_flux=byproduct_flux + float(np.sum((q_out_cells * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5))[grid.outlet_mask])),
         residuals=residuals,
     )
 
@@ -844,7 +885,7 @@ def solve_species_3d(
     half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
     effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
-    for _ in range(max(picard_iters, 8) if mechanism is not None else picard_iters):
+    for _ in range(max(picard_iters, 8) if mechanism is not None or _saturating_site_fraction(config) else picard_iters):
         residuals.append({})
         i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4, c1)
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
@@ -923,6 +964,9 @@ def solve_species_3d(
     )
 
     total_c_rate = float(np.sum(r_c) * grid.cell_vol)
+    byproduct_rate, byproduct_flux = _byproduct_carbon(
+        config, mechanism, kin, void, c2, solve_scalar_3d, grid.cell_vol, q_out_field,
+    )
     efficiency = (total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
 
     return SpeciesResult(
@@ -939,6 +983,7 @@ def solve_species_3d(
         effectiveness=effectiveness,
         c5=c5,
         thiele_allocation=thiele_allocation,
-        outlet_c_flux=float(np.sum(q_out_field * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5))),
+        byproduct_c_rate=byproduct_rate, byproduct_c_flux=byproduct_flux,
+        outlet_c_flux=byproduct_flux + float(np.sum(q_out_field * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5))),
         residuals=residuals,
     )

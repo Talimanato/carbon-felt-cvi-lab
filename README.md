@@ -1,36 +1,56 @@
 # CVI Lab · 碳毡多物理场增密实验室
 
-面向 C/C 复合材料碳毡化学气相渗透（Chemical Vapor Infiltration, CVI）工艺探索与机理仿真的生产级三维实验工作台，集成了 Python SciPy 有限体积法（FVM）多物理场双向耦合后端、Three.js 交互式三维物理场视口以及单文件离线降级模式。
+用于 C/C 复合材料碳毡化学气相渗透（CVI）的工艺研究工作台。可以建立装料与温压程序，用 Python/SciPy 有限体积法（FVM）计算增密过程，在 Three.js 中查看局部物理场，再用文献或独立炉次数据检验结果。**这是工程代理模型，不是已通过实炉精度认证的数字孪生。**
+
+[快速启动](#快速启动) · [精度与限制](#定量可信度边界) · [后端 API](#后端-api-端点) · [测试](#自动化测试) · [标定与验证方法](docs/research/validation-and-calibration.md)
+
+| 使用方式 | 适合的任务 | 限制 |
+|---|---|---|
+| 在线 Python FVM（默认） | 轴对称或三维求解、时间表、场探针、扫描、标定、可信度研究 | 网格、边界和反应机理影响结果；需核查守恒和收敛 |
+| 离线单文件 | 演示装料、查看三维场和探索趋势 | WebWorker 精简核，不等价于后端 FVM，不能运行固定验收或标定 |
+| OpenFOAM 扩展 | 导出算例包、对接外部求解环境 | 执行需要额外运行时；本文的精度数据不适用于该引擎 |
 
 ## 核心能力
 
-- **全物理场双向强耦合求解后端 (`backend/cvi_sim`)**
+- **分步耦合求解后端 (`backend/cvi_sim`)**：宏步更新准稳态气相、流动与温度，子步累积沉积量，孔隙结构反馈到后续求解。
   - **流场 (`solver_flow.py`)**：2D 轴对称或全三维交错网格（MAC FVM）求解变物性 Navier–Stokes–Brinkman + Boussinesq 自然对流，结合 Kozeny–Carman 渗透率演化。
   - **热场 (`solver_thermal.py`)**：全隐式 $2N\times 2N$ Newton 耦合求解能量方程与 P1 辐射传输方程，覆盖电阻加热管、感应耦合外热壁与 E-CVI 内热外冷反梯度。
   - **电磁场 (`solver_em.py`)**：复矢量磁位 Helmholtz 方程求解高频感应线圈涡流与趋肤效应；三维/轴对称直流电势 $\nabla\cdot(\sigma_{\mathrm{eff}}\nabla\varphi)=0$ 求解 E-CVI 电流密度与焦耳热。
-  - **4 组分沉积与微结构 (`solver_species.py`, `materials.py`)**：求解前驱体（$\mathrm{CH_4}/\mathrm{C_3H_8}$）、$\mathrm{C_2}$ 中间体、PAH 芳烃及副产 $\mathrm{H_2}$ 抑制，结合重叠圆柱比表面积 $S_v(\varepsilon)$、Thiele 模数 $\Phi$ 与闭孔阈值 $\varepsilon_c=0.06$。
+  - **沉积与微结构 (`solver_species.py`, `materials.py`)**：内置甲烷模型分别输运 CH₄、C₂H₄、C₂H₂、PAH 和 H₂，另以被动碳示踪量核算含碳副产物。支持比表面积演化、分子与 Knudsen 扩散、可选双孔径近似和闭孔阈值 0.06。丙烷使用独立的简化路径。
 - **三维可视化与工程工具 (`src/scene.ts`, `src/workbench.ts`)**
-  - **7 大物理场视图**：密度、孔隙率、热场、相对表压 $\Delta P$、组分 / Thiele $\Phi$、电磁（$|B|$ / $|J|$ / $Q_{\mathrm{em}}$）与流场 $|u|$。
+  - **8 个物理场视图**：密度、孔隙率、温度、压强、组分 / Thiele 模数、电磁、流场和沉积速率。沉积速率视图需要 Python FVM。
   - **实时三维点探针**：悬停任意切片平面或碳毡表面即可读取三维坐标 $(x,y,z)$ 与多物理场局部数值；支持等轴/正视/俯视/侧视预设视角、`XY`/`ZY`/`XZ` 自由切片、剖切模式、气动羽流颗粒与热电偶探针显示。
-  - **5 套工业工艺配方模板**：一键切换标准甲烷电阻炉、高频感应、直接通电 E-CVI、低结壳丙烷中心气道与三维料架侧向流。
+  - **快速预设与工艺程序**：从甲烷电阻炉、感应加热、直接通电 E-CVI、丙烷中心气道或料架侧向流等预设开始，支持分段温度、压力、气氛与流量。
   - **流式参数扫描与 Pareto 寻优**：SSE 实时推送扫描进度与可随时中止的耦合任务，自动标出兼顾高密度、高均匀性与低结壳比的推荐工艺点。
   - **工程报告与数据导出**：支持独立可打印 HTML 工程仿真报告（含 3D 截图、KPI、分层与探针表）、CSV 时序表、JSON 工况导入导出与高清 PNG 截图。
 - **直立圆筒工业件 3D 装填**：新增 `竖直圆筒` 布局和“直立圆筒工业炉 (全3D)”预设，可表示 Zhou 2024 类薄壁圆筒碳毡/保温筒，底部进气沿内孔上升并向径向筒壁渗透；纤维半径 `fiberRadiusUm` 会同时改变比表面积、渗透率与有效扩散。
-- **论文/实验数据标定与交叉验证**：结果面板可粘贴增重、相对增重或平均密度数据，反演单一表面沉积动力学系数 `kineticScale`；“运行文献交叉验证”会用 Benzinger 1999 三个端点要求同一共享系数同时成立，`GET /api/validation/benchmarks` 提供已核对文献包络与几何边界。
-- **生产级后端特性 (`backend/app.py`, `backend/cvi_sim/runtime.py`)**
+- **标定与盲测**：单参数反演 `kineticScale`，或联合反演动力学、活化能、热解碳密度、氢抑制和轴向扩散参数。多炉次标定按炉次划分训练与盲测，支持观测权重、分层密度误差和可辨识性检查。
+- **可信度研究**：查看碳收支、流量不平衡、固体质量差和能量方程残差；比较网格与时间步，或用拉丁超立方采样估算增重和分层密度的分位数。分位带反映输入假设，不代表实测预测区间；方程残差不是独立的整炉热量收支。
+- **服务运行与诊断 (`backend/app.py`, `backend/cvi_sim/runtime.py`)**
   - 有界线程池并发限流、客户端断开/AbortSignal 协同取消、SHA-256 内容寻址线程安全 LRU 缓存、SSE 旁路选择性 GZip 压缩、`X-Request-ID` 链路日志与安全响应头、`/api/health` 与 `/api/metrics` 遥测接口。
 
 ---
 
 ## 定量可信度边界
 
-CVI Lab 是工程代理模型，不应把未标定的绝对增重/密度直接当作实验真值。`kineticScale = 1` 是文献启发的名义动力学而非普适常数；严格论文复现必须输入论文几何、工艺和增重/密度数据，先执行 `/api/calibrate` 或结果面板“标定”页，再用更高网格做正向验证。当前跨论文 fast 网格代理验证已扩展到 Benzinger 三个端点、Tang 0–120 h 瞬态曲线和 Li/Norinaga/Deutschmann 三组氢气分压空间密度验证；在默认氢气抑制系数下连续共享标定系数约 0.153×、七案例平均误差约 8.9%、留一独立验证约 10.9%，Tang 数字化瞬态曲线平均误差约 6.3%。氢气抑制系数敏感性显示 0.5× 可进一步把平均误差降到约 7.6%，但 Li 径向分布仍暴露模型“外部略致密”与实验加氢后“内部更致密”的机理差距；几何/流量也仍有代理边界，因此只说明时间尺度可工程比较，不证明严格原始实验复现。自动模式现在会保留离散支撑柱、开孔格栅托盘和加热管的真 3D 效应；详细流程、误差分级和文献边界见 [docs/research/validation-and-calibration.md](docs/research/validation-and-calibration.md)。
+在「结果 → 可信度」选择标准网格，保持试验模型关闭，运行文献基准并导出 JSON。`CVI-7/1` 固定 7 个案例、`standard` 网格、4 个宏步、名义参数、不拟合。Benzinger 三组和 Li 三组按增密端点计分，Tang 按瞬态曲线计分，末端不重复计入平均值。
+
+| 指标 | 固定验收 `CVI-7/1` | 氢气双位点试算 | 工程目标 | 进阶目标 |
+|---|---:|---:|---:|---:|
+| 七案例平均绝对增密误差 | 9.14% | 9.02% | ≤10% | ≤5% |
+| 最大端点绝对增密误差 | 20.36% | 20.36% | ≤10% | ≤5% |
+| Li 三组最大径向 RMSE（g/cm³） | 0.2852 | 0.0829 | ≤0.10 | ≤0.05 |
+| 最大累计碳收支差 / 入口碳量 | 0.547% | 0.547% | ≤1% | ≤0.1% |
+
+**试算不替代固定验收。** 勾选「氢气双位点模型试算」后，展开 Li 案例可查看 5/15 mm 的预测偏差与内外差。两处数字化测点参与了模型开发，不能证明完整径向分布准确；4 kPa 下的内外差反而偏大。当前工况需在「动力学标定、浮力与辐射」单独启用。共享系数拟合、留一验证和其他网格亦不能替代固定成绩。详见[模型与对照结果](docs/research/validation-and-calibration.md#双位点试算)。
+
+使用实炉数据时，先还原装料和工况，在「标定 → 多炉次标定与独立盲测」下载[合成模板](examples/furnace-campaign.synthetic.json)，替换为实际测量值，按炉次划分训练和盲测。提交后可分别查看两组误差、下载完整结果；不会自动覆盖当前工况。仓库不含独立工业炉精度认证数据。
 
 ## 快速启动
 
 ### 1. 本地开发 / 单源部署（推荐）
 
-需要 Node.js 22+ 与 Python 3.11+。
+建议 Node.js 22.6+（测试使用内置 TypeScript 支持）和 Python 3.11，在仓库根目录执行：
 
 ```bash
 # 安装依赖并构建静态前端
@@ -38,21 +58,23 @@ npm ci
 npm run build
 
 # 安装后端依赖并启动单源 FastAPI 服务
-pip install -r backend/requirements.txt
-uvicorn backend.app:app --host 0.0.0.0 --port 8000
+python -m venv .venv
+source .venv/bin/activate  # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install -r backend/requirements.txt
+python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
 打开 `http://localhost:8000/` 即可使用完整前后端多物理场工作台；开发前端热更新时可并行运行 `npm run dev`（`vite.config.ts` 已自动将 `/api` 代理至 `127.0.0.1:8000`）。
 
-若本机网格研究因 BLAS 线程争用而耗时过长，可用 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 uvicorn backend.app:app --host 0.0.0.0 --port 8000` 重启服务，再运行研究。
+首次使用可选择快速预设，先用快速网格求解，在「结果」检查分层密度和碳收支，再用「可信度」比较网格与时间步。若 BLAS 线程争用导致计算缓慢，启动前可设置 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1`。
 
-### 2. Docker Compose 生产部署
+### 2. Docker Compose
 
 ```bash
 docker compose up --build -d
 ```
 
-服务监听端口 `8000`，内置非 root 容器用户与 `/api/health` 健康检查。
+Compose 将 `8000` 端口发布到宿主机，提供 `/api/health` 健康检查。默认本地模式可匿名计算；对外部署前请限制网络访问并配置认证，勿直接公开默认服务。`openfoam-worker` 属于可选的 `production` profile，不随上述命令启动。
 
 ### 3. 离线单文件版本
 
@@ -72,6 +94,8 @@ npm run build:offline
 | `CVI_MAX_PENDING_JOBS` | `4` | 允许排队等待的额外请求容量（范围 `1..16`） |
 | `CVI_CACHE_SIZE` | `24` | 仿真结果 LRU 缓存条目上限（范围 `0..128`） |
 | `CVI_LOG_LEVEL` | `INFO` | Python 日志级别 |
+| `CVI_BENCHMARK_SERIAL` | 未设置 | 置 `1` 串行执行文献基准，适合多进程受限的环境，不改变评分 |
+| `CVI_REQUIRE_AUTH` | 按认证配置判断 | 置 `1` 要求登录后提交计算；需先配置可用的认证方式 |
 | `CVI_CORS_ORIGINS` | 本地 Vite/FastAPI 源列表 | 逗号分隔的允许跨域来源（可显式配置 `*`） |
 
 ## 后端 API 端点
@@ -85,8 +109,11 @@ FastAPI 在 `/docs` 提供交互文档，在 `/openapi.json` 提供接口定义�
 - `POST /api/mesh-study`：固定工况运行三档求解网格，返回终态指标与可估计时的 GCI。
 - `POST /api/uncertainty`：按输入范围执行 LHS，返回平均密度分位带及终态 Spearman 秩相关。
 - `GET /api/validation/benchmarks`、`POST /api/validation/run`：文献案例目录与回归输出。
+- **固定验收**：在「结果 → 可信度」运行标准网格基准并导出 JSON。`CVI-7/1` 将平均增密误差、最差端点、径向 RMSE 和碳收支分开判定。详见[固定指标与回归命令](docs/research/validation-and-calibration.md#固定验收协议-cvi-71)。
+- `POST /api/calibrate/multi`：联合标定与按炉次隔离的盲测。参见[合成请求示例](examples/furnace-campaign.synthetic.json)和[实炉数据工作流](docs/research/validation-and-calibration.md)。示例数据不代表实测精度。
+- `POST /api/time-study`：固定网格比较 4/8/16 步的密度、增重、结壳比及守恒诊断。研究面板还可选择不确定输入并查看终态分层密度分位数。
 - `POST /api/mechanism/check`：以 `{yaml, gas, carrier}` 验证自定义 Cantera 机理。运行时把源文本写入 `config.mechanismYaml`。
-- `POST /api/jobs`、`/api/jobs/mesh-study`、`/api/jobs/uncertainty`：提交后台仿真或研究。`GET /api/jobs/{id}?result=true` 读取结果，`DELETE /api/jobs/{id}` 请求中止。队列属于单个后端进程，保留最近四次结束的作业，最长 30 分钟。工作台刷新后会续接后台仿真，服务重启会清空队列。
+- `POST /api/jobs`、`/api/jobs/mesh-study`、`/api/jobs/uncertainty`：提交后台仿真或研究。`GET /api/jobs/{id}?result=true` 读取结果，`DELETE /api/jobs/{id}` 请求中止。默认进程内队列与持久化作业记录不同，重启后不能依赖内存中的任务继续执行。
 
 ### 扩展工况和场数据
 
@@ -97,7 +124,7 @@ FastAPI 在 `/docs` 提供交互文档，在 `/openapi.json` 提供接口定义�
 - 在线工作台可在「气氛 → 气相反应机理」导入 Cantera YAML，示例见 [甲烷机理演示](examples/methane_mechanism_demo.yaml)。文件须为单个内联理想气体相，匹配当前前驱体、输运组分及载气。表面沉积沿用内置模型，使用自定义机理的工况需要重新验证。
 - 可选三维面对面辐射以体素边界为漫射灰体面，用 48 条余弦加权射线求视角系数，校正互易性和行和后迭代求解辐射度。气腔为透明介质，炉壁按工艺设定温度、进出口按 300 K 处理。多孔毡内部保留原有辐射导热近似。
 - 两尺度模式适用于恒定工况下的平板单层或堆叠。反应器只计算初始稳态气场，每块平板以 48 个厚度控制体更新反应、扩散和孔隙率，随后按体积守恒投影到炉体网格。局部模型采用两侧等浓度边界和等效碳源，增密对反应器气场的反馈由双向耦合模式计算。
-- 两尺度模式的出口碳通量由初始反应器出口和预制体摄碳的变化估计。输出保留初始反应器碳平衡差额，内置缩减机理未追踪部分气相产物，差额也包含这些产物的碳。
+- 两尺度模式的出口碳通量由初始反应器出口和预制体摄碳的变化估计，保留初始反应器碳平衡差额。内置甲烷机理的被动示踪量计入出口碳量，并不辨识副产物的实际组成。
 - 两尺度回放的碳利用率按相邻帧间的实际沉积量与供碳量计算。初始帧及 API 终态汇总使用对应时刻的沉积与供碳速率之比。
 
 ---
@@ -108,6 +135,9 @@ FastAPI 在 `/docs` 提供交互文档，在 `/openapi.json` 提供接口定义�
 # 前端类型检查 + 单元测试 + 标准与离线构建
 npx tsc --noEmit && npm test && npm run build && npm run build:offline
 
-# 后端物理场与生产 API 单元测试
-pytest -v
+# 后端完整测试（包含真实求解，可能需要数分钟）
+OPENBLAS_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 python -m pytest -q
+
+# 只复核固定指标、试验模型和守恒回归
+OPENBLAS_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 python -m pytest -q tests/backend/test_fixed_acceptance.py
 ```

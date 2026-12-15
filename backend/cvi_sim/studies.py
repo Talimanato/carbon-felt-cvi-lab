@@ -11,7 +11,8 @@ from pydantic import BaseModel, Field, model_validator
 from scipy.optimize import brentq
 from scipy.stats import qmc, spearmanr
 
-from .config import SimulationRequest
+from .acceptance import TIME_CHANGE_LIMIT_PCT
+from .config import Config, SimulationRequest
 from .runtime import SimulationCancelledError, SimulationRuntime
 from .solver_coupled import run_simulation
 
@@ -64,7 +65,8 @@ def run_mesh_study(req: SimulationRequest, runtime: SimulationRuntime, cancel: E
             "meanDensity": frame["mean"],
             "uniformity": frame["uniformity"],
             "crustingRatio": diag["crustingRatio"],
-            "flowBalancePassed": diag["converged"],
+            "flowBalancePassed": diag["numericalAudit"]["maxFlowImbalancePct"] < 5 if "numericalAudit" in diag else diag["converged"],
+            "audit": diag.get("numericalAudit"),
         })
     spacing = [grid["cellCount"] ** (-1.0 / len(grid["shape"])) for grid in grids]
     metrics = {}
@@ -74,6 +76,38 @@ def run_mesh_study(req: SimulationRequest, runtime: SimulationRuntime, cancel: E
             "status": "flow-balance-failed",
         }
     return {"grids": grids, "metrics": metrics, "safetyFactor": 1.25}
+
+
+def run_time_study(req: SimulationRequest, runtime: SimulationRuntime, cancel: Event) -> dict[str, Any]:
+    """Isolate time discretization at fixed spatial resolution."""
+    if req.config.solverEngine != "python-fvm":
+        raise ValueError("时间步研究仅支持 Python FVM")
+    if req.config.hours <= 0 or req.config.schedule or req.config.adaptiveTimeStepping:
+        raise ValueError("时间步研究要求正时长、恒定工况和固定步长")
+    runs = []
+    for count in (4, 8, 16):
+        if cancel.is_set():
+            raise SimulationCancelledError("时间步研究已中止")
+        cfg = req.config.model_copy(update={"macroSteps": count})
+        sim, _ = runtime.run_cached_simulation(cfg, req.arrangement, cancel_event=cancel)
+        frame = sim["frames"][-1]
+        audit = sim["diagnostics"]["numericalAudit"]
+        runs.append({
+            "macroSteps": count, "stepHours": cfg.hours / count,
+            "meanDensity": frame["mean"], "massGainG": frame["gain"],
+            "crustingRatio": sim["diagnostics"]["crustingRatio"], "audit": audit,
+        })
+    spacing = [row["stepHours"] for row in runs]
+    metrics = {}
+    for key in ("meanDensity", "massGainG", "crustingRatio"):
+        values = [row[key] for row in runs]
+        estimate = grid_estimate(spacing, values) if all(row["audit"]["maxFlowImbalancePct"] < 5 for row in runs) else {
+            "status": "flow-balance-failed",
+        }
+        estimate["lastChangePct"] = 100 * abs(values[-2] / values[-1] - 1) if values[-1] else None
+        metrics[key] = estimate
+    return {"runs": runs, "metrics": metrics, "gridResolution": req.config.gridResolution,
+            "changeLimitPct": TIME_CHANGE_LIMIT_PCT}
 
 
 class Interval(BaseModel):
@@ -86,6 +120,11 @@ INPUT_BOUNDS = {
     "hydrogenInhibitionScale": (0.1, 10.0),
     "pyrocarbonDensity": (1.4, 2.25),
     "fiberRadiusUm": (2.0, 15.0),
+    "temperature": (800, 1300),
+    "initialDensity": (0.1, 0.6),
+    "surfaceActivationScale": (0.5, 1.5),
+    "diffusivityAxial": (0.05, 3.0),
+    "poreDiameterLogStd": (0, 1.5),
 }
 
 
@@ -96,31 +135,48 @@ class UncertaintyRequest(SimulationRequest):
 
     @model_validator(mode="after")
     def validate_bounds(self) -> UncertaintyRequest:
-        if self.bounds.keys() != INPUT_BOUNDS.keys():
-            raise ValueError("不确定度分析需要四个输入参数的范围")
-        for key, (minimum, maximum) in INPUT_BOUNDS.items():
-            interval = self.bounds[key]
+        if not self.bounds or not self.bounds.keys() <= INPUT_BOUNDS.keys():
+            raise ValueError("请提供至少一个受支持的采样参数")
+        if self.config.solverEngine != "python-fvm":
+            raise ValueError("不确定度分析仅支持 Python FVM")
+        if "temperature" in self.bounds and (self.config.schedule or self.config.zoneTemperatures):
+            raise ValueError("分段或分区控温时不能采样全局炉温")
+        if "poreDiameterLogStd" in self.bounds and self.config.couplingMode == "two-scale":
+            raise ValueError("两尺度求解不支持双孔径采样")
+        for key, interval in self.bounds.items():
+            minimum, maximum = INPUT_BOUNDS[key]
             if not minimum <= interval.low < interval.high <= maximum:
                 raise ValueError(f"{key} 的采样范围须位于 {minimum}–{maximum} 内，且下限小于上限")
         return self
 
 
 def run_uncertainty(req: UncertaintyRequest, cancel: Event) -> dict[str, Any]:
-    names = list(INPUT_BOUNDS)
+    names = [key for key in INPUT_BOUNDS if key in req.bounds]
     intervals = [req.bounds[name] for name in names]
     latin = qmc.LatinHypercube(d=len(names), seed=req.seed).random(req.sampleCount)
     samples = qmc.scale(latin, [i.low for i in intervals], [i.high for i in intervals])
     curves, times, failed = [], [], []
+    gains, layers, carbon_errors = [], [], []
     for i, sample in enumerate(samples):
         if cancel.is_set():
             raise SimulationCancelledError("不确定度分析已中止")
-        config = req.config.model_copy(update={
+        config = Config(**{
+            **req.config.model_dump(),
             **dict(zip(names, map(float, sample))),
             "kineticScaleSource": "manual",
         })
         sim = run_simulation(config, req.arrangement, cancel_event=cancel)
-        if not sim["diagnostics"]["converged"]:
+        diag = sim["diagnostics"]
+        audit = diag.get("numericalAudit", {})
+        if not diag["converged"] or audit.get("maxFlowImbalancePct", 0) >= 5:
             failed.append(i + 1)
+        if audit.get("carbonImbalancePct") is not None:
+            carbon_errors.append(audit["carbonImbalancePct"])
+        final = sim["frames"][-1]
+        if "gain" in final:
+            gains.append(final["gain"])
+        if final.get("layerStats") and all(layer["volume"] > 0 for layer in final["layerStats"]):
+            layers.append([layer["mean"] for layer in final["layerStats"]])
         curves.append([frame["mean"] for frame in sim["frames"]])
         times = [frame["time"] for frame in sim["frames"]]
 
@@ -133,8 +189,16 @@ def run_uncertainty(req: UncertaintyRequest, cancel: Event) -> dict[str, Any]:
         coefficient = float(spearmanr(samples[:, index], final_density).statistic) if np.ptp(final_density) > 0 else None
         sensitivity.append({"parameter": name, "spearman": coefficient})
     sensitivity.sort(key=lambda item: -abs(item["spearman"] or 0))
+    def percentiles(values):
+        return dict(zip(("p2_5", "p50", "p97_5"), np.percentile(values, [2.5, 50, 97.5]).tolist()))
+
     return {
         "sampleCount": req.sampleCount,
+        "intervalMeaning": "independent-uniform-input-quantiles-not-prediction-coverage",
+        "finalDensity": percentiles(final_density),
+        "finalMassGainG": percentiles(gains) if len(gains) == req.sampleCount else None,
+        "finalLayerDensities": [percentiles(v) for v in zip(*layers, strict=True)] if len(layers) == req.sampleCount else [],
+        "maxCarbonImbalancePct": max(carbon_errors, default=None),
         "seed": req.seed,
         "failedSamples": [],
         "band": [

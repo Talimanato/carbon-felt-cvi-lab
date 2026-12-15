@@ -161,7 +161,7 @@ export function fieldBounds(
       const q = sampleQuantiles(arr, [0.02, 0.97], v => v > 0.04);
       if (q) {
         const min = Math.max(0.08, Math.floor(q[0] * 100) / 100 - 0.01);
-        const max = Math.min(1.95, Math.max(min + 0.08, Math.ceil(q[1] * 100) / 100 + 0.02));
+        const max = Math.max(min + 0.08, Math.ceil(q[1] * 100) / 100 + 0.02);
         return { min, max, unit: 'g/cm³', label: '表观密度 (g/cm³)' };
       }
     }
@@ -325,6 +325,7 @@ export function sampleVoxelTrilinear(
   xMm: number,
   yMm: number,
   zMm: number,
+  positiveSupportOnly = false,
 ): number {
   if (arr.length < nx * ny * nz || nx <= 0 || ny <= 0 || nz <= 0 || widthMm <= 0 || heightMm <= 0) return 0;
   const dx = widthMm / nx;
@@ -351,15 +352,19 @@ export function sampleVoxelTrilinear(
     const v = arr[(iz * ny + iy) * nx + ix];
     return Number.isFinite(v) ? v : 0;
   };
-  const c00 = at(ix0, iy0, iz0) * (1 - tx) + at(ix1, iy0, iz0) * tx;
-  const c10 = at(ix0, iy1, iz0) * (1 - tx) + at(ix1, iy1, iz0) * tx;
-  const c01 = at(ix0, iy0, iz1) * (1 - tx) + at(ix1, iy0, iz1) * tx;
-  const c11 = at(ix0, iy1, iz1) * (1 - tx) + at(ix1, iy1, iz1) * tx;
-
-  const c0 = c00 * (1 - ty) + c10 * ty;
-  const c1 = c01 * (1 - ty) + c11 * ty;
-  const result = c0 * (1 - tz) + c1 * tz;
-  return Number.isFinite(result) ? result : 0;
+  const blend = (read: typeof at) => {
+    const c00 = read(ix0, iy0, iz0) * (1 - tx) + read(ix1, iy0, iz0) * tx;
+    const c10 = read(ix0, iy1, iz0) * (1 - tx) + read(ix1, iy1, iz0) * tx;
+    const c01 = read(ix0, iy0, iz1) * (1 - tx) + read(ix1, iy0, iz1) * tx;
+    const c11 = read(ix0, iy1, iz1) * (1 - tx) + read(ix1, iy1, iz1) * tx;
+    return (c00 * (1 - ty) + c10 * ty) * (1 - tz) + (c01 * (1 - ty) + c11 * ty) * tz;
+  };
+  const result = blend(at);
+  if (!positiveSupportOnly || result === 0) return result;
+  // Density and porosity are strictly positive in felt. Gas zeros on a
+  // surface stencil must not dilute a point picked on the felt itself.
+  const support = blend((x, y, z) => Number(at(x, y, z) > 0));
+  return support > 1e-8 ? result / support : 0;
 }
 
 function sampleVelocityTrilinear(
@@ -2189,7 +2194,8 @@ export class FurnaceScene {
     }
 
     const trilinear = (arr: Float32Array) =>
-      sampleVoxelTrilinear(arr, voxel.nx, voxel.ny, voxel.nz, widthMm, heightMm, xMm, yMm, zMm);
+      sampleVoxelTrilinear(arr, voxel.nx, voxel.ny, voxel.nz, widthMm, heightMm, xMm, yMm, zMm,
+        mode === 'density' || mode === 'porosity');
 
     if (mode === 'density') {
       return interpolateStageValue(voxel.densityFrames, frameIdx, trilinear, this.lastFrame?.mean ?? cfg.initialDensity);
@@ -2325,25 +2331,7 @@ export class FurnaceScene {
         const vz = coords[i * 3 + 2];
 
         if (this.renderStyle === 'realistic') {
-          const rawDens = this.simulation?.voxel
-            ? interpolateStageValue(
-                this.simulation.voxel.densityFrames,
-                this.stageFrameIndex,
-                a =>
-                  sampleVoxelTrilinear(
-                    a,
-                    this.simulation!.voxel!.nx,
-                    this.simulation!.voxel!.ny,
-                    this.simulation!.voxel!.nz,
-                    this.config.diameter,
-                    this.config.height,
-                    vx,
-                    vy,
-                    vz,
-                  ),
-                this.config.initialDensity,
-              )
-            : this.config.initialDensity;
+          const rawDens = this.sampleFieldAtPoint('density', vx, vy, vz, range);
           const dens = Number.isFinite(rawDens) ? rawDens : this.config.initialDensity;
           densAccum += dens;
           const dNorm = Math.max(0, Math.min(1, (dens - 0.15) / 1.7));

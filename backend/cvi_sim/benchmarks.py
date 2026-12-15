@@ -10,6 +10,7 @@ import os
 
 from pydantic import BaseModel, Field
 
+from .acceptance import fixed_scorecard
 from .config import ArrangementObject, Config
 from .solver_coupled import run_simulation
 
@@ -398,6 +399,7 @@ class BenchmarkRunRequest(BaseModel):
     includeFlowSensitivity: bool = True
     hydrogenInhibitionScale: float = Field(default=1.0, ge=0.1, le=10.0)
     surfaceActivationScale: float = Field(default=1.0, ge=0.5, le=1.5)
+    hydrogenSiteSaturation: bool = False
 
 
 def _sample_volume_m3(case_id: str) -> float:
@@ -451,9 +453,7 @@ def _radial_density_rows(result: dict[str, Any], target_points: list[dict[str, f
     y = -height / 2.0 + (np.arange(ny) + 0.5) * dy
     zz, xx = np.meshgrid(z, x, indexing="ij")
     radial_mm = np.hypot(xx, zz)
-    # Rendering voxels interpolate porous density against zero-valued gas cells at
-    # the felt ends. Restrict the profile comparison to the central third in y so
-    # boundary interpolation cannot masquerade as a radial density error.
+    # Keep the central-third sampling region fixed across export revisions.
     central_y = np.abs(y) <= height / 6.0
     if not np.any(central_y):
         central_y[int(ny // 2)] = True
@@ -492,6 +492,7 @@ def _evaluate_case_row(
     hydrogen_scale: float = 1.0,
     activation_scale: float = 1.0,
     methane_activation_scale: float = 1.0,
+    hydrogen_site_saturation: bool = False,
 ) -> dict[str, Any]:
     meta = next(case for case in QUANTITATIVE_BENCHMARKS if case["id"] == case_id)
     config = _benchmark_config(case_id)
@@ -504,6 +505,7 @@ def _evaluate_case_row(
     data["hydrogenInhibitionScale"] = hydrogen_scale
     data["surfaceActivationScale"] = activation_scale
     data["methaneActivationScale"] = methane_activation_scale
+    data["hydrogenSiteSaturation"] = hydrogen_site_saturation
     config = Config(**data)
     arrangement = _benchmark_arrangement(case_id, config)
     result = run_simulation(config, arrangement)
@@ -572,6 +574,7 @@ def _evaluate_case_row(
         **meta,
         "prediction": {
             "solverModeUsed": result["solverModeUsed"],
+            "audit": result.get("diagnostics", {}).get("numericalAudit"),
             "finalPorosityPct": predicted_porosity,
             "finalDensityGcm3": predicted_density,
             "massGainG": float(final["gain"]),
@@ -596,12 +599,19 @@ def _evaluate_case_row(
     }
 
 
-def _evaluate_case_worker(payload: tuple[str, str, int, float, float, float, float]) -> dict[str, Any]:
-    return _evaluate_case_row(*payload)
+CasePayload = tuple[BenchmarkRunRequest, str, float, float]
 
 
-def _evaluate_payloads_parallel(payloads: list[tuple[str, str, int, float, float, float, float]]) -> list[dict[str, Any]]:
-    if len(payloads) <= 1:
+def _evaluate_case_worker(payload: CasePayload) -> dict[str, Any]:
+    req, case_id, kinetic_scale, flow_multiplier = payload
+    return _evaluate_case_row(
+        case_id, req.gridResolution, req.macroSteps, kinetic_scale, flow_multiplier,
+        req.hydrogenInhibitionScale, req.surfaceActivationScale, hydrogen_site_saturation=req.hydrogenSiteSaturation,
+    )
+
+
+def _evaluate_payloads_parallel(payloads: list[CasePayload]) -> list[dict[str, Any]]:
+    if len(payloads) <= 1 or os.getenv("CVI_BENCHMARK_SERIAL") == "1":
         return [_evaluate_case_worker(payload) for payload in payloads]
     workers = min(len(payloads), max(1, min(8, (os.cpu_count() or 2) - 1)))
     with ProcessPoolExecutor(max_workers=workers, initializer=_benchmark_worker_init) as pool:
@@ -625,10 +635,7 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multipli
             raise ValueError("未知文献基准: " + ", ".join(missing))
         selected = {case_id: selected[case_id] for case_id in _unique_preserving_order(req.caseIds)}
 
-    payloads = [
-        (case_id, req.gridResolution, req.macroSteps, kinetic_scale, flow_multiplier, req.hydrogenInhibitionScale, req.surfaceActivationScale)
-        for case_id in selected
-    ]
+    payloads = [(req, case_id, kinetic_scale, flow_multiplier) for case_id in selected]
     rows = _evaluate_payloads_parallel(payloads)
     return rows, _mean_abs_error(rows)
 
@@ -650,7 +657,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         if missing:
             raise ValueError("未知文献基准: " + ", ".join(missing))
         payloads = [
-            (case_id, req.gridResolution, req.macroSteps, candidate, 1.0, req.hydrogenInhibitionScale, req.surfaceActivationScale)
+            (req, case_id, candidate, 1.0)
             for candidate in candidates
             for case_id in case_ids
         ]
@@ -669,10 +676,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         def rows_at_scale(scale: float) -> dict[str, dict[str, Any]]:
             key = round(float(scale), 8)
             if key not in rows_by_scale:
-                trial_payloads = [
-                    (case_id, req.gridResolution, req.macroSteps, key, 1.0, req.hydrogenInhibitionScale, req.surfaceActivationScale)
-                    for case_id in case_ids
-                ]
+                trial_payloads = [(req, case_id, key, 1.0) for case_id in case_ids]
                 trial_rows = _evaluate_payloads_parallel(trial_payloads)
                 rows_by_scale[key] = {row["id"]: row for row in trial_rows}
                 scale_trials.append({"kineticScale": key, "meanAbsDensityGainRelativeErrorPct": _mean_abs_error(trial_rows)})
@@ -783,8 +787,19 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         }
 
     scale_trials.sort(key=lambda trial: trial["kineticScale"])
+    fixed_suite = (
+        not req.fitSharedScale and req.gridResolution == "standard" and req.macroSteps == 4
+        and req.kineticScale == req.hydrogenInhibitionScale == req.surfaceActivationScale == 1.0
+        and {row["id"] for row in rows} == {case["id"] for case in QUANTITATIVE_BENCHMARKS}
+    )
+    score = fixed_scorecard(rows, mean_abs) if fixed_suite else None
     return {
         "status": "ok",
+        "hydrogenSiteSaturation": req.hydrogenSiteSaturation,
+        # Li profiles informed the candidate. Never publish its in-sample
+        # performance as the nominal CVI-7/1 acceptance score.
+        "scorecard": None if req.hydrogenSiteSaturation else score,
+        "developmentMetrics": score["metrics"] if req.hydrogenSiteSaturation and score else None,
         "timeScaleStatus": time_scale_status,
         "meanAbsDensityGainRelativeErrorPct": mean_abs,
         "kineticScale": kinetic_scale,
@@ -798,5 +813,9 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         "gridSensitivity": grid_sensitivity,
         "flowSensitivity": flow_sensitivity,
         "contextualPapers": CONTEXTUAL_PAPER_DATA,
-        "interpretation": "这是跨论文/跨工况端点代理验证，不是严格原始数据复现；误差大时表示时间尺度、氢气抑制、流动穿透或几何边界仍有物理缺口。",
+        "interpretation": (
+            "氢气双位点候选模型用 Li 径向数据开发，属于样本内试算，不计入固定验收或独立验证。"
+            if req.hydrogenSiteSaturation else
+            "这是跨论文/跨工况端点代理验证，不是严格原始数据复现；误差大时表示时间尺度、氢气抑制、流动穿透或几何边界仍有物理缺口。"
+        ),
     }

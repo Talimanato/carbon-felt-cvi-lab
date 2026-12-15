@@ -2,6 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT, validateConfig } from '../src/model.ts';
 
+test('experimental site saturation is opt-in, exclusive and needs the coupled methane solver', () => {
+  const cfg = { ...DEFAULT, hydrogenSiteSaturation: true };
+  assert.equal(validateConfig({}).hydrogenSiteSaturation, false);
+  assert.equal(validateConfig(cfg).hydrogenSiteSaturation, true);
+  assert.throws(() => validateConfig({ ...cfg, textureDensityCoupling: true }), /不能叠加/);
+  assert.throws(() => validateConfig({ ...cfg, gas: 'propane' }), /甲烷/);
+  assert.throws(() => validateConfig({ ...cfg, couplingMode: 'two-scale' }), /双向耦合/);
+});
+
 test('P1 dual-engine, fiber orientation, fvDOM radiation, and assembly parts validate cleanly', () => {
   const cfg = validateConfig({
     ...DEFAULT,

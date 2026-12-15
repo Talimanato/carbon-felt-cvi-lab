@@ -23,7 +23,7 @@ export type FiberOrientation = 'isotropic' | 'planar-xy' | 'axial-y' | 'cylindri
 export type RadiationModel = 'auto' | 'p1' | 'surface' | 'fvDOM';
 export type TurbulenceModel = 'laminar' | 'kOmegaSST';
 export type GridResolution = 'fast' | 'standard' | 'fine';
-export type KineticScaleSource = 'nominal' | 'manual' | 'calibrated';
+export type KineticScaleSource = 'nominal' | 'manual' | 'calibrated' | 'multi-calibrated';
 export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'c5';
 
 export interface AssemblyPart {
@@ -73,6 +73,7 @@ export interface Config {
   fiberDensity: number;
   pyrocarbonDensity: number;
   fiberRadiusUm: number;
+  poreDiameterLogStd: number;
   route: Route;
   gas: Gas;
   mechanismYaml: string;
@@ -109,6 +110,8 @@ export interface Config {
   diffusivityRadial: number;
   diffusivityAxial: number;
   kineticScale: number;
+  surfaceActivationScale: number;
+  hydrogenInhibitionScale: number;
   kineticScaleSource: KineticScaleSource;
   kineticScaleModelVersion: string;
   solverMode: SolverMode;
@@ -126,6 +129,7 @@ export interface Config {
   wallInsulationU: number;
   includeReactionEnthalpy: boolean;
   textureDensityCoupling: boolean;
+  hydrogenSiteSaturation: boolean;
   adaptiveTimeStepping: boolean;
   macroSteps: number;
   gridResolution: GridResolution;
@@ -281,6 +285,16 @@ export interface SimulationDiagnostics {
   stageOperations?: Array<{ timeHours: number; flipped: boolean; stripDepthMm: number; removedG: number }>;
   preformProfiles?: Array<{ layer: number; depthMm: number[]; density: number[] }>;
   converged?: boolean;
+  numericalAudit?: {
+    carbonLimitPct?: number;
+    carbonImbalancePct: number | null;
+    carbonImbalanceG: number;
+    byproductOutletG?: number;
+    byproductFormedG?: number;
+    maxFlowImbalancePct: number;
+    solidInventoryDefectG: number;
+    maxAbsEnergyEquationDefectW: number;
+  };
   flowIterations?: number;
   thermalIterations?: number;
   cacheHit?: boolean;
@@ -297,6 +311,7 @@ export interface SimulationDiagnostics {
     depositionRateGps: number;
     inletG: number;
     outletG: number;
+    byproductOutletG?: number;
     depositedG: number;
     removedG?: number;
     imbalanceG: number;
@@ -549,13 +564,14 @@ export const DEFAULT: Config = {
   sensor1X: 234, sensor1Y: 0, sensor1Z: 0,
   sensor2X: 0, sensor2Y: 0, sensor2Z: 0,
   sensor3X: 0, sensor3Y: 130, sensor3Z: 0, kineticScale: 1, kineticScaleSource: 'nominal', kineticScaleModelVersion: 'legacy',
+  surfaceActivationScale: 1, hydrogenInhibitionScale: 1,
   solverMode: 'auto', solverEngine: 'python-fvm', radiationModel: 'auto', fiberOrientation: 'isotropic',
   assemblyParts: [], openfoamParallelProcs: 4, openfoamMeshTargetCells: 250000,
   openfoamTurbulence: 'laminar', forchheimerBeta: 0, em3dEnabled: false, computeMechanics: false,
   zoneTemperatures: [], wallInsulationU: 5.5, includeReactionEnthalpy: true,
-  textureDensityCoupling: false, adaptiveTimeStepping: false,
+  textureDensityCoupling: false, hydrogenSiteSaturation: false, adaptiveTimeStepping: false,
   couplingMode: 'coupled', macroSteps: 8, gridResolution: 'standard',
-  permeabilityRadial: 1, permeabilityAxial: 1, diffusivityRadial: 1, diffusivityAxial: 1,
+  permeabilityRadial: 1, permeabilityAxial: 1, diffusivityRadial: 1, diffusivityAxial: 1, poreDiameterLogStd: 0,
 };
 
 export interface ProcessRecipe {
@@ -680,10 +696,11 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   pressure: [1, 100], hours: [0, 500], gravity: [0, 20], humidityPpm: [0, 5000],
   coilCurrent: [0, 1200], coilFrequency: [1, 100], electrodeCurrent: [0, 500], sensorAccuracy: [0.1, 10],
   kineticScale: [0.02, 50], macroSteps: [2, 16],
+  surfaceActivationScale: [0.5, 1.5], hydrogenInhibitionScale: [0.1, 10],
   openfoamParallelProcs: [1, 64], openfoamMeshTargetCells: [10000, 5000000], forchheimerBeta: [0, 10000],
   wallInsulationU: [0.5, 80],
   permeabilityRadial: [0.05, 10], permeabilityAxial: [0.05, 10],
-  diffusivityRadial: [0.05, 3], diffusivityAxial: [0.05, 3],
+  diffusivityRadial: [0.05, 3], diffusivityAxial: [0.05, 3], poreDiameterLogStd: [0, 1.5],
   inletX: [-700, 700], inletY: [-1000, 1000], inletZ: [-700, 700],
   outletX: [-700, 700], outletY: [-1000, 1000], outletZ: [-700, 700],
   inletOpeningMm: [0, 700], outletOpeningMm: [0, 700], inletRadiusMm: [0, 700], outletRadiusMm: [0, 700],
@@ -735,6 +752,16 @@ export function validateConfig(value: unknown): Config {
     || (config.feltMesh.length > 0 && config.feltMesh.length < 36)) throw new Error('STL 三角面数据无效');
   if (config.feltMesh.length && config.solverMode === 'axisymmetric') throw new Error('STL 装填需要使用自动或三维求解');
   if (config.radiationMode === 'surface' && config.solverMode === 'axisymmetric') throw new Error('面对面辐射需要自动或全三维求解');
+  if (config.poreDiameterLogStd && (config.couplingMode === 'two-scale' || config.solverEngine !== 'python-fvm')) {
+    throw new Error('双孔径扩散仅支持 Python FVM 双向耦合');
+  }
+  if ((config.textureDensityCoupling || config.hydrogenSiteSaturation)
+      && (config.couplingMode === 'two-scale' || config.solverEngine !== 'python-fvm')) {
+    throw new Error('织构或双位点模型仅支持 Python FVM 双向耦合');
+  }
+  if (config.hydrogenSiteSaturation && (config.textureDensityCoupling || config.gas !== 'methane' || config.mechanismYaml)) {
+    throw new Error('氢气双位点模型仅支持内置甲烷机理，不能叠加原织构模型');
+  }
   if (config.couplingMode === 'two-scale' && (!['stack', 'single'].includes(config.layout) || config.schedule.length || config.feltMesh.length)) {
     throw new Error('两尺度求解适用于恒定工况下的平板单层或堆叠装填');
   }
@@ -758,6 +785,7 @@ export function validateConfig(value: unknown): Config {
   }
   if (typeof config.em3dEnabled !== 'boolean' || typeof config.computeMechanics !== 'boolean'
     || typeof config.includeReactionEnthalpy !== 'boolean' || typeof config.textureDensityCoupling !== 'boolean'
+    || typeof config.hydrogenSiteSaturation !== 'boolean'
     || typeof config.adaptiveTimeStepping !== 'boolean') {
     throw new Error('三维电磁、热-力学和 P0 物理开关必须为布尔值');
   }
@@ -779,13 +807,14 @@ export function validateConfig(value: unknown): Config {
     || !['python-fvm', 'openfoam-cantera'].includes(config.solverEngine)
     || !['laminar', 'kOmegaSST'].includes(config.openfoamTurbulence)
     || !['fast', 'standard', 'fine'].includes(config.gridResolution)
-    || !['nominal', 'manual', 'calibrated'].includes(config.kineticScaleSource)) {
+    || !['nominal', 'manual', 'calibrated', 'multi-calibrated'].includes(config.kineticScaleSource)) {
     throw new Error('工况中含有不支持的选项');
   }
-  if (config.gas === 'methane' && config.kineticScaleSource === 'calibrated' && config.kineticScaleModelVersion !== CURRENT_KINETIC_MODEL_VERSION) {
+  const fitted = ['calibrated', 'multi-calibrated'].includes(config.kineticScaleSource);
+  if (config.gas === 'methane' && fitted && config.kineticScaleModelVersion !== CURRENT_KINETIC_MODEL_VERSION) {
     config.kineticScaleSource = 'manual';
   }
-  if (config.mechanismYaml && config.kineticScaleSource === 'calibrated') config.kineticScaleSource = 'manual';
+  if ((config.mechanismYaml || config.hydrogenSiteSaturation) && fitted) config.kineticScaleSource = 'manual';
   if (!config.feltMesh.length && loadingHeight(config) * 100 > config.height * 82) {
     throw new Error('装填高度超出炉膛有效区域，请减少层数、厚度或层间距');
   }

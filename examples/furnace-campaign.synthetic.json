@@ -1,0 +1,24 @@
+{
+  "runId": "synthetic-A",
+  "config": {
+    "hours": 2, "temperature": 1050, "initialDensity": 0.2,
+    "layout": "single", "solverMode": "axisymmetric", "gridResolution": "fast", "macroSteps": 2
+  },
+  "points": [
+    {"timeHours": 1, "meanDensity": 0.204},
+    {"timeHours": 2, "meanDensity": 0.208}
+  ],
+  "fitActivationScale": false,
+  "fitPyrocarbonDensity": false,
+  "holdoutRuns": [
+    {
+      "runId": "synthetic-B",
+      "config": {
+        "hours": 2, "temperature": 1060, "initialDensity": 0.2,
+        "layout": "single", "solverMode": "axisymmetric", "gridResolution": "fast", "macroSteps": 2
+      },
+      "points": [{"timeHours": 2, "meanDensity": 0.21}],
+      "finalLayerDensities": [0.21]
+    }
+  ]
+}

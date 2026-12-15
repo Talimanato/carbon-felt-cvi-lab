@@ -57,7 +57,7 @@ from .cvi_sim.runtime import (
 )
 from .cvi_sim.security import AuthError, format_prometheus_metrics
 from .cvi_sim.sweep import run_parameter_sweep
-from .cvi_sim.studies import UncertaintyRequest, run_mesh_study, run_uncertainty
+from .cvi_sim.studies import UncertaintyRequest, run_mesh_study, run_time_study, run_uncertainty
 from .cvi_sim.twin_store import get_twin_store
 
 logger = logging.getLogger("cvi_sim.api")
@@ -399,6 +399,11 @@ async def _execute_study(request: Request, run) -> dict[str, Any]:
 @app.post("/api/mesh-study", summary="Compare fast, standard and fine meshes")
 async def mesh_study_endpoint(request: Request, req: SimulationRequest) -> dict[str, Any]:
     return await _execute_study(request, lambda runtime, cancel: run_mesh_study(req, runtime, cancel))
+
+
+@app.post("/api/time-study", summary="Compare 4, 8 and 16 macro steps at fixed mesh")
+async def time_study_endpoint(request: Request, req: SimulationRequest) -> dict[str, Any]:
+    return await _execute_study(request, lambda runtime, cancel: run_time_study(req, runtime, cancel))
 
 
 @app.post("/api/uncertainty", summary="Propagate input ranges using Latin hypercube sampling")

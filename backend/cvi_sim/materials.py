@@ -182,6 +182,7 @@ def felt_microstructure(
     gas_props: GasMixtureFields,
     precursor_gas: str,
     fiber_radius_m: float = R_FIBER_0,
+    pore_log_std: float = 0.0,
 ) -> FeltMicrostructure:
     """Compute evolving CVI porous carbon-felt properties from local porosity."""
     eps_c = np.clip(np.asarray(eps, dtype=np.float64), EPS_CLOSED, 0.96)
@@ -215,10 +216,17 @@ def felt_microstructure(
         SPECIES_DB["c2h2"].molar_mass,
     ]
     d_eff: list[np.ndarray] = []
+    # Two equal pore-volume classes in parallel. Preserve the harmonic
+    # diameter (4 eps / surface area) as the fiber coating grows.
+    contrast = math.tanh(pore_log_std)
     for idx, m_i in enumerate(m_masses):
         d_knudsen = (1.0 / 3.0) * d_p * np.sqrt(8.0 * R_GAS * T / (math.pi * m_i))
         d_mol_i = gas_props.d_mol[idx]
         d_pore = 1.0 / (1.0 / np.maximum(d_mol_i, 1e-10) + 1.0 / np.maximum(d_knudsen, 1e-10))
+        if contrast:
+            # Average the two Bosanquet conductances with Knudsen
+            # resistances (1 ± contrast) / D_K, not their diameters.
+            d_pore /= 1.0 - (contrast * d_pore / d_knudsen) ** 2
         d_eff.append((eps_eff / tau) * d_pore)
 
     # Effective thermal conductivity: gas + pyrolytic carbon matrix + Rosseland internal pore radiation

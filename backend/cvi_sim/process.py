@@ -75,7 +75,7 @@ def process_steps(config: Config) -> list[ProcessStep]:
         previous_ramp = segment.ramp
 
     last = config.schedule[-1]
-    terminal = config.model_copy(update={"temperature": last.temperature, "pressure": last.pressure, "flow": last.flow})
+    terminal = steps[-1].config.model_copy(update={"temperature": last.temperature})
     steps.append(ProcessStep(config.hours, config.hours, terminal))
     return steps
 

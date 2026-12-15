@@ -18,7 +18,7 @@ FiberOrientation = Literal["isotropic", "planar-xy", "axial-y", "cylindrical-rad
 RadiationModel = Literal["auto", "p1", "surface", "fvDOM"]
 TurbulenceModel = Literal["laminar", "kOmegaSST"]
 GridResolution = Literal["fast", "standard", "fine"]
-KineticScaleSource = Literal["nominal", "manual", "calibrated"]
+KineticScaleSource = Literal["nominal", "manual", "calibrated", "multi-calibrated"]
 
 
 KINETIC_MODEL_VERSION = "methane-li2008-split-v3"
@@ -91,6 +91,7 @@ class Config(BaseModel):
     fiberDensity: float = Field(default=1.80, ge=1.50, le=2.30)
     pyrocarbonDensity: float = Field(default=2.10, ge=1.40, le=2.25)
     fiberRadiusUm: float = Field(default=4.5, ge=2.0, le=15.0)
+    poreDiameterLogStd: float = Field(default=0.0, ge=0.0, le=1.5)
     permeabilityRadial: float = Field(default=1.0, ge=0.05, le=10.0)
     permeabilityAxial: float = Field(default=1.0, ge=0.05, le=10.0)
     diffusivityRadial: float = Field(default=1.0, ge=0.05, le=3.0)
@@ -180,12 +181,21 @@ class Config(BaseModel):
     wallInsulationU: float = Field(default=5.5, ge=0.5, le=80.0)
     includeReactionEnthalpy: bool = True
     textureDensityCoupling: bool = False
+    hydrogenSiteSaturation: bool = False
     adaptiveTimeStepping: bool = False
     macroSteps: int = Field(default=8, ge=2, le=16)
     gridResolution: GridResolution = "standard"
 
     @model_validator(mode="after")
     def validate_loading_height(self) -> "Config":
+        if (self.textureDensityCoupling or self.hydrogenSiteSaturation) and (
+            self.couplingMode == "two-scale" or self.solverEngine != "python-fvm"
+        ):
+            raise ValueError("织构或双位点模型仅支持 Python FVM 双向耦合")
+        if self.hydrogenSiteSaturation and (self.textureDensityCoupling or self.gas != "methane" or self.mechanismYaml):
+            raise ValueError("氢气双位点模型仅支持内置甲烷机理，不能叠加原织构模型")
+        if self.poreDiameterLogStd and (self.couplingMode == "two-scale" or self.solverEngine != "python-fvm"):
+            raise ValueError("双孔径扩散仅支持 Python FVM 双向耦合")
         if len({point.label for point in self.sensorPoints}) != len(self.sensorPoints):
             raise ValueError("测点名称须唯一")
         if self.sensorLayout == "points":
@@ -214,14 +224,14 @@ class Config(BaseModel):
             self.hours = duration
         if (
             self.gas == "methane"
-            and self.kineticScaleSource == "calibrated"
+            and self.kineticScaleSource in ("calibrated", "multi-calibrated")
             and self.kineticScaleModelVersion != KINETIC_MODEL_VERSION
         ):
             # Preserve the numeric coefficient as an explicit manual tuning value, but
             # do not present an old-model inverse fit as calibration of the current
             # split-species methane mechanism.
             self.kineticScaleSource = "manual"
-        if self.mechanismYaml and self.kineticScaleSource == "calibrated":
+        if (self.mechanismYaml or self.hydrogenSiteSaturation) and self.kineticScaleSource in ("calibrated", "multi-calibrated"):
             self.kineticScaleSource = "manual"
         if self.initialDensity / self.fiberDensity >= 0.92:
             raise ValueError("初始密度相对纤维骨架密度过高，初始孔隙率必须至少保留 8%")

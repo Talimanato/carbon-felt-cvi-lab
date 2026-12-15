@@ -123,7 +123,8 @@ def multi_param_regularized_calibration(
     p = len(x)
     lo = np.array([b[0] for b in bounds], dtype=np.float64)
     hi = np.array([b[1] for b in bounds], dtype=np.float64)
-    span = np.maximum(hi - lo, 1e-6)
+    span = hi - lo
+    x0 = x = np.clip(x, lo, hi)
 
     r = np.asarray(eval_residuals(x), dtype=np.float64)
     m = len(r)
@@ -138,11 +139,9 @@ def multi_param_regularized_calibration(
 
     cur_obj = objective(x, r)
 
-    for it in range(max_iters):
-        iters = it + 1
-        # Finite-difference Jacobian
+    def update_jacobian():
         for j in range(p):
-            h = max(1e-4 * span[j], 1e-5)
+            h = min(max(1e-4 * span[j], 1e-5), span[j] / 2)
             x_pert = x.copy()
             if x_pert[j] + h <= hi[j]:
                 x_pert[j] += h
@@ -153,6 +152,9 @@ def multi_param_regularized_calibration(
             r_pert = np.asarray(eval_residuals(x_pert), dtype=np.float64)
             jac[:, j] = (r_pert - r) / step_j
 
+    for it in range(max_iters):
+        iters = it + 1
+        update_jacobian()
         reg_diag = reg_weight / (span ** 2)
         jtj = jac.T @ jac + np.diag(reg_diag + lam / (span ** 2))
         grad = jac.T @ r + reg_diag * (x - x0)
@@ -164,6 +166,9 @@ def multi_param_regularized_calibration(
             continue
 
         x_trial = np.clip(x + delta, lo, hi)
+        if np.linalg.norm((x_trial - x) / span) < 1e-9:
+            converged = True
+            break
         r_trial = np.asarray(eval_residuals(x_trial), dtype=np.float64)
         trial_obj = objective(x_trial, r_trial)
 
@@ -177,6 +182,8 @@ def multi_param_regularized_calibration(
         else:
             lam = min(1e4, lam * 4.0)
 
+    # Diagnose the data alone, not the rank introduced by regularization.
+    update_jacobian()
     dof = max(1, m - p)
     sigma2 = float(np.dot(r, r)) / dof
     try:
@@ -188,7 +195,9 @@ def multi_param_regularized_calibration(
     ci95 = [[round(float(max(lo[j], x[j] - 1.96 * se[j])), 4), round(float(min(hi[j], x[j] + 1.96 * se[j])), 4)] for j in range(p)]
     rmse = math.sqrt(float(np.mean(r ** 2))) if m else 0.0
     return {
-        "params": [round(float(v), 4) for v in x],
+        "params": x.tolist(),
+        "jacobianRank": int(np.linalg.matrix_rank(jac * span)),
+        "observations": m,
         "rmse": round(rmse, 5),
         "ci95": ci95,
         "iterations": iters,

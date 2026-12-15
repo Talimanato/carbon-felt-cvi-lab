@@ -10,6 +10,7 @@ from typing import Any, Callable, Optional
 import numpy as np
 from scipy.ndimage import distance_transform_edt, maximum_filter
 
+from .acceptance import CARBON_LIMIT_PCT
 from .config import ArrangementObject, Config, generate_arrangement, layer_count, loading_height
 from .geometry import (
     OUTSIDE,
@@ -756,7 +757,7 @@ def run_simulation(
         var = float(np.sum(((d_p - mean_d) ** 2) * w_p) / total_felt_vol_m3)
         unif = max(0.0, 100.0 * (1.0 - math.sqrt(var) / max(mean_d, 1.0e-9)))
         gain_g = (mean_d - config.initialDensity) * total_felt_vol_m3 * 1e6
-        por = 100.0 * (eps0 - (mean_d - config.initialDensity) / config.pyrocarbonDensity)
+        por = 100.0 * float(np.sum(eps[porous_mask] * w_p) / total_felt_vol_m3)
         return mean_d, unif, gain_g, por
 
     flow_prev: Any = None
@@ -831,23 +832,32 @@ def run_simulation(
         c4_pct = spec_curr.c4 / c_norm * 100.0
         c5_pct = c5_field / c_norm * 100.0
 
+        # Intrinsic felt fields are undefined in gas, not zero-valued samples.
+        # Normalize the interpolation stencil over porous cells only. Keep the
+        # original support (including thin sheets between export planes).
+        support = project_to_3d(porous_mask.astype(float))
+
+        def felt_export(field):
+            weighted = project_to_3d(np.where(porous_mask, field, 0.0))
+            return _encode_f32(np.divide(weighted, support, out=np.zeros_like(weighted), where=support > 1e-8))
+
         stage_times.append(stage_t)
-        stage_density_3d.append(_encode_f32(project_to_3d(rho_g_curr, 0.0)))
-        stage_porosity_3d.append(_encode_f32(project_to_3d(por_pct, 0.0)))
+        stage_density_3d.append(felt_export(rho_g_curr))
+        stage_porosity_3d.append(felt_export(por_pct))
         stage_temp_3d.append(_encode_f32(project_to_3d(temp_c, 27.0)))
         stage_c1_3d.append(_encode_f32(project_to_3d(c1_pct, 0.0)))
         stage_c2_3d.append(_encode_f32(project_to_3d(c2_pct, 0.0)))
         stage_c3_3d.append(_encode_f32(project_to_3d(c3_pct, 0.0)))
         stage_c4_3d.append(_encode_f32(project_to_3d(c4_pct, 0.0)))
         stage_c5_3d.append(_encode_f32(project_to_3d(c5_pct, 0.0)))
-        stage_thiele_3d.append(_encode_f32(project_to_3d(spec_curr.thiele, 0.0)))
+        stage_thiele_3d.append(felt_export(spec_curr.thiele))
         stage_speed_3d.append(_encode_f32(project_to_3d(flow_curr.speed, 0.0)))
         # Intrinsic mass rate per felt volume (spec_curr.r_c is per mixed cell volume).
         deposition = np.where(porous_mask & (eps_curr > EPS_CLOSED + 1e-8),
                               spec_curr.r_c * M_CARBON * 3600 / np.maximum(grid.porous_frac, 1e-9), 0.0)
-        stage_deposition_3d.append(_encode_f32(project_to_3d(deposition)))
+        stage_deposition_3d.append(felt_export(deposition))
         closed = (porous_mask & (eps_curr <= EPS_CLOSED + 1e-8)).astype(float)
-        stage_pore_closed_3d.append(_encode_f32(project_to_3d(closed)))
+        stage_pore_closed_3d.append(felt_export(closed))
         stage_pressure_3d.append(_encode_f32(project_to_3d(flow_curr.p, 0.0)))
         stage_em_power_3d.append(_encode_f32(project_to_3d(em_curr.q_em / 1000.0, 0.0)))  # kW/m^3
         stage_j_3d.append(_encode_f32(project_to_3d(em_curr.j_mag, 0.0)))
@@ -902,6 +912,8 @@ def run_simulation(
     allocation_thiele: Optional[np.ndarray] = None
     preforms: list[Preform] = []
     cumulative_outlet_g = 0.0
+    byproduct_formed_g = 0.0
+    byproduct_outlet_g = 0.0
     cumulative_removed_g = 0.0
     stage_operations = []
     for step_idx, stage in enumerate(stages):
@@ -920,6 +932,7 @@ def run_simulation(
                     if stripped["strippedCellCount"] == 0:
                         raise ValueError("去积碳深度小于当前网格能分辨的范围，请细化网格或增大深度")
                     porous_mask = stripped["porousMask"]
+                    eps[~porous_mask] = 1.0
                     grid.porous_frac[:] = stripped["porousFrac"]
                     grid.owner_layer[:] = stripped["ownerLayer"]
                     rho_felt_kg = stripped["densityKgM3"]
@@ -932,6 +945,7 @@ def run_simulation(
                     if np.any(strip):
                         removed_g = float(np.sum((rho_felt_kg[strip] - rho0_kg) * felt_vol[strip]) * 1000.0)
                         rho_felt_kg[strip] = rho0_kg
+                        eps[strip] = eps0
                         cumulative_removed_g += removed_g
                     elif np.any(porous_mask):
                         # Sub-cell proportional surface stripping when requested machining depth
@@ -942,6 +956,7 @@ def run_simulation(
                         delta_rho = frac * (rho_felt_kg[surface] - rho0_kg)
                         removed_g = float(np.sum(delta_rho * felt_vol[surface]) * 1000.0)
                         rho_felt_kg[surface] -= delta_rho
+                        eps[surface] += frac * (eps0 - eps[surface])
                         cumulative_removed_g += removed_g
                         solver_warnings.append(
                             f"表层去积碳深度 {stage.strip_depth_mm:g} mm 小于网格分辨尺度，已按表层单元体积比例等效剥离"
@@ -950,7 +965,7 @@ def run_simulation(
                         raise ValueError("去积碳深度小于当前网格能分辨的范围，请细化网格或增大深度")
             if stage.flip:
                 rho_felt_kg = flip_loading_state(rho_felt_kg).copy()
-            eps = np.where(porous_mask, np.clip(eps0 - (rho_felt_kg - rho0_kg) / rho_pyc_kg, EPS_CLOSED, 0.96), 1.0)
+                eps = flip_loading_state(eps).copy()
             allocation_thiele = None
             stage_operations.append({"timeHours": stage.start, "flipped": stage.flip,
                                      "stripDepthMm": stage.strip_depth_mm, "removedG": removed_g,
@@ -968,7 +983,8 @@ def run_simulation(
         p_pa = active.pressure * 1000.0
         dt_macro_s = (stage.end - stage.start) * 3600.0
         gas_props = mixture_gas_properties(T_k, p_pa, active.gas, active.carrier, active.fraction)
-        micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
+        micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas,
+                                    config.fiberRadiusUm * 1.0e-6, config.poreDiameterLogStd)
         if step_idx == 0:
             k0_list = micro.kappa[porous_mask]
             kappa0_val = float(np.mean(k0_list)) if k0_list.size else 1.0
@@ -1000,8 +1016,9 @@ def run_simulation(
                 )
             flow_prev = flow_res
             T_k = therm_res.temperature_k
-            gas_props = mixture_gas_properties(T_k, p_pa, config.gas, config.carrier, config.fraction)
-            micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
+            gas_props = mixture_gas_properties(T_k, p_pa, active.gas, active.carrier, active.fraction)
+            micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas,
+                                        config.fiberRadiusUm * 1.0e-6, config.poreDiameterLogStd)
 
         assert em_res is not None and therm_res is not None
         _check_cancel()
@@ -1019,6 +1036,8 @@ def run_simulation(
                 )
             residual_history.append({
                 "timeHours": stage.start,
+                "energyEquationDefectW": therm_res.energy_defect_w,
+                "massImbalancePct": 100 * flow_prev.mass_imbalance,
                 "flow": flow_prev.residuals,
                 "thermal": therm_res.residuals,
                 "species": spec_res.residuals,
@@ -1053,6 +1072,8 @@ def run_simulation(
             "depositionRateGps": stage_species.total_c_rate * rate_factor,
             "inletG": cumulative_supplied_g,
             "outletG": cumulative_outlet_g,
+            "byproductFormedG": byproduct_formed_g,
+            "byproductOutletG": byproduct_outlet_g,
             "depositedG": cumulative_deposited_g,
             "removedG": cumulative_removed_g,
             "imbalanceG": cumulative_supplied_g - cumulative_outlet_g - cumulative_deposited_g,
@@ -1132,6 +1153,14 @@ def run_simulation(
             # Convective pore flushing boosts deep-pore utilization while scaling by hold duty
             r_c_base = r_c_base * (pf["dutyFactor"] / max(pf["thieleMultiplier"], 0.35))
         inlet_c_rate_g_s = spec_res.inlet_c_flux * M_CARBON * 1000.0
+        # Composition is frozen during the macro step. Only NEW material has
+        # this texture; previously deposited layers retain their solid volume.
+        deposit_density = rho_pyc_kg
+        if config.textureDensityCoupling:
+            c2_tot = spec_res.c2 + (spec_res.c5 if spec_res.c5 is not None else 0.0)
+            deposit_density = 1000.0 * texture_coupled_pyrocarbon_density(
+                c2_tot, spec_res.c3, spec_res.c4, config.pyrocarbonDensity,
+            )
 
         for sub in range(n_sub):
             cumulative_supplied_g += inlet_c_rate_g_s * dt_sub
@@ -1151,7 +1180,7 @@ def run_simulation(
             # fraction; multiplying by felt_vol below then preserves total mass.
             fill_frac = np.maximum(grid.porous_frac, 1.0e-9)
             d_rho_pot = np.where(porous_mask, r_c_sub * M_CARBON * dt_sub / fill_frac, 0.0)
-            cap = np.maximum(0.0, rho_max_kg - rho_felt_kg)
+            cap = np.maximum(0.0, eps - EPS_CLOSED) * deposit_density
             d_rho = np.minimum(d_rho_pot, cap)
 
             budget_g = max(0.0, cumulative_supplied_g - cumulative_deposited_g)
@@ -1167,6 +1196,7 @@ def run_simulation(
                     preform.density += scale * delta
                     rho_felt_kg[preform.mask] = preform.project(preform.density)
                 step_mass_g *= scale
+                eps = np.where(porous_mask, np.maximum(EPS_CLOSED, eps0 - (rho_felt_kg - rho0_kg) / rho_pyc_kg), 1.0)
                 # Preserve the frozen reactor's carbon residual while
                 # accounting for the refined preform uptake at the outlet.
                 step_outlet_g = max(0.0, step_outlet_g + spec_res.total_c_rate * rate_factor * dt_sub - step_mass_g)
@@ -1176,14 +1206,11 @@ def run_simulation(
                     d_rho *= budget_g / step_mass_g
                     step_mass_g = budget_g
                 rho_felt_kg += d_rho
+                eps = np.maximum(EPS_CLOSED, eps - d_rho / deposit_density)
             cumulative_outlet_g += step_outlet_g
+            byproduct_formed_g += spec_res.byproduct_c_rate * rate_factor * dt_sub
+            byproduct_outlet_g += spec_res.byproduct_c_flux * rate_factor * dt_sub
             cumulative_deposited_g += step_mass_g
-            if config.textureDensityCoupling:
-                c2_tot = spec_res.c2 + (spec_res.c5 if spec_res.c5 is not None else 0.0)
-                rho_pyc_local = texture_coupled_pyrocarbon_density(c2_tot, spec_res.c3, spec_res.c4, config.pyrocarbonDensity, enabled=True) * 1000.0
-            else:
-                rho_pyc_local = rho_pyc_kg
-            eps = np.where(porous_mask, np.clip(eps0 - (rho_felt_kg - rho0_kg) / rho_pyc_local, EPS_CLOSED, 0.96), 1.0)
 
             # Record smooth trajectory point
             rho_g_sub = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
@@ -1196,7 +1223,8 @@ def run_simulation(
             sub_supplied.append(cumulative_supplied_g)
             sub_consumed.append(cumulative_deposited_g)
 
-            micro_sub = felt_microstructure(eps, eps0, T_k, gas_props, config.gas, config.fiberRadiusUm * 1.0e-6)
+            micro_sub = felt_microstructure(eps, eps0, T_k, gas_props, config.gas,
+                                            config.fiberRadiusUm * 1.0e-6, config.poreDiameterLogStd)
             record_frame_diagnostics(rho_g_sub, temp_c_now, micro_sub.kappa, stage_species.carbon_efficiency)
             if stage.target_mean_density is not None and mean_d >= stage.target_mean_density:
                 stage_operations.append({"timeHours": round(sub_t, 3), "flipped": False, "stripDepthMm": 0.0, "removedG": 0.0, "targetStop": True})
@@ -1270,6 +1298,22 @@ def run_simulation(
     # Compute final diagnostics summary
     final_rho_g = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
     final_mean, final_unif, final_gain, final_por = compute_scalar_summary(final_rho_g)
+    carbon_defect = cumulative_supplied_g - cumulative_outlet_g - cumulative_deposited_g
+    audit = {
+        "maxFlowImbalancePct": max(step["massImbalancePct"] for step in residual_history),
+        "carbonLimitPct": CARBON_LIMIT_PCT,
+        "carbonImbalanceG": carbon_defect,
+        "byproductFormedG": byproduct_formed_g,
+        "byproductOutletG": byproduct_outlet_g,
+        "carbonImbalancePct": 100 * abs(carbon_defect) / cumulative_supplied_g if cumulative_supplied_g else None,
+        "solidInventoryDefectG": final_gain + cumulative_removed_g - cumulative_deposited_g,
+        "maxAbsEnergyEquationDefectW": max(abs(step["energyEquationDefectW"]) for step in residual_history),
+        "maxFinalResiduals": {
+            group: max((value for step in residual_history if step[group]
+                        for value in step[group][-1].values()), default=None)
+            for group in ("flow", "thermal", "species")
+        },
+    }
     final_diag = sub_diagnostics[-1]
     assert em_res is not None and therm_res is not None
 
@@ -1426,6 +1470,7 @@ def run_simulation(
             "thermalIterations": int(therm_res.iterations),
             "residualHistory": residual_history,
             "carbonBalance": carbon_balance,
+            "numericalAudit": audit,
             "cacheHit": False,
         },
     }

@@ -1,6 +1,7 @@
 import { LAYOUT_NAMES, layerCount, type Simulation } from '../model.ts';
 import { escapeHtml } from './dom.ts';
 import { meshStudyTable, type MeshStudy } from './mesh-study.ts';
+import { auditSummary } from './acceptance.ts';
 
 const ROUTE_LABELS: Record<string, string> = {
   bottom: '底部进气 → 顶部抽排',
@@ -138,7 +139,8 @@ export function generateEngineeringReportHtml(
         <h2>定量可信度与标定状态</h2>
         <div class="cfg-grid">
           <div class="cfg-row"><span>定量状态</span><strong>${escapeHtml(
-            result.validation.quantitativeStatus === 'single-factor-calibrated' ? '单参数实验标定'
+            result.validation.quantitativeStatus === 'multi-factor-calibrated' ? '多参数联合标定'
+              : result.validation.quantitativeStatus === 'single-factor-calibrated' ? '单参数实验标定'
               : result.validation.quantitativeStatus === 'manual-adjusted-unvalidated' ? '手动调参，未验证'
                 : '未标定名义模型')}</strong></div>
           <div class="cfg-row"><span>沉积动力学系数</span><strong>${result.validation.kineticScale.toFixed(3)}×</strong></div>
@@ -150,10 +152,13 @@ export function generateEngineeringReportHtml(
   const provenance = result.provenance;
   const engineeringSection = `<section class="card">
     <h2>模型假设与运行溯源</h2>
+    ${auditSummary(diag?.numericalAudit)}
     <ul><li>${result.engine === 'python-fvm-coupled'
       ? '准稳态气相与热流场按耦合步更新，增密按子步积分。导出体素场从求解网格重采样。'
       : '离线核采用降阶模型，密度和流场用于工艺趋势分析。'}</li>
     <li>闭口阈值为体积分数 0.06。表观动力学以当前标定状态和文献覆盖范围解释。</li>
+    ${cfg.hydrogenSiteSaturation ? '<li>氢气双位点饱和试验模型：使用 Li 径向数据开发，未独立验证。入口 H₂/CH₄ 超过 0.5 时位点比例不再增加。</li>' : ''}
+    ${cfg.textureDensityCoupling ? '<li>局部织构决定新增热解碳的体积，历史沉积按各步织构累积。</li>' : ''}
     ${cfg.mechanismYaml ? '<li>气相反应由导入的 Cantera YAML 计算，表面沉积沿用内置模型。</li>' : ''}
     ${cfg.radiationMode === 'surface' ? '<li>面对面辐射采用透明气体、漫灰表面与恒温炉壁。</li>' : ''}
     ${cfg.couplingMode === 'two-scale' ? '<li>两尺度模式冻结初始反应器稳态场，在每层预制体的 48 个厚度单元中积分增密。出口碳通量按摄碳变化估计。</li>' : ''}</ul>

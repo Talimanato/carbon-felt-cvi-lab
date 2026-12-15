@@ -82,6 +82,7 @@ function loadingControls(config: Config): string {
     ${numeric(config, '纤维骨架密度', 'fiberDensity', 'g/cm³', 1.5, 2.3, 0.01)}
     ${numeric(config, '热解碳表观密度', 'pyrocarbonDensity', 'g/cm³', 1.4, 2.25, 0.01)}
     ${numeric(config, '纤维半径', 'fiberRadiusUm', 'μm', 2, 15, 0.1)}
+    ${numeric(config, '孔径对数标准差（0 为单孔径）', 'poreDiameterLogStd', 'ln', 0, 1.5, 'any')}
     ${numeric(config, '横向渗透率', 'permeabilityRadial', '倍', 0.05, 10, 'any')}
     ${numeric(config, '炉轴向渗透率', 'permeabilityAxial', '倍', 0.05, 10, 'any')}
     ${numeric(config, '横向扩散率', 'diffusivityRadial', '倍', 0.05, 3, 'any')}
@@ -168,9 +169,9 @@ function processControls(config: Config): string {
       ${numeric(config, '绝对压力', 'pressure', 'kPa', 1, 100, 'any')}
       ${numeric(config, '标准总流量', 'flow', 'SLM', 0.1, 100, 'any')}
     </div>
-    <div class="study-actions">
-      <label class="toolbar-select">流量单位 <select id="flow-unit"><option>SLM</option><option>sccm</option></select></label>
+    <div class="field-grid unit-controls">
       <label class="toolbar-select">压力单位 <select id="pressure-unit"><option>kPa</option><option>Pa</option><option>Torr</option></select></label>
+      <label class="toolbar-select">流量单位 <select id="flow-unit"><option>SLM</option><option>sccm</option></select></label>
     </div>`;
 
   const gas = `<div class="subsection-title">前驱体与气氛</div>
@@ -304,20 +305,92 @@ function solverControls(config: Config): string {
     <div class="study-actions">
       <label class="checkbox-inline"><input type="checkbox" name="em3dEnabled" ${config.em3dEnabled ? 'checked' : ''} /> 启用 3D 电磁/Elmer 耦合</label>
       <label class="checkbox-inline"><input type="checkbox" name="computeMechanics" ${config.computeMechanics ? 'checked' : ''} /> 附带残余应力与翘曲分析</label>
-      <label class="checkbox-inline"><input type="checkbox" name="textureDensityCoupling" ${config.textureDensityCoupling ? 'checked' : ''} /> 热解碳织构-密度耦合</label>
       <label class="checkbox-inline"><input type="checkbox" name="adaptiveTimeStepping" ${config.adaptiveTimeStepping ? 'checked' : ''} /> 自适应宏观步长</label>
       <label class="checkbox-inline"><input type="checkbox" name="includeReactionEnthalpy" ${config.includeReactionEnthalpy ? 'checked' : ''} /> 计入裂解反应焓</label>
     </div>`;
 
   const physics = `<div class="field-grid">
-      ${numeric(config, '沉积动力学系数', 'kineticScale', '×', 0.02, 50, 0.01)}
+      ${numeric(config, '沉积动力学系数', 'kineticScale', '×', 0.02, 50, 'any')}
+      ${numeric(config, '表面活化能倍率', 'surfaceActivationScale', '×', 0.5, 1.5, 'any')}
+      ${numeric(config, '氢抑制系数', 'hydrogenInhibitionScale', '×', 0.1, 10, 'any')}
       ${numeric(config, '重力加速度', 'gravity', 'm/s²', 0, 20, 0.01)}
       ${numeric(config, '炉壁保温传热系数', 'wallInsulationU', 'W/m²K', 0.5, 80, 0.5)}
     </div>
+    <div class="study-actions">
+      <label class="checkbox-inline"><input type="checkbox" name="textureDensityCoupling" ${config.textureDensityCoupling ? 'checked' : ''} /> 热解碳织构-密度耦合</label>
+      <label class="checkbox-inline"><input type="checkbox" name="hydrogenSiteSaturation" ${config.hydrogenSiteSaturation ? 'checked' : ''} /> 氢气双位点饱和（试验）</label>
+    </div>
+    <p class="field-hint">以上模型最多选一项。双位点模型仅对甲烷加氢进料生效，使用 Li 径向数据开发，未经独立验证。</p>
     ${select(config, 'FVM 辐射模式', 'radiationMode', [['default', '随求解维度自动'], ['surface', '面对面辐射 (3D)']])}
     <input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/><input type="hidden" name="kineticScaleModelVersion" value="${config.kineticScaleModelVersion}"/>`;
 
   return `${core}${advancedBlock('生产级 3D / OpenFOAM 参数', production, 'MPI / DOM / 张量 / 力学')}${advancedBlock('动力学标定、浮力与辐射', physics, '标定系数 / 3D 辐射')}`;
+}
+
+// Follow main.ts's selection even when a shortcut or a change in field
+// availability selects a different tab programmatically.
+function bindTabs(list: HTMLElement, panel: HTMLElement): void {
+  const tabs = [...list.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  for (const tab of tabs) {
+    tab.id = `${list.id}-${tab.dataset.view ?? tab.dataset.result}`;
+    tab.setAttribute('aria-controls', panel.id);
+  }
+  const sync = () => {
+    for (const tab of tabs) {
+      const selected = tab.getAttribute('aria-selected') === 'true';
+      tab.tabIndex = selected ? 0 : -1;
+      if (selected) panel.setAttribute('aria-labelledby', tab.id);
+    }
+  };
+  sync();
+  new MutationObserver(sync).observe(list, { subtree: true, attributeFilter: ['aria-selected'] });
+  list.addEventListener('keydown', event => {
+    const enabled = tabs.filter(tab => !tab.disabled);
+    const current = enabled.indexOf(event.target as HTMLButtonElement);
+    if (current < 0) return;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowLeft': next = (current + enabled.length - 1) % enabled.length; break;
+      case 'ArrowRight': next = (current + 1) % enabled.length; break;
+      case 'Home': next = 0; break;
+      case 'End': next = enabled.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    // Manual activation: selecting a field can open options or require FVM data.
+    enabled[next].focus();
+  });
+}
+
+function bindWorkbenchControls(): void {
+  const workbench = element('.workbench');
+  const options = element<HTMLDetailsElement>('#scene-options');
+  bindTabs(element('#view-tabs'), element('#field-panel'));
+  bindTabs(element('#result-tabs'), element('#results-content'));
+  workbench.addEventListener('click', event => {
+    if (event.detail !== 0) return;
+    // Keyboard access to the panels shouldn't require tabbing through the entire viewport.
+    const button = (event.target as Element).closest('button[aria-controls]:not([role="tab"])');
+    const panel = button?.getAttribute('aria-controls');
+    if (panel) document.getElementById(panel)?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+  });
+  workbench.addEventListener('keydown', event => {
+    // Preserve native Space activation instead of invoking the playback shortcut.
+    if (event.code === 'Space' && (event.target as Element).closest('button, summary')) {
+      event.stopPropagation();
+    }
+    if (event.key !== 'Escape' || !element('#placement-banner').hidden) return;
+    if (options.open) {
+      event.stopPropagation();
+      options.open = false;
+      options.querySelector('summary')?.focus();
+    } else if (matchMedia('(max-width: 1200px)').matches) {
+      workbench.querySelector<HTMLButtonElement>('.sidebar-panel:not([hidden]) [id^="close-"]')?.click();
+    }
+  });
+  workbench.addEventListener('pointerdown', event => {
+    if (options.open && !options.contains(event.target as Node)) options.open = false;
+  });
 }
 
 export function renderApp(config: Config): void {
@@ -326,9 +399,8 @@ export function renderApp(config: Config): void {
       <header class="topbar">
         <div class="brand">
           <span class="brand-mark">${icon('cube')}</span>
-          <span>
-            <strong>CVI Lab <span id="engine-badge" class="engine-badge">检测后端...</span></strong>
-          </span>
+          <strong>CVI Lab <span class="brand-title">碳毡增密实验室</span></strong>
+          <span id="engine-badge" class="engine-badge" role="status">检测后端...</span>
         </div>
         <div class="top-actions">
           <button class="button" id="toggle-settings" type="button" aria-controls="settings-panel" aria-expanded="true">${icon('settings')}<span>工况</span></button>
@@ -351,10 +423,10 @@ export function renderApp(config: Config): void {
             </div>
           </div>
           <div class="config-tablist" role="tablist" aria-label="工况配置主步骤">
-            <button type="button" role="tab" id="config-tab-process" aria-selected="true" tabindex="0" data-config-tab="process"><span class="tab-step-num" aria-hidden="true">1</span><span class="tab-step-label">工艺</span></button>
-            <button type="button" role="tab" id="config-tab-loading" aria-selected="false" tabindex="-1" data-config-tab="loading"><span class="tab-step-num" aria-hidden="true">2</span><span class="tab-step-label">装填</span></button>
-            <button type="button" role="tab" id="config-tab-spatial" aria-selected="false" tabindex="-1" data-config-tab="spatial"><span class="tab-step-num" aria-hidden="true">3</span><span class="tab-step-label">布置</span></button>
-            <button type="button" role="tab" id="config-tab-solver" aria-selected="false" tabindex="-1" data-config-tab="solver"><span class="tab-step-num" aria-hidden="true">4</span><span class="tab-step-label">求解</span></button>
+            <button type="button" role="tab" id="config-tab-process" aria-controls="config-panel-process" aria-selected="true" tabindex="0" data-config-tab="process"><span class="tab-step-num" aria-hidden="true">1</span><span class="tab-step-label">工艺</span></button>
+            <button type="button" role="tab" id="config-tab-loading" aria-controls="config-panel-loading" aria-selected="false" tabindex="-1" data-config-tab="loading"><span class="tab-step-num" aria-hidden="true">2</span><span class="tab-step-label">装填</span></button>
+            <button type="button" role="tab" id="config-tab-spatial" aria-controls="config-panel-spatial" aria-selected="false" tabindex="-1" data-config-tab="spatial"><span class="tab-step-num" aria-hidden="true">3</span><span class="tab-step-label">布置</span></button>
+            <button type="button" role="tab" id="config-tab-solver" aria-controls="config-panel-solver" aria-selected="false" tabindex="-1" data-config-tab="solver"><span class="tab-step-num" aria-hidden="true">4</span><span class="tab-step-label">求解</span></button>
           </div>
         </div>
         <form id="config-form" class="config-form">
@@ -379,20 +451,6 @@ export function renderApp(config: Config): void {
       </aside>
 
       <section class="viewport-stage" aria-label="三维炉膛工作区">
-        <div class="viewport-wrap">
-          <div id="viewport" aria-label="碳毡化学气相渗透多物理场三维视口"></div>
-          <div id="placement-banner" class="placement-banner glass" hidden>
-            <span id="placement-instruction" role="status"></span>
-            <button id="cancel-placement" type="button" class="text-button">取消选点</button>
-          </div>
-          <div class="furnace-label">
-            <span id="furnace-dimensions">Ø ${config.diameter} × ${config.height} mm</span>
-            <small id="scene-loading"></small>
-          </div>
-          <div id="probe-hud" class="probe-hud glass" hidden></div>
-          <button id="open-spatial-editor" class="button compact-toggle spatial-shortcut" type="button">炉内布置</button>
-        </div>
-
         <div class="viewer-toolbar glass">
           <div class="view-tabs" role="tablist" aria-label="物理场视图" id="view-tabs">
             <button type="button" role="tab" data-view="density" class="active" aria-selected="true">密度</button>
@@ -404,17 +462,22 @@ export function renderApp(config: Config): void {
             <button type="button" role="tab" data-view="flow" aria-selected="false">流场</button>
             <button type="button" role="tab" data-view="deposition" aria-selected="false" title="Python FVM · 单位毡体积沉积质量速率">沉积</button>
           </div>
-          <div class="viewer-actions">
+          <div class="viewer-actions" role="group" aria-label="三维视口操作">
+            <button id="open-spatial-editor" class="button spatial-shortcut" type="button" aria-controls="settings-panel">${icon('layers')}<span>炉内布置</span></button>
+            <select id="camera-preset" aria-label="预设工程视角" title="切换工程视角">
+              <option value="iso" selected>等轴</option>
+              <option value="front">正视</option>
+              <option value="top">俯视</option>
+              <option value="side">侧视</option>
+            </select>
             <button id="toggle-copper" class="button compact-toggle is-active" type="button" aria-pressed="true" title="显示/隐藏铜管">${icon('coil')}<span>铜管</span></button>
-            <button id="cutaway" class="icon-button" type="button" aria-label="切换炉膛剖切截面" title="切换炉膛剖切截面 (C)" aria-pressed="false">${icon('cut')}</button>
-            <button id="reset-camera" class="icon-button" type="button" aria-label="重置视角" title="重置视角 (R)">${icon('reset')}</button>
+            <button id="cutaway" class="icon-button" type="button" aria-label="切换炉膛剖切截面" title="切换炉膛剖切截面 (C)" aria-keyshortcuts="C" aria-pressed="false">${icon('cut')}</button>
+            <button id="reset-camera" class="icon-button" type="button" aria-label="重置视角" title="重置视角 (R)" aria-keyshortcuts="R">${icon('reset')}</button>
             <button id="snapshot" class="icon-button" type="button" aria-label="导出高清 PNG" title="导出高清 PNG">${icon('download')}</button>
           </div>
-        </div>
-
-        <details class="scene-options glass" id="scene-options">
+          <details class="scene-options" id="scene-options">
           <summary>${icon('settings')}<span>显示选项</span></summary>
-          <div class="scene-options-content" id="scene-subbar">
+          <div class="scene-options-content glass" id="scene-subbar">
             <div class="option-group">
               <span class="option-label">渲染</span>
               <div class="segmented mini-seg" id="style-tabs" title="切换科学定量云图或炉膛物理写实渲染">
@@ -436,12 +499,6 @@ export function renderApp(config: Config): void {
               <option value="xz">XZ 横剖</option>
             </select></label>
             <label class="toolbar-range"><span>位置</span><input id="slice-offset" type="range" min="-0.9" max="0.9" step="0.05" value="0" hidden title="拖动切片平面位置" /></label>
-            <label class="toolbar-select"><span>视角</span><select id="camera-preset" aria-label="预设工程视角">
-              <option value="iso" selected>等轴</option>
-              <option value="front">正视</option>
-              <option value="top">俯视</option>
-              <option value="side">侧视</option>
-            </select></label>
             <label class="toolbar-select"><span>叠加显示</span><select id="diagnostic-overlay">
               <option value="none">无</option>
               <option value="mesh">求解网格中剖</option>
@@ -467,34 +524,47 @@ export function renderApp(config: Config): void {
               <button type="button" data-em="q">焦耳热 Q</button>
             </div>
           </div>
-        </details>
+          </details>
+        </div>
 
-        <div class="bottom-dock">
+        <div class="viewport-wrap" id="field-panel" role="tabpanel">
+          <div id="viewport" role="group" aria-label="碳毡化学气相渗透多物理场三维视口" aria-describedby="furnace-dimensions scene-loading legend"></div>
+          <div id="placement-banner" class="placement-banner glass" hidden>
+            <span id="placement-instruction" role="status"></span>
+            <button id="cancel-placement" type="button" class="text-button">取消选点</button>
+          </div>
+          <div class="furnace-label">
+            <span id="furnace-dimensions">Ø ${config.diameter} × ${config.height} mm</span>
+            <small id="scene-loading"></small>
+          </div>
+          <div id="probe-hud" class="probe-hud glass" hidden></div>
+        </div>
+
+        <div class="bottom-dock glass">
           <div class="legend" id="legend">
             <span id="legend-title">体积密度 / g·cm⁻³</span>
             <div class="color-scale" id="legend-scale"></div>
             <div class="legend-ticks"><span id="legend-min">0.20</span><span id="legend-mid">1.05</span><span id="legend-max">1.90</span></div>
           </div>
-          <div class="control-dock glass">
-            <div class="run-command">
-              <div class="run-copy">
-                <span id="calculation-status" role="status">就绪</span>
-              </div>
-              <div class="progress-wrap" id="progress-wrap" hidden><div class="progress-fill" id="progress-fill"></div></div>
-              <div class="run-actions">
-                <button class="button primary-action" id="run-simulation" type="button">${icon('play')}<span>运行仿真</span></button>
-                <button class="button cancel-action" id="cancel-simulation" type="button" hidden>${icon('stop')}<span>中止</span></button>
-              </div>
+          <div class="run-command">
+            <div class="run-copy">
+              <span id="calculation-status" role="status">就绪</span>
+              <small class="viewer-hint">拖动旋转 · 滚轮缩放 · R 重置视角</small>
             </div>
-            <p id="form-error" class="form-error" role="alert" hidden></p>
-            <div class="playback">
-              <button id="play" class="play-button" type="button" aria-label="播放时间演化">${icon('play')}</button>
-              <div class="time-slider">
-                <input id="timeline" aria-label="保温时间轴" type="range" min="0" max="60" value="0" step="1" />
-                <div><span>0 h</span><span id="timeline-end">${config.hours} h</span></div>
-              </div>
-              <div class="time-readout"><strong id="current-time">0.0</strong><span id="playback-stage">h / 未运行</span></div>
+            <div class="progress-wrap" id="progress-wrap" hidden><div class="progress-fill" id="progress-fill"></div></div>
+            <div class="run-actions">
+              <button class="button primary-action" id="run-simulation" type="button" title="运行仿真 (Ctrl / ⌘ + Enter)" aria-keyshortcuts="Control+Enter Meta+Enter">${icon('play')}<span>运行仿真</span></button>
+              <button class="button cancel-action" id="cancel-simulation" type="button" hidden>${icon('stop')}<span>中止</span></button>
             </div>
+          </div>
+          <p id="form-error" class="form-error" role="alert" hidden></p>
+          <div class="playback">
+            <button id="play" class="play-button" type="button" aria-label="播放时间演化">${icon('play')}</button>
+            <div class="time-slider">
+              <input id="timeline" aria-label="保温时间轴" aria-describedby="current-time playback-stage" type="range" min="0" max="60" value="0" step="1" />
+              <div><span>0 h</span><span id="timeline-end">${config.hours} h</span></div>
+            </div>
+            <div class="time-readout"><strong id="current-time">0.0</strong><span id="playback-stage">h / 未运行</span></div>
           </div>
         </div>
       </section>
@@ -536,15 +606,15 @@ export function renderApp(config: Config): void {
             <button type="button" role="tab" data-result="compare" aria-selected="false">对比<span id="comparison-count"></span></button>
             <button type="button" role="tab" data-result="studies" aria-selected="false">可信度</button>
           </div>
-          <div class="export-actions">
-            <button id="export-csv" class="text-button" type="button" title="导出 CSV 时间序列">${icon('download')} CSV</button>
-            <button id="export-vtu" class="text-button" type="button" title="导出当前时间的三维场，用于 ParaView">VTU</button>
-            <button id="print-report" class="text-button" type="button" title="通过浏览器打印保存为 PDF">PDF</button>
-            <button id="word-report" class="text-button" type="button" title="导出可编辑的 Word 工程仿真报告">Word</button>
-            <button id="export-report" class="text-button" type="button" title="导出独立 HTML 工程仿真报告">${icon('file')} 报告</button>
-          </div>
         </div>
-        <div id="results-content"></div>
+        <div id="results-content" role="tabpanel" tabindex="0"></div>
+        <div class="export-actions" role="group" aria-label="导出结果">
+          <button id="export-csv" class="text-button" type="button" title="导出 CSV 时间序列">${icon('download')} CSV</button>
+          <button id="export-vtu" class="text-button" type="button" title="导出当前时间的三维场，用于 ParaView">VTU</button>
+          <button id="print-report" class="text-button" type="button" title="通过浏览器打印保存为 PDF">PDF</button>
+          <button id="word-report" class="text-button" type="button" title="导出可编辑的 Word 工程仿真报告">Word</button>
+          <button id="export-report" class="text-button" type="button" title="导出独立 HTML 工程仿真报告">${icon('file')} 报告</button>
+        </div>
         <button id="model-info-footer" class="model-note text-button" type="button">${icon('info')} SI 多物理场双向耦合求解器说明</button>
       </aside>
     </main>
@@ -587,4 +657,5 @@ export function renderApp(config: Config): void {
         <p>表面沉积 Arrhenius 系数是文献启发的名义值，不是普适实验常数。结果面板“标定”页可输入论文/实验增重或密度曲线反演 kineticScale；该单参数只在相近工况窗口内有效，不能替代完整动力学辨识或独立验证。</p>
       </div>
     </dialog>`;
+  bindWorkbenchControls();
 }

@@ -2,6 +2,7 @@ import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-500.css';
 import '@fontsource/inter/latin-600.css';
 import './style.css';
+import './ui/studies.css';
 import {
   CURRENT_KINETIC_MODEL_VERSION,
   DEFAULT,
@@ -72,6 +73,8 @@ import { icon, element, escapeHtml } from './ui/dom';
 import { renderApp } from './workbench';
 import { generateEngineeringReportHtml } from './ui/report';
 import { StudiesPanel } from './ui/studies';
+import { carbonStatus } from './ui/acceptance';
+import { FurnaceCampaign } from './ui/furnace-campaign';
 import { FieldProbe } from './ui/field-probe';
 import { createVtu } from './field-data';
 import { recordRun } from './ui/run-history';
@@ -183,6 +186,7 @@ let playing = false;
 let playTimer: number | undefined;
 let view: 'trend' | 'layers' | 'profile' | 'sensors' | 'sweep' | 'calibration' | 'compare' | 'studies' = 'trend';
 const studies = new StudiesPanel();
+const campaign = new FurnaceCampaign();
 const fieldProbe = new FieldProbe();
 let dirty = false;
 let currentGeometry = '';
@@ -587,7 +591,8 @@ function updateLabels(config: Config): void {
   element('#timeline-end').textContent = `${config.hours} h`;
   const porosity = 100 * (1 - config.initialDensity / config.fiberDensity);
   const customPhysics = config.feltMesh.length || config.mechanismYaml || config.radiationMode === 'surface'
-    || config.couplingMode === 'two-scale'
+    || config.couplingMode === 'two-scale' || config.poreDiameterLogStd > 0
+    || config.hydrogenSiteSaturation || config.textureDensityCoupling
     || [config.diffusivityAxial, config.diffusivityRadial, config.permeabilityRadial, config.permeabilityAxial].some(factor => factor !== 1);
   const inWindow = config.schedule.length === 0 && !customPhysics && config.gas === 'methane' && config.heatingMode === 'resistance'
     && config.temperature >= 1070 && config.temperature <= 1100 && config.pressure >= 20 && config.pressure <= 30
@@ -655,8 +660,12 @@ function updateDiagnosticsStrip(): void {
   const convEl = document.querySelector<HTMLElement>('#diag-convergence');
   if (convEl) {
     if (d) {
-      const statusTag = d.converged === false ? '流量平衡未达标' : '流量平衡达标';
-      const base = `${statusTag} · 质量残差 ${d.massImbalancePct.toFixed(2)}% · Re ${d.reynolds.toFixed(1)}`;
+      const audit = d.numericalAudit;
+      const flowFailed = audit ? audit.maxFlowImbalancePct >= 5 : d.converged === false;
+      const carbonFailed = audit?.carbonImbalancePct != null && audit.carbonLimitPct != null
+        && audit.carbonImbalancePct > audit.carbonLimitPct;
+      const statusTag = flowFailed ? '流量平衡未达标' : '流量平衡达标';
+      const base = `${statusTag} · ${audit ? carbonStatus(audit) : `质量残差 ${d.massImbalancePct.toFixed(2)}%`} · Re ${d.reynolds.toFixed(1)}`;
       const ecviSuffix =
         storedConfig.heatingMode === 'ecvi' && d.emApplicable
           ? ` · U=${d.ecviVoltageV.toFixed(1)}V · R=${d.ecviResistanceOhm.toFixed(3)}Ω`
@@ -664,6 +673,7 @@ function updateDiagnosticsStrip(): void {
       const qStatus = result?.validation?.quantitativeStatus;
       const validationTag = result?.validation?.literatureConfidence === 'trend-only'
         ? ' · 超出文献窗口，定量仅趋势'
+        : qStatus === 'multi-factor-calibrated' ? ' · 多参数联合标定'
         : qStatus === 'single-factor-calibrated'
         ? ` · 标定系数 ${result!.validation!.kineticScale.toFixed(2)}×`
         : qStatus === 'manual-adjusted-unvalidated'
@@ -673,8 +683,8 @@ function updateDiagnosticsStrip(): void {
             : '';
       convEl.textContent = `${base}${ecviSuffix}${validationTag}`;
       if (result?.validation?.accuracyStatement) convEl.title = result.validation.accuracyStatement;
-      convEl.classList.toggle('is-ok', d.converged !== false);
-      convEl.classList.toggle('is-warn', d.converged === false);
+      convEl.classList.toggle('is-ok', !flowFailed && !carbonFailed);
+      convEl.classList.toggle('is-warn', flowFailed || carbonFailed);
     } else {
       convEl.textContent = result?.engine === 'worker-reduced'
         ? '离线精简核不输出收敛/传输诊断；连接 Python FVM 后端后显示完整量。'
@@ -696,7 +706,8 @@ function renderResults(): void {
     return;
   }
   if (view === 'calibration') {
-    host.innerHTML = calibrationPanel(calibrationResult, calibrationState, literatureValidation);
+    host.innerHTML = '<div id="furnace-campaign"></div>' + calibrationPanel(calibrationResult, calibrationState, literatureValidation);
+    campaign.render(element('#furnace-campaign'));
     bindCalibrationEvents();
     return;
   }
@@ -1119,7 +1130,9 @@ function applyConfigState(
 
 function onFormChanged(ev?: Event): void {
   if (ev?.target instanceof HTMLElement && ev.target.id === 'process-recipe') return;
-  if (ev?.target instanceof HTMLInputElement && ev.target.name === 'kineticScale') {
+  if (ev?.target instanceof HTMLInputElement && ['kineticScale', 'surfaceActivationScale',
+    'hydrogenInhibitionScale', 'diffusivityAxial', 'poreDiameterLogStd', 'pyrocarbonDensity',
+    'textureDensityCoupling', 'hydrogenSiteSaturation'].includes(ev.target.name)) {
     const provenance = element<HTMLFormElement>('#config-form').elements.namedItem('kineticScaleSource') as HTMLInputElement | null;
     if (provenance) {
       provenance.value = 'manual';

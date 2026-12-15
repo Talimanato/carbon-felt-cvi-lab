@@ -223,7 +223,7 @@ class SimulationRuntime:
         result["provenance"] = {
             "parameterHash": key,
             "hashFormat": "sha256/server-canonical-json",
-            "solverVersion": "2.1.0",
+            "solverVersion": "2.2.0",
             "gitCommit": os.getenv("CVI_GIT_COMMIT") or os.getenv("VERCEL_GIT_COMMIT_SHA") or None,
             "gridResolution": config.gridResolution,
             "kineticScaleSource": config.kineticScaleSource,
