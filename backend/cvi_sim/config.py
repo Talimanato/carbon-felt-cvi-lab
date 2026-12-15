@@ -21,6 +21,7 @@ GridResolution = Literal["fast", "standard", "fine"]
 # Keep saved inputs and API requests reproducible: False = nominal, True = feed model.
 SiteSaturation = bool | Literal["local"]
 KineticScaleSource = Literal["nominal", "manual", "calibrated", "multi-calibrated"]
+SpeciesConvergenceMode = Literal["fixed", "adaptive"]
 
 
 KINETIC_MODEL_VERSION = "methane-li2008-split-v3"
@@ -187,9 +188,20 @@ class Config(BaseModel):
     adaptiveTimeStepping: bool = False
     macroSteps: int = Field(default=8, ge=2, le=16)
     gridResolution: GridResolution = "standard"
+    speciesConvergenceMode: SpeciesConvergenceMode = "fixed"
+    speciesRtol: float = Field(default=1.0e-3, ge=1.0e-6, le=1.0e-1, allow_inf_nan=False)
+    speciesMaxIterations: int = Field(default=40, ge=2, le=128)
+    speciesRelaxation: float = Field(default=1.0, ge=0.2, le=1.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_loading_height(self) -> "Config":
+        if self.speciesConvergenceMode == "adaptive":
+            if self.solverEngine != "python-fvm":
+                raise ValueError("自适应组分收敛仅支持 Python FVM 求解器")
+            if self.mechanismYaml:
+                raise ValueError("自适应组分收敛暂不支持自定义 Cantera 机理，请使用固定迭代模式")
+        elif self.speciesRelaxation != 1.0:
+            raise ValueError("固定迭代模式不支持自定义欠松弛系数，请切换到自适应组分收敛模式")
         if (self.textureDensityCoupling or self.hydrogenSiteSaturation) and (
             self.couplingMode == "two-scale" or self.solverEngine != "python-fvm"
         ):

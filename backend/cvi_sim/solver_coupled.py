@@ -35,6 +35,12 @@ from .solver_em import EMResult, solve_em_2d, solve_em_3d
 from .solver_flow import FlowResult2D, FlowResult3D, solve_flow_2d, solve_flow_3d
 from .solver_species import M_CARBON, SpeciesResult, solve_species_2d, solve_species_3d
 from .solver_thermal import ThermalResult, solve_thermal_2d, solve_thermal_3d
+from .species_convergence import (
+    finite_or_none,
+    make_no_reaction_record,
+    make_skipped_record,
+    summarize_species_convergence,
+)
 from .radiation import build_surface_radiation
 
 
@@ -703,7 +709,8 @@ def run_simulation(
     thickness_profiles: list[dict[str, Any]] = []
     stage_times: list[float] = []
     residual_history: list[dict[str, Any]] = []
-    carbon_balance: list[dict[str, float]] = []
+    species_convergence_steps: list[dict[str, Any]] = []
+    carbon_balance: list[dict[str, Any]] = []
 
     # High-resolution frame timeline (61 points across 0..hours)
     sub_times: list[float] = [0.0]
@@ -1048,13 +1055,21 @@ def run_simulation(
             if use_rz:
                 spec_res = solve_species_2d(
                     active, grid, gas_props, micro, T_k, flow_prev.ur_face, flow_prev.uy_face, em_res.j_mag,
-                    picard_iters=species_iterations, mechanism=mechanism,
+                    picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
                 )
             else:
                 spec_res = solve_species_3d(
                     active, grid, gas_props, micro, T_k, flow_prev.ux_face, flow_prev.uy_face, flow_prev.uz_face, em_res.j_mag,
-                    picard_iters=species_iterations, mechanism=mechanism,
+                    picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
                 )
+            step_conv = (
+                dict(spec_res.convergence)
+                if spec_res.convergence is not None
+                else make_no_reaction_record(active.speciesConvergenceMode)
+            )
+            step_conv["stepIndex"] = step_idx
+            step_conv["timeHours"] = finite_or_none(stage.start)
+            species_convergence_steps.append(step_conv)
             residual_history.append({
                 "timeHours": stage.start,
                 "energyEquationDefectW": therm_res.energy_defect_w,
@@ -1067,6 +1082,14 @@ def run_simulation(
                 preforms = build_preforms(config, grid.owner_layer, felt_vol, grid.porous_frac, spec_res)
                 if len(preforms) != len(slabs):
                     raise ValueError("反应器网格未分辨所有预制体，请细化网格或提高层间距")
+        else:
+            species_convergence_steps.append(
+                make_skipped_record(
+                    mode=active.speciesConvergenceMode,
+                    step_index=step_idx,
+                    time_hours=float(stage.start),
+                )
+            )
 
         rho_g_now = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
         temp_c_now = T_k - 273.15
@@ -1098,6 +1121,7 @@ def run_simulation(
             "depositedG": cumulative_deposited_g,
             "removedG": cumulative_removed_g,
             "imbalanceG": cumulative_supplied_g - cumulative_outlet_g - cumulative_deposited_g,
+            "instantaneousImbalancePct": spec_res.instantaneous_carbon_imbalance_pct if solve_reactor else None,
         })
 
         record_frame_diagnostics(
@@ -1320,6 +1344,13 @@ def run_simulation(
     final_rho_g = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
     final_mean, final_unif, final_gain, final_por = compute_scalar_summary(final_rho_g)
     carbon_defect = cumulative_supplied_g - cumulative_outlet_g - cumulative_deposited_g
+    species_summary = summarize_species_convergence(species_convergence_steps, config)
+    inst_carbon_imbalances = [
+        val
+        for step in species_convergence_steps
+        if (val := finite_or_none(step.get("instantaneousCarbonImbalancePct"))) is not None
+    ]
+    max_inst_carbon_imbalance_pct = max(inst_carbon_imbalances) if inst_carbon_imbalances else None
     audit = {
         "maxFlowImbalancePct": max(step["massImbalancePct"] for step in residual_history),
         "carbonLimitPct": CARBON_LIMIT_PCT,
@@ -1336,6 +1367,8 @@ def run_simulation(
                         for value in step[group][-1].values()), default=None)
             for group in ("flow", "thermal", "species")
         },
+        "maxInstantaneousCarbonImbalancePct": finite_or_none(max_inst_carbon_imbalance_pct),
+        "speciesConvergence": species_summary,
     }
     final_diag = sub_diagnostics[-1]
     assert em_res is not None and therm_res is not None
@@ -1489,9 +1522,11 @@ def run_simulation(
             },
             "stageOperations": stage_operations,
             "preformProfiles": [preform.profile() for preform in preforms],
-            "converged": bool(flow_prev.mass_imbalance < 0.05),
+            "converged": bool(flow_prev.mass_imbalance < 0.05) and (species_summary["speciesConverged"] is not False),
             "flowIterations": int(flow_prev.iterations),
             "thermalIterations": int(therm_res.iterations),
+            "speciesIterations": int(species_summary["maxIterations"]),
+            "speciesConvergence": species_convergence_steps,
             "residualHistory": residual_history,
             "carbonBalance": carbon_balance,
             "numericalAudit": audit,

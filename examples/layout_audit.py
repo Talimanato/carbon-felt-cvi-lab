@@ -5,7 +5,7 @@ import json
 import math
 from typing import get_args
 
-from backend.cvi_sim.config import Config, GridResolution, Layout, generate_felt_objects, layer_count
+from backend.cvi_sim.config import Config, GridResolution, Layout, SpeciesConvergenceMode, generate_felt_objects, layer_count
 from backend.cvi_sim.solver_coupled import run_simulation
 
 
@@ -32,11 +32,14 @@ def audit_layout(config: Config) -> dict:
     volume = result["volume"]
     gain = sum((row["mean"] - config.initialDensity) * row["volume"] for row in layers)
     carbon = audit["carbonImbalancePct"]
+    species_conv = audit.get("speciesConvergence") or {}
+    species_ok = not (species_conv.get("failedSteps", 0) > 0 or species_conv.get("speciesConverged") is False)
     return {
         "layout": config.layout,
         "grid": config.gridResolution,
         "solver": result["solverModeUsed"],
         "siteModel": config.hydrogenSiteSaturation,
+        "speciesConvergenceMode": config.speciesConvergenceMode,
         "designVolumeCm3": design,
         "resolvedVolumeCm3": volume,
         "volumeBiasPct": 100 * (volume / design - 1),
@@ -44,8 +47,10 @@ def audit_layout(config: Config) -> dict:
         "gainG": frame["gain"],
         "layerDensitiesGcm3": [row["mean"] for row in layers],
         "carbonImbalancePct": carbon,
+        "instantaneousCarbonImbalancePct": audit.get("maxInstantaneousCarbonImbalancePct"),
         "maxFlowImbalancePct": audit["maxFlowImbalancePct"],
         "solidInventoryDefectG": audit["solidInventoryDefectG"],
+        "speciesConvergence": species_conv,
         "checks": {
             "layersResolved": len(layers) == layer_count(config) and all(row["volume"] > 0 for row in layers),
             "layerVolumeClosed": math.isclose(sum(row["volume"] for row in layers), volume, abs_tol=1e-6),
@@ -53,6 +58,7 @@ def audit_layout(config: Config) -> dict:
             "solidInventoryClosed": abs(audit["solidInventoryDefectG"]) < 1e-6,
             "flowBalanced": audit["maxFlowImbalancePct"] < 5,
             "carbonBalanced": carbon is not None and 0 <= carbon <= audit["carbonLimitPct"],
+            "speciesConvergenceOk": species_ok,
         },
     }
 
@@ -62,10 +68,22 @@ def main() -> None:
     parser.add_argument("--grid", choices=get_args(GridResolution), default="standard")
     parser.add_argument("--model", choices=("local", "nominal"), default="local")
     parser.add_argument("--layout", choices=get_args(Layout))
+    parser.add_argument("--species-mode", choices=get_args(SpeciesConvergenceMode), default="fixed")
+    parser.add_argument("--species-rtol", type=float, default=1.0e-3)
+    parser.add_argument("--species-max-iter", type=int, default=40)
+    parser.add_argument("--species-relaxation", type=float, default=1.0)
     args = parser.parse_args()
     for layout in [args.layout] if args.layout else get_args(Layout):
-        config = Config(layout=layout, gridResolution=args.grid, macroSteps=4,
-                        hydrogenSiteSaturation="local" if args.model == "local" else False)
+        config = Config(
+            layout=layout,
+            gridResolution=args.grid,
+            macroSteps=4,
+            hydrogenSiteSaturation="local" if args.model == "local" else False,
+            speciesConvergenceMode=args.species_mode,
+            speciesRtol=args.species_rtol,
+            speciesMaxIterations=args.species_max_iter,
+            speciesRelaxation=args.species_relaxation,
+        )
         print(json.dumps(audit_layout(config), allow_nan=False), flush=True)
 
 

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+import threading
+from typing import Any
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
@@ -26,6 +28,14 @@ from .materials import R_GAS, FeltMicrostructure, GasMixtureFields
 from .diagnostics import relative_residual
 from .mechanism import GasMechanism
 from .p0_physics import norinaga_c2h2_aromatization_rate
+from .runtime import SimulationCancelledError
+from .species_convergence import (
+    SpeciesConvergenceDecision,
+    SpeciesConvergenceTracker,
+    active_species_keys,
+    finite_or_none,
+    make_no_reaction_record,
+)
 
 M_CARBON = 0.012011  # kg/mol
 
@@ -50,6 +60,8 @@ class SpeciesResult:
     residuals: list[dict[str, float]] = field(default_factory=list)
     byproduct_c_flux: float = 0.0  # passive carbon subset of outlet_c_flux, mol C/s
     byproduct_c_rate: float = 0.0  # independently integrated formation, mol C/s
+    convergence: dict[str, Any] | None = None
+    instantaneous_carbon_imbalance_pct: float | None = None
 
 
 SPECIES_KEYS = ("precursor", "ethylene", "pah", "hydrogen", "acetylene", "byproductCarbon")
@@ -490,6 +502,28 @@ def _mechanism_iteration(mechanism, solve, T, pressure, reference_total, void, p
     return c1, c2, c3, c4, c5
 
 
+def _check_cancel(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise SimulationCancelledError("仿真任务已中止")
+
+
+def _deposition_rate(
+    terms: dict[str, np.ndarray],
+    kin: dict[str, np.ndarray | float],
+    n_c1: float,
+    c1: np.ndarray,
+    c2: np.ndarray,
+    c3: np.ndarray,
+    c5: np.ndarray,
+) -> np.ndarray:
+    return (
+        terms["surf1"] * n_c1 * kin["k_s1"] * c1
+        + terms["surf2"] * 2.0 * kin["k_s2"] * c2
+        + terms["surf5"] * 2.0 * kin["k_s5"] * c5
+        + terms["surf3"] * 6.0 * kin["k_s3"] * c3
+    )
+
+
 def solve_species_2d(
     config: Config,
     grid: CylindricalGrid,
@@ -501,7 +535,12 @@ def solve_species_2d(
     j_mag: np.ndarray,
     picard_iters: int = 5,
     mechanism: GasMechanism | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> SpeciesResult:
+    _check_cancel(cancel_event)
+    if config.speciesConvergenceMode == "adaptive" and mechanism is not None:
+        raise ValueError("自适应组分收敛暂不支持自定义 Cantera 机理，请使用固定迭代模式")
+
     ny, nr = grid.ny, grid.nr
     n_tot = ny * nr
     idx = np.arange(n_tot, dtype=np.int32).reshape(ny, nr)
@@ -523,7 +562,11 @@ def solve_species_2d(
     if config.gas == "argon" or config.fraction <= 0.0:
         zeros = np.zeros((ny, nr), dtype=np.float64)
         c4_only = np.full((ny, nr), c4_in, dtype=np.float64)
-        return SpeciesResult(zeros, zeros, zeros, c4_only, zeros, zeros, zeros, 0.0, 0.0, 0.0)
+        return SpeciesResult(
+            zeros, zeros, zeros, c4_only, zeros, zeros, zeros, 0.0, 0.0, 0.0,
+            convergence=make_no_reaction_record(config.speciesConvergenceMode),
+            instantaneous_carbon_imbalance_pct=None,
+        )
 
     opaque = (
         (grid.region == SOLID_GRAPHITE)
@@ -575,6 +618,8 @@ def solve_species_2d(
     residuals: list[dict[str, float]] = []
 
     def solve_scalar_2d(sp_idx: int, source: np.ndarray, sink_coeff: np.ndarray, c_in_val: float) -> np.ndarray:
+        if not (np.all(np.isfinite(source)) and np.all(np.isfinite(sink_coeff)) and math.isfinite(c_in_val)):
+            return np.full((ny, nr), np.nan, dtype=np.float64)
         r, y = diffusion_r[sp_idx], diffusion_y[sp_idx]
         d_e = _face_diffusion(r[:, :-1], r[:, 1:])
         d_n = _face_diffusion(y[:-1, :], y[1:, :])
@@ -626,8 +671,13 @@ def solve_species_2d(
              (np.concatenate(rows), np.concatenate(cols))),
             shape=(n_tot, n_tot),
         ).tocsc()
-        sol = np.maximum(spla.spsolve(mat, rhs.ravel()), 0.0)
-        residuals[-1][SPECIES_KEYS[sp_idx]] = relative_residual(mat @ sol, rhs.ravel())
+        raw_sol = spla.spsolve(mat, rhs.ravel())
+        if not np.all(np.isfinite(raw_sol)):
+            return raw_sol.reshape(ny, nr)
+        sol = np.maximum(raw_sol, 0.0)
+        res_val = relative_residual(mat @ sol, rhs.ravel())
+        if math.isfinite(res_val):
+            residuals[-1][SPECIES_KEYS[sp_idx]] = res_val
         return sol.reshape(ny, nr)
 
     c1 = np.full((ny, nr), c1_in, dtype=np.float64)
@@ -646,70 +696,125 @@ def solve_species_2d(
     def solve_with_mechanism(index, source, sink, inlet, _previous):
         return solve_scalar_2d(index, source, sink, inlet)
 
-    for _ in range(_species_iterations(config, mechanism, picard_iters)):
+    mode = config.speciesConvergenceMode
+    omega = float(config.speciesRelaxation)
+    max_iters = int(config.speciesMaxIterations) if mode == "adaptive" else _species_iterations(config, mechanism, picard_iters)
+    active_species = active_species_keys(config.gas, has_mechanism=mechanism is not None)
+    tracker = SpeciesConvergenceTracker(
+        mode=mode,
+        rtol=config.speciesRtol,
+        max_iterations=max_iters,
+        relaxation=omega,
+        active_species=active_species,
+        active_mask=~opaque,
+        deposition_mask=(grid.region == POROUS) & (~opaque),
+        cell_volumes=grid.vol,
+    )
+
+    c1_lag, c2_lag, c3_lag, c4_lag, c5_lag = c1, c2, c3, c4, c5
+    last_finite: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, np.ndarray]] | None = None
+    decision: SpeciesConvergenceDecision | None = None
+
+    for _ in range(max_iters):
+        _check_cancel(cancel_event)
         residuals.append({})
         # CRECK's detailed homogeneous methane mechanism does not reproduce the
         # strong added-H2 inhibition assumed by the old lumped gas-phase model.
         # Hydrogen instead inhibits only the surface/radical-assisted activation
         # branch through active-site competition.
-        i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4, c1)
-        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
+        i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4_lag, c1_lag)
+        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1_lag, c2_lag, c3_lag, c4_lag, c5_lag, kin)
         effectiveness = terms["eta2"]
         if mechanism is not None:
-            c1, c2, c3, c4, c5 = _mechanism_iteration(
+            c1_s, c2_s, c3_s, c4_s, c5_s = _mechanism_iteration(
                 mechanism, solve_with_mechanism, T_K, p_pa, c_tot_in, void, grid.porous_frac,
-                terms, kin, (c1, c2, c3, c4, c5), (c1_in, c4_in),
+                terms, kin, (c1_lag, c2_lag, c3_lag, c4_lag, c5_lag), (c1_in, c4_in),
             )
-            continue
-
-        if config.gas == "propane":
-            # The CRECK active-site correction is methane-specific. Propane keeps
-            # the former effective gas-phase reversible-inhibition closure.
-            k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) / (1.0 + 2.2 * c4)
         else:
-            feed_ratio = x_h2_in / max(x_prec_in, 1.0e-12)
-            i_h2_feed_homogeneous = _gri_methane_feed_h2_inhibition(T_K, config.pressure, feed_ratio)
-            k1_eff = void * kin["k_g1"] * i_h2_feed_homogeneous + grid.porous_frac * kin["k_g1_surface"] * i_h2_surface_activation
-        sink_1 = k1_eff + terms["surf1"] * kin["k_s1"]
-        c1 = solve_scalar_2d(0, np.zeros((ny, nr)), sink_1, c1_in)
+            if config.gas == "propane":
+                # The CRECK active-site correction is methane-specific. Propane keeps
+                # the former effective gas-phase reversible-inhibition closure.
+                k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) / (1.0 + 2.2 * c4_lag)
+            else:
+                feed_ratio = x_h2_in / max(x_prec_in, 1.0e-12)
+                i_h2_feed_homogeneous = _gri_methane_feed_h2_inhibition(T_K, config.pressure, feed_ratio)
+                k1_eff = void * kin["k_g1"] * i_h2_feed_homogeneous + grid.porous_frac * kin["k_g1_surface"] * i_h2_surface_activation
+            sink_1 = k1_eff + terms["surf1"] * kin["k_s1"]
+            c1_s = solve_scalar_2d(0, np.zeros((ny, nr)), sink_1, c1_in)
 
-        src_2 = kin["nu_c2_from_1"] * k1_eff * c1
-        sink_2 = void * kin["k_g2"] + terms["surf2"] * kin["k_s2"]
-        c2 = solve_scalar_2d(1, src_2, sink_2, 0.0)
+            src_2 = kin["nu_c2_from_1"] * k1_eff * c1_s
+            sink_2 = void * kin["k_g2"] + terms["surf2"] * kin["k_s2"]
+            c2_s = solve_scalar_2d(1, src_2, sink_2, 0.0)
 
-        if config.gas == "methane":
-            k_g3 = _norinaga_c2h2_aromatic_rate(T_K, config.pressure, c5)
-            src_5 = void * kin["y_c2h2"] * kin["k_g2"] * c2
-            sink_5 = void * k_g3 + terms["surf5"] * kin["k_s5"]
-            c5 = solve_scalar_2d(4, src_5, sink_5, 0.0)
-            src_3 = void * (1.0 / 3.0) * k_g3 * c5
-        else:
-            # Propane retains the previous lumped light-intermediate pathway until
-            # a propane-specific detailed mechanism is integrated.
-            src_3 = void * (1.0 / 3.0) * kin["k_g2"] * c2
-        sink_3 = terms["surf3"] * kin["k_s3"]
-        c3 = solve_scalar_2d(2, src_3, sink_3, 0.0)
+            if config.gas == "methane":
+                k_g3 = _norinaga_c2h2_aromatic_rate(T_K, config.pressure, c5_lag)
+                src_5 = void * kin["y_c2h2"] * kin["k_g2"] * c2_s
+                sink_5 = void * k_g3 + terms["surf5"] * kin["k_s5"]
+                c5_s = solve_scalar_2d(4, src_5, sink_5, 0.0)
+                src_3 = void * (1.0 / 3.0) * k_g3 * c5_s
+            else:
+                # Propane retains the previous lumped light-intermediate pathway until
+                # a propane-specific detailed mechanism is integrated.
+                c5_s = c5_lag
+                src_3 = void * (1.0 / 3.0) * kin["k_g2"] * c2_s
+            sink_3 = terms["surf3"] * kin["k_s3"]
+            c3_s = solve_scalar_2d(2, src_3, sink_3, 0.0)
 
-        src_4 = (
-            kin["nu_h2_from_1"] * k1_eff * c1
-            + void * (kin["y_c2h2"] * kin["k_g2"] * c2 if config.gas == "methane" else 0.0)
-            + terms["surf1"] * kin["nu_h2_surf1"] * kin["k_s1"] * c1
-            + terms["surf2"] * kin["nu_h2_surf_c2"] * kin["k_s2"] * c2
-            + terms["surf5"] * kin["k_s5"] * c5
-            + terms["surf3"] * 3.0 * kin["k_s3"] * c3
+            src_4 = (
+                kin["nu_h2_from_1"] * k1_eff * c1_s
+                + void * (kin["y_c2h2"] * kin["k_g2"] * c2_s if config.gas == "methane" else 0.0)
+                + terms["surf1"] * kin["nu_h2_surf1"] * kin["k_s1"] * c1_s
+                + terms["surf2"] * kin["nu_h2_surf_c2"] * kin["k_s2"] * c2_s
+                + terms["surf5"] * kin["k_s5"] * c5_s
+                + terms["surf3"] * 3.0 * kin["k_s3"] * c3_s
+            )
+            c4_s = solve_scalar_2d(3, src_4, np.zeros((ny, nr)), c4_in)
+
+        # Keep the exact surface linearization used in the species balance.
+        r_c_s = _deposition_rate(terms, kin, n_c1, c1_s, c2_s, c3_s, c5_s)
+        r_c_unrelaxed = None
+        if omega < 1.0 and all(np.all(np.isfinite(arr)) for arr in (c1_s, c2_s, c3_s, c4_s, c5_s)):
+            terms_eval = _surface_terms(
+                config, micro, p_porous, subgrid_mask, half_thick,
+                c1_s, c2_s, c3_s, c4_s, c5_s, kin,
+            )
+            r_c_unrelaxed = _deposition_rate(terms_eval, kin, n_c1, c1_s, c2_s, c3_s, c5_s)
+
+        decision = tracker.observe(
+            lagged_species={"precursor": c1_lag, "ethylene": c2_lag, "pah": c3_lag, "hydrogen": c4_lag, "acetylene": c5_lag},
+            solved_species={"precursor": c1_s, "ethylene": c2_s, "pah": c3_s, "hydrogen": c4_s, "acetylene": c5_s},
+            deposition_rate=r_c_s,
+            linear_residuals=residuals[-1],
+            unrelaxed_deposition_rate=r_c_unrelaxed,
         )
-        c4 = solve_scalar_2d(3, src_4, np.zeros((ny, nr)), c4_in)
+        if decision.stop_reason == "non_finite":
+            if residuals and not residuals[-1]:
+                residuals.pop()
+            break
+        last_finite = (c1_s, c2_s, c3_s, c4_s, c5_s, r_c_s, terms)
+        if decision.should_stop:
+            break
+        if omega == 1.0:
+            c1_lag, c2_lag, c3_lag, c4_lag, c5_lag = c1_s, c2_s, c3_s, c4_s, c5_s
+        else:
+            one_minus_omega = 1.0 - omega
+            c1_lag = omega * c1_s + one_minus_omega * c1_lag
+            c2_lag = omega * c2_s + one_minus_omega * c2_lag
+            c3_lag = omega * c3_s + one_minus_omega * c3_lag
+            c4_lag = omega * c4_s + one_minus_omega * c4_lag
+            c5_lag = omega * c5_s + one_minus_omega * c5_lag
 
     # Keep the exact surface linearization used in the final species balance.
     # Recomputing inhibition here would make deposition inconsistent with the carbon
     # removed from the gas phase when the nonlinear H2/precursor ratio is still evolving.
+    non_finite_exit = decision is not None and decision.stop_reason == "non_finite"
+    if last_finite is not None:
+        c1, c2, c3, c4, c5, r_c, terms = last_finite
+    else:
+        zeros = np.zeros((ny, nr), dtype=np.float64)
+        c1, c2, c3, c4, c5, r_c = zeros, zeros, zeros, np.where(opaque, 0.0, c4_in), zeros, zeros
+        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
     effectiveness = terms["eta2"]
-    r_c = (
-        terms["surf1"] * n_c1 * kin["k_s1"] * c1
-        + terms["surf2"] * 2.0 * kin["k_s2"] * c2
-        + terms["surf5"] * 2.0 * kin["k_s5"] * c5
-        + terms["surf3"] * 6.0 * kin["k_s3"] * c3
-    )
 
     # Thiele modulus & Weisz-Prater inside porous region
     r_c_intrinsic = (
@@ -730,10 +835,24 @@ def solve_species_2d(
     )
 
     total_c_rate = float(np.sum(r_c * grid.vol))
-    byproduct_rate, byproduct_flux = _byproduct_carbon(
-        config, mechanism, kin, void, c2, solve_with_mechanism, grid.vol, np.where(grid.outlet_mask, q_out_cells, 0.0),
-    )
+    if non_finite_exit:
+        byproduct_rate, byproduct_flux = 0.0, 0.0
+    else:
+        byproduct_rate, byproduct_flux = _byproduct_carbon(
+            config, mechanism, kin, void, c2, solve_with_mechanism, grid.vol, np.where(grid.outlet_mask, q_out_cells, 0.0),
+        )
+        if not (math.isfinite(byproduct_rate) and math.isfinite(byproduct_flux)):
+            byproduct_rate, byproduct_flux = 0.0, 0.0
+            non_finite_exit = True
+            tracker.stop_reason = "non_finite"
+            tracker.converged = False
+    outlet_c_flux = byproduct_flux + float(np.sum((q_out_cells * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5))[grid.outlet_mask]))
     efficiency = (total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
+    inst_imbalance_pct = (
+        None if non_finite_exit or inlet_c_flux <= 0.0
+        else finite_or_none(100.0 * abs(inlet_c_flux - outlet_c_flux - total_c_rate) / inlet_c_flux)
+    )
+    convergence = tracker.to_step_dict(instantaneous_carbon_imbalance_pct=inst_imbalance_pct)
 
     return SpeciesResult(
         c1=c1,
@@ -750,8 +869,10 @@ def solve_species_2d(
         c5=c5,
         thiele_allocation=thiele_allocation,
         byproduct_c_rate=byproduct_rate, byproduct_c_flux=byproduct_flux,
-        outlet_c_flux=byproduct_flux + float(np.sum((q_out_cells * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5))[grid.outlet_mask])),
+        outlet_c_flux=outlet_c_flux,
         residuals=residuals,
+        convergence=convergence,
+        instantaneous_carbon_imbalance_pct=inst_imbalance_pct,
     )
 
 
@@ -767,7 +888,12 @@ def solve_species_3d(
     j_mag: np.ndarray,
     picard_iters: int = 4,
     mechanism: GasMechanism | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> SpeciesResult:
+    _check_cancel(cancel_event)
+    if config.speciesConvergenceMode == "adaptive" and mechanism is not None:
+        raise ValueError("自适应组分收敛暂不支持自定义 Cantera 机理，请使用固定迭代模式")
+
     nz, ny, nx = grid.nz, grid.ny, grid.nx
     n_tot = nz * ny * nx
     idx = np.arange(n_tot, dtype=np.int32).reshape(nz, ny, nx)
@@ -793,7 +919,11 @@ def solve_species_3d(
     if config.gas == "argon" or config.fraction <= 0.0:
         zeros = np.zeros((nz, ny, nx), dtype=np.float64)
         c4_only = np.where(grid.region == OUTSIDE, 0.0, c4_in)
-        return SpeciesResult(zeros, zeros, zeros, c4_only, zeros, zeros, zeros, 0.0, 0.0, 0.0)
+        return SpeciesResult(
+            zeros, zeros, zeros, c4_only, zeros, zeros, zeros, 0.0, 0.0, 0.0,
+            convergence=make_no_reaction_record(config.speciesConvergenceMode),
+            instantaneous_carbon_imbalance_pct=None,
+        )
 
     opaque = (
         (grid.region == SOLID_GRAPHITE)
@@ -855,8 +985,18 @@ def solve_species_3d(
     fixed = opaque
 
     residuals: list[dict[str, float]] = []
+    mode = config.speciesConvergenceMode
+    linear_rtol = min(1.0e-7, 0.01 * config.speciesRtol) if mode == "adaptive" else 1.0e-5
+    linear_maxiter = 400 if mode == "adaptive" else 220
 
     def solve_scalar_3d(sp_idx: int, source: np.ndarray, sink_coeff: np.ndarray, c_in_val: float, x0: np.ndarray) -> np.ndarray:
+        if not (
+            np.all(np.isfinite(source))
+            and np.all(np.isfinite(sink_coeff))
+            and np.all(np.isfinite(x0))
+            and math.isfinite(c_in_val)
+        ):
+            return np.full((nz, ny, nx), np.nan, dtype=np.float64)
         xz, y = diffusion_xz[sp_idx], diffusion_y[sp_idx]
         dx_f = _face_diffusion(xz[:, :, :-1], xz[:, :, 1:])
         dy_f = _face_diffusion(y[:, :-1, :], y[:, 1:, :])
@@ -899,9 +1039,14 @@ def solve_species_3d(
         mat = sp.coo_matrix((vals, (row_cat, col_cat)), shape=(n_tot, n_tot)).tocsr()
         inv_d = 1.0 / np.maximum(ap_m.ravel(), 1.0e-18)
         m_pre = spla.LinearOperator((n_tot, n_tot), matvec=lambda v: inv_d * v)
-        sol, _ = spla.bicgstab(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=1e-5, maxiter=220)
-        residuals[-1][SPECIES_KEYS[sp_idx]] = relative_residual(mat @ np.maximum(sol, 0.0), rhs.ravel())
-        return np.maximum(sol.reshape(nz, ny, nx), 0.0)
+        raw_sol, _ = spla.bicgstab(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=linear_rtol, maxiter=linear_maxiter)
+        if not np.all(np.isfinite(raw_sol)):
+            return raw_sol.reshape(nz, ny, nx)
+        sol_pos = np.maximum(raw_sol, 0.0)
+        res_val = relative_residual(mat @ sol_pos, rhs.ravel())
+        if math.isfinite(res_val):
+            residuals[-1][SPECIES_KEYS[sp_idx]] = res_val
+        return sol_pos.reshape(nz, ny, nx)
 
     c1 = np.where(opaque, 0.0, c1_in)
     c2 = np.zeros((nz, ny, nx), dtype=np.float64)
@@ -914,66 +1059,119 @@ def solve_species_3d(
     half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
     effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
-    for _ in range(_species_iterations(config, mechanism, picard_iters)):
+    omega = float(config.speciesRelaxation)
+    max_iters = int(config.speciesMaxIterations) if mode == "adaptive" else _species_iterations(config, mechanism, picard_iters)
+    active_species = active_species_keys(config.gas, has_mechanism=mechanism is not None)
+    tracker = SpeciesConvergenceTracker(
+        mode=mode,
+        rtol=config.speciesRtol,
+        max_iterations=max_iters,
+        relaxation=omega,
+        active_species=active_species,
+        active_mask=~opaque,
+        deposition_mask=(grid.region == POROUS) & (~opaque),
+        cell_volumes=grid.cell_vol,
+    )
+
+    c1_lag, c2_lag, c3_lag, c4_lag, c5_lag = c1, c2, c3, c4, c5
+    last_finite: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, np.ndarray]] | None = None
+    decision: SpeciesConvergenceDecision | None = None
+
+    for _ in range(max_iters):
+        _check_cancel(cancel_event)
         residuals.append({})
-        i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4, c1)
-        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
+        i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4_lag, c1_lag)
+        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1_lag, c2_lag, c3_lag, c4_lag, c5_lag, kin)
         effectiveness = terms["eta2"]
         if mechanism is not None:
-            c1, c2, c3, c4, c5 = _mechanism_iteration(
+            c1_s, c2_s, c3_s, c4_s, c5_s = _mechanism_iteration(
                 mechanism, solve_scalar_3d, T_K, p_pa, c_tot_in, void, grid.porous_frac,
-                terms, kin, (c1, c2, c3, c4, c5), (c1_in, c4_in),
+                terms, kin, (c1_lag, c2_lag, c3_lag, c4_lag, c5_lag), (c1_in, c4_in),
             )
-            continue
-
-        if config.gas == "propane":
-            # The CRECK active-site correction is methane-specific. Propane keeps
-            # the former effective gas-phase reversible-inhibition closure.
-            k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) / (1.0 + 2.2 * c4)
         else:
-            feed_ratio = x_h2_in / max(x_prec_in, 1.0e-12)
-            i_h2_feed_homogeneous = _gri_methane_feed_h2_inhibition(T_K, config.pressure, feed_ratio)
-            k1_eff = void * kin["k_g1"] * i_h2_feed_homogeneous + grid.porous_frac * kin["k_g1_surface"] * i_h2_surface_activation
-        sink_1 = k1_eff + terms["surf1"] * kin["k_s1"]
-        c1 = solve_scalar_3d(0, np.zeros((nz, ny, nx)), sink_1, c1_in, c1)
+            if config.gas == "propane":
+                # The CRECK active-site correction is methane-specific. Propane keeps
+                # the former effective gas-phase reversible-inhibition closure.
+                k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) / (1.0 + 2.2 * c4_lag)
+            else:
+                feed_ratio = x_h2_in / max(x_prec_in, 1.0e-12)
+                i_h2_feed_homogeneous = _gri_methane_feed_h2_inhibition(T_K, config.pressure, feed_ratio)
+                k1_eff = void * kin["k_g1"] * i_h2_feed_homogeneous + grid.porous_frac * kin["k_g1_surface"] * i_h2_surface_activation
+            sink_1 = k1_eff + terms["surf1"] * kin["k_s1"]
+            c1_s = solve_scalar_3d(0, np.zeros((nz, ny, nx)), sink_1, c1_in, c1_lag)
 
-        src_2 = kin["nu_c2_from_1"] * k1_eff * c1
-        sink_2 = void * kin["k_g2"] + terms["surf2"] * kin["k_s2"]
-        c2 = solve_scalar_3d(1, src_2, sink_2, 0.0, c2)
+            src_2 = kin["nu_c2_from_1"] * k1_eff * c1_s
+            sink_2 = void * kin["k_g2"] + terms["surf2"] * kin["k_s2"]
+            c2_s = solve_scalar_3d(1, src_2, sink_2, 0.0, c2_lag)
 
-        if config.gas == "methane":
-            k_g3 = _norinaga_c2h2_aromatic_rate(T_K, config.pressure, c5)
-            src_5 = void * kin["y_c2h2"] * kin["k_g2"] * c2
-            sink_5 = void * k_g3 + terms["surf5"] * kin["k_s5"]
-            c5 = solve_scalar_3d(4, src_5, sink_5, 0.0, c5)
-            src_3 = void * (1.0 / 3.0) * k_g3 * c5
-        else:
-            # Propane retains the previous lumped light-intermediate pathway until
-            # a propane-specific detailed mechanism is integrated.
-            src_3 = void * (1.0 / 3.0) * kin["k_g2"] * c2
-        sink_3 = terms["surf3"] * kin["k_s3"]
-        c3 = solve_scalar_3d(2, src_3, sink_3, 0.0, c3)
+            if config.gas == "methane":
+                k_g3 = _norinaga_c2h2_aromatic_rate(T_K, config.pressure, c5_lag)
+                src_5 = void * kin["y_c2h2"] * kin["k_g2"] * c2_s
+                sink_5 = void * k_g3 + terms["surf5"] * kin["k_s5"]
+                c5_s = solve_scalar_3d(4, src_5, sink_5, 0.0, c5_lag)
+                src_3 = void * (1.0 / 3.0) * k_g3 * c5_s
+            else:
+                # Propane retains the previous lumped light-intermediate pathway until
+                # a propane-specific detailed mechanism is integrated.
+                c5_s = c5_lag
+                src_3 = void * (1.0 / 3.0) * kin["k_g2"] * c2_s
+            sink_3 = terms["surf3"] * kin["k_s3"]
+            c3_s = solve_scalar_3d(2, src_3, sink_3, 0.0, c3_lag)
 
-        src_4 = (
-            kin["nu_h2_from_1"] * k1_eff * c1
-            + void * (kin["y_c2h2"] * kin["k_g2"] * c2 if config.gas == "methane" else 0.0)
-            + terms["surf1"] * kin["nu_h2_surf1"] * kin["k_s1"] * c1
-            + terms["surf2"] * kin["nu_h2_surf_c2"] * kin["k_s2"] * c2
-            + terms["surf5"] * kin["k_s5"] * c5
-            + terms["surf3"] * 3.0 * kin["k_s3"] * c3
+            src_4 = (
+                kin["nu_h2_from_1"] * k1_eff * c1_s
+                + void * (kin["y_c2h2"] * kin["k_g2"] * c2_s if config.gas == "methane" else 0.0)
+                + terms["surf1"] * kin["nu_h2_surf1"] * kin["k_s1"] * c1_s
+                + terms["surf2"] * kin["nu_h2_surf_c2"] * kin["k_s2"] * c2_s
+                + terms["surf5"] * kin["k_s5"] * c5_s
+                + terms["surf3"] * 3.0 * kin["k_s3"] * c3_s
+            )
+            c4_s = solve_scalar_3d(3, src_4, np.zeros((nz, ny, nx)), c4_in, c4_lag)
+
+        r_c_s = _deposition_rate(terms, kin, n_c1, c1_s, c2_s, c3_s, c5_s)
+        r_c_unrelaxed = None
+        if omega < 1.0 and all(np.all(np.isfinite(arr)) for arr in (c1_s, c2_s, c3_s, c4_s, c5_s)):
+            terms_eval = _surface_terms(
+                config, micro, p_porous, subgrid_mask, half_thick,
+                c1_s, c2_s, c3_s, c4_s, c5_s, kin,
+            )
+            r_c_unrelaxed = _deposition_rate(terms_eval, kin, n_c1, c1_s, c2_s, c3_s, c5_s)
+
+        decision = tracker.observe(
+            lagged_species={"precursor": c1_lag, "ethylene": c2_lag, "pah": c3_lag, "hydrogen": c4_lag, "acetylene": c5_lag},
+            solved_species={"precursor": c1_s, "ethylene": c2_s, "pah": c3_s, "hydrogen": c4_s, "acetylene": c5_s},
+            deposition_rate=r_c_s,
+            linear_residuals=residuals[-1],
+            unrelaxed_deposition_rate=r_c_unrelaxed,
         )
-        c4 = solve_scalar_3d(3, src_4, np.zeros((nz, ny, nx)), c4_in, c4)
+        if decision.stop_reason == "non_finite":
+            if residuals and not residuals[-1]:
+                residuals.pop()
+            break
+        last_finite = (c1_s, c2_s, c3_s, c4_s, c5_s, r_c_s, terms)
+        if decision.should_stop:
+            break
+        if omega == 1.0:
+            c1_lag, c2_lag, c3_lag, c4_lag, c5_lag = c1_s, c2_s, c3_s, c4_s, c5_s
+        else:
+            one_minus_omega = 1.0 - omega
+            c1_lag = omega * c1_s + one_minus_omega * c1_lag
+            c2_lag = omega * c2_s + one_minus_omega * c2_lag
+            c3_lag = omega * c3_s + one_minus_omega * c3_lag
+            c4_lag = omega * c4_s + one_minus_omega * c4_lag
+            c5_lag = omega * c5_s + one_minus_omega * c5_lag
 
     # Keep the exact surface linearization used in the final species balance.
     # Recomputing inhibition here would make deposition inconsistent with the carbon
     # removed from the gas phase when the nonlinear H2/precursor ratio is still evolving.
+    non_finite_exit = decision is not None and decision.stop_reason == "non_finite"
+    if last_finite is not None:
+        c1, c2, c3, c4, c5, r_c, terms = last_finite
+    else:
+        zeros = np.zeros((nz, ny, nx), dtype=np.float64)
+        c1, c2, c3, c4, c5, r_c = zeros, zeros, zeros, np.where(opaque, 0.0, c4_in), zeros, zeros
+        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
     effectiveness = terms["eta2"]
-    r_c = (
-        terms["surf1"] * n_c1 * kin["k_s1"] * c1
-        + terms["surf2"] * 2.0 * kin["k_s2"] * c2
-        + terms["surf5"] * 2.0 * kin["k_s5"] * c5
-        + terms["surf3"] * 6.0 * kin["k_s3"] * c3
-    )
 
     r_c_intrinsic = (
         terms["base1"] * n_c1 * kin["k_s1"] * c1
@@ -993,10 +1191,24 @@ def solve_species_3d(
     )
 
     total_c_rate = float(np.sum(r_c) * grid.cell_vol)
-    byproduct_rate, byproduct_flux = _byproduct_carbon(
-        config, mechanism, kin, void, c2, solve_scalar_3d, grid.cell_vol, q_out_field,
-    )
+    if non_finite_exit:
+        byproduct_rate, byproduct_flux = 0.0, 0.0
+    else:
+        byproduct_rate, byproduct_flux = _byproduct_carbon(
+            config, mechanism, kin, void, c2, solve_scalar_3d, grid.cell_vol, q_out_field,
+        )
+        if not (math.isfinite(byproduct_rate) and math.isfinite(byproduct_flux)):
+            byproduct_rate, byproduct_flux = 0.0, 0.0
+            non_finite_exit = True
+            tracker.stop_reason = "non_finite"
+            tracker.converged = False
+    outlet_c_flux = byproduct_flux + float(np.sum(q_out_field * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5)))
     efficiency = (total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
+    inst_imbalance_pct = (
+        None if non_finite_exit or inlet_c_flux <= 0.0
+        else finite_or_none(100.0 * abs(inlet_c_flux - outlet_c_flux - total_c_rate) / inlet_c_flux)
+    )
+    convergence = tracker.to_step_dict(instantaneous_carbon_imbalance_pct=inst_imbalance_pct)
 
     return SpeciesResult(
         c1=c1,
@@ -1013,6 +1225,8 @@ def solve_species_3d(
         c5=c5,
         thiele_allocation=thiele_allocation,
         byproduct_c_rate=byproduct_rate, byproduct_c_flux=byproduct_flux,
-        outlet_c_flux=byproduct_flux + float(np.sum(q_out_field * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5))),
+        outlet_c_flux=outlet_c_flux,
         residuals=residuals,
+        convergence=convergence,
+        instantaneous_carbon_imbalance_pct=inst_imbalance_pct,
     )

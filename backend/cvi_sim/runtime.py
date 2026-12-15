@@ -228,6 +228,7 @@ class SimulationRuntime:
             "gridResolution": config.gridResolution,
             "kineticScaleSource": config.kineticScaleSource,
             "kineticScaleModelVersion": config.kineticScaleModelVersion,
+            "speciesConvergenceMode": config.speciesConvergenceMode,
         }
         self.cache.put(key, result)
         elapsed_ms = float(result.get("elapsedMs") or 0.0)

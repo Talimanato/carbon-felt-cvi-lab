@@ -49,6 +49,11 @@ def grid_estimate(h: list[float], values: list[float]) -> dict[str, Any]:
     }
 
 
+def _species_convergence_failed(audit: dict[str, Any] | None) -> bool:
+    sc = (audit or {}).get("speciesConvergence") or {}
+    return bool(sc.get("failedSteps", 0) > 0 or sc.get("speciesConverged") is False)
+
+
 def run_mesh_study(req: SimulationRequest, runtime: SimulationRuntime, cancel: Event) -> dict[str, Any]:
     grids = []
     for resolution in ("fast", "standard", "fine"):
@@ -69,12 +74,16 @@ def run_mesh_study(req: SimulationRequest, runtime: SimulationRuntime, cancel: E
             "audit": diag.get("numericalAudit"),
         })
     spacing = [grid["cellCount"] ** (-1.0 / len(grid["shape"])) for grid in grids]
+    any_species_failed = any(_species_convergence_failed(grid.get("audit")) for grid in grids)
     metrics = {}
     for metric in ("meanDensity", "uniformity", "crustingRatio"):
         values = [grid[metric] for grid in grids]
-        metrics[metric] = grid_estimate(spacing, values) if all(grid["flowBalancePassed"] for grid in grids) else {
-            "status": "flow-balance-failed",
-        }
+        if any_species_failed:
+            metrics[metric] = {"status": "species-convergence-failed"}
+        elif not all(grid["flowBalancePassed"] for grid in grids):
+            metrics[metric] = {"status": "flow-balance-failed"}
+        else:
+            metrics[metric] = grid_estimate(spacing, values)
     return {"grids": grids, "metrics": metrics, "safetyFactor": 1.25}
 
 
@@ -98,12 +107,16 @@ def run_time_study(req: SimulationRequest, runtime: SimulationRuntime, cancel: E
             "crustingRatio": sim["diagnostics"]["crustingRatio"], "audit": audit,
         })
     spacing = [row["stepHours"] for row in runs]
+    any_species_failed = any(_species_convergence_failed(row.get("audit")) for row in runs)
     metrics = {}
     for key in ("meanDensity", "massGainG", "crustingRatio"):
         values = [row[key] for row in runs]
-        estimate = grid_estimate(spacing, values) if all(row["audit"]["maxFlowImbalancePct"] < 5 for row in runs) else {
-            "status": "flow-balance-failed",
-        }
+        if any_species_failed:
+            estimate = {"status": "species-convergence-failed"}
+        elif not all(row["audit"]["maxFlowImbalancePct"] < 5 for row in runs):
+            estimate = {"status": "flow-balance-failed"}
+        else:
+            estimate = grid_estimate(spacing, values)
         estimate["lastChangePct"] = 100 * abs(values[-2] / values[-1] - 1) if values[-1] else None
         metrics[key] = estimate
     return {"runs": runs, "metrics": metrics, "gridResolution": req.config.gridResolution,

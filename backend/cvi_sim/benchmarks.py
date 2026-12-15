@@ -8,11 +8,11 @@ import math
 import numpy as np
 import os
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from . import li2008
 from .acceptance import fixed_scorecard
-from .config import ArrangementObject, Config, SiteSaturation
+from .config import ArrangementObject, Config, SiteSaturation, SpeciesConvergenceMode
 from .geometry import CylindricalGrid, build_axisymmetric_grid
 from .solver_coupled import run_simulation
 
@@ -503,6 +503,16 @@ class BenchmarkRunRequest(BaseModel):
     hydrogenInhibitionScale: float = Field(default=1.0, ge=0.1, le=10.0)
     surfaceActivationScale: float = Field(default=1.0, ge=0.5, le=1.5)
     hydrogenSiteSaturation: SiteSaturation = False
+    speciesConvergenceMode: SpeciesConvergenceMode = "fixed"
+    speciesRtol: float = Field(default=1.0e-3, ge=1.0e-6, le=1.0e-1, allow_inf_nan=False)
+    speciesMaxIterations: int = Field(default=40, ge=2, le=128)
+    speciesRelaxation: float = Field(default=1.0, ge=0.2, le=1.0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_species_convergence(self) -> "BenchmarkRunRequest":
+        if self.speciesConvergenceMode == "fixed" and self.speciesRelaxation != 1.0:
+            raise ValueError("固定迭代模式不支持自定义欠松弛系数，请切换到自适应组分收敛模式")
+        return self
 
 
 def _sample_volume_m3(case_id: str) -> float:
@@ -596,6 +606,10 @@ def _evaluate_case_row(
     activation_scale: float = 1.0,
     methane_activation_scale: float = 1.0,
     hydrogen_site_saturation: SiteSaturation = False,
+    species_convergence_mode: SpeciesConvergenceMode = "fixed",
+    species_rtol: float = 1.0e-3,
+    species_max_iterations: int = 40,
+    species_relaxation: float = 1.0,
 ) -> dict[str, Any]:
     meta = next(case for case in QUANTITATIVE_BENCHMARKS if case["id"] == case_id)
     config = _benchmark_config(case_id)
@@ -609,6 +623,10 @@ def _evaluate_case_row(
     data["surfaceActivationScale"] = activation_scale
     data["methaneActivationScale"] = methane_activation_scale
     data["hydrogenSiteSaturation"] = hydrogen_site_saturation
+    data["speciesConvergenceMode"] = species_convergence_mode
+    data["speciesRtol"] = species_rtol
+    data["speciesMaxIterations"] = species_max_iterations
+    data["speciesRelaxation"] = species_relaxation
     config = Config(**data)
     arrangement = _benchmark_arrangement(case_id, config)
     result = run_simulation(config, arrangement)
@@ -678,6 +696,7 @@ def _evaluate_case_row(
         "prediction": {
             "solverModeUsed": result["solverModeUsed"],
             "audit": result.get("diagnostics", {}).get("numericalAudit"),
+            "speciesConvergenceSteps": result.get("diagnostics", {}).get("speciesConvergence"),
             "finalPorosityPct": predicted_porosity,
             "finalDensityGcm3": predicted_density,
             "massGainG": float(final["gain"]),
@@ -709,7 +728,12 @@ def _evaluate_case_worker(payload: CasePayload) -> dict[str, Any]:
     req, case_id, kinetic_scale, flow_multiplier = payload
     return _evaluate_case_row(
         case_id, req.gridResolution, req.macroSteps, kinetic_scale, flow_multiplier,
-        req.hydrogenInhibitionScale, req.surfaceActivationScale, hydrogen_site_saturation=req.hydrogenSiteSaturation,
+        req.hydrogenInhibitionScale, req.surfaceActivationScale,
+        hydrogen_site_saturation=req.hydrogenSiteSaturation,
+        species_convergence_mode=req.speciesConvergenceMode,
+        species_rtol=req.speciesRtol,
+        species_max_iterations=req.speciesMaxIterations,
+        species_relaxation=req.speciesRelaxation,
     )
 
 
@@ -776,11 +800,15 @@ def _li2008_reactor(
 def run_li2008_transfer(
     grid: str, site_model: SiteSaturation, steps: int = 8, *,
     boundary: LiBoundary = "proxy", min_iterations: int = 3,
+    species_convergence_mode: SpeciesConvergenceMode = "fixed",
+    species_rtol: float = 1.0e-3,
+    species_max_iterations: int = 40,
+    species_relaxation: float = 1.0,
 ) -> dict:
     """Separate forward solves: never feed these errors back into the shared fit."""
     if steps not in (4, 8, 16):
         raise ValueError("Li 2008 需要在 30 和 90 h 精确保存截面")
-    if min_iterations not in (3, 8, 16):
+    if species_convergence_mode == "fixed" and min_iterations not in (3, 8, 16):
         raise ValueError("Li 2008 组分迭代下限仅支持 3、8 或 16")
     conditions = li2008.SOURCE["conditions"]
     cases = []
@@ -789,20 +817,31 @@ def run_li2008_transfer(
         config = Config(**{
             **base.model_dump(), "temperature": conditions["temperatureK"] - 273.15,
             "gridResolution": grid, "macroSteps": steps, "hydrogenSiteSaturation": site_model,
+            "speciesConvergenceMode": species_convergence_mode,
+            "speciesRtol": species_rtol,
+            "speciesMaxIterations": species_max_iterations,
+            "speciesRelaxation": species_relaxation,
         })
         config, objects, mesh = _li2008_reactor(config, boundary)
         result = run_simulation(config, objects, isothermal_grid=mesh, species_iterations=min_iterations)
         area = result["diagnostics"]["meshStats"]["inletAreaMm2"]
-        iterations = len(result["diagnostics"]["residualHistory"][-1]["species"])
+        sc_summary = result["diagnostics"]["numericalAudit"]["speciesConvergence"]
+        iterations = int(sc_summary["maxIterations"])
         # Compare all ports at the paper's hot reference state, not the
         # actual cold-face velocity in the coupled furnace proxy.
         hot_flow = config.flow / 60000 * 101.325 / config.pressure * conditions["temperatureK"] / 273.15
         cases.append({**li2008.evaluate(result, fiber_pct), "flowSLM": config.flow,
                       "inletAreaMm2": area, "hotEquivalentVelocityMS": hot_flow / (area * 1e-6),
                       "speciesIterations": iterations,
+                      "speciesConvergence": sc_summary,
+                      "speciesConvergenceSteps": result["diagnostics"]["speciesConvergence"],
                       "initialDensityGcm3": config.initialDensity, "fiberRadiusUm": config.fiberRadiusUm})
     return {"source": li2008.SOURCE, "gridResolution": grid, "macroSteps": steps,
             "boundary": boundary, "minIterations": min_iterations,
+            "speciesConvergenceMode": species_convergence_mode,
+            "speciesRtol": species_rtol,
+            "speciesMaxIterations": species_max_iterations,
+            "speciesRelaxation": species_relaxation,
             "hydrogenSiteSaturation": site_model, "cases": cases}
 
 
@@ -960,14 +999,31 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         and nominal_scales
         and {row["id"] for row in rows} == {case["id"] for case in QUANTITATIVE_BENCHMARKS}
     )
+    is_trial = bool(req.hydrogenSiteSaturation) or req.speciesConvergenceMode != "fixed"
     score = fixed_scorecard(rows, mean_abs) if fixed_suite else None
+    if req.speciesConvergenceMode == "adaptive":
+        if req.hydrogenSiteSaturation == "local":
+            interpretation = "局部温氢饱和模型叠加非线性自适应组分收敛试算，属于样本内与数值收敛试算，不计入固定 CVI-7/1 验收或独立验证。"
+        elif req.hydrogenSiteSaturation:
+            interpretation = "氢气双位点候选模型叠加非线性自适应组分收敛试算，属于样本内与数值收敛试算，不计入固定 CVI-7/1 验收或独立验证。"
+        else:
+            interpretation = "非线性自适应组分收敛试算，不计入固定 CVI-7/1 验收；请结合每步收敛诊断与高迭代参考解核查数值稳定性。"
+    elif req.hydrogenSiteSaturation == "local":
+        interpretation = "局部温氢饱和模型用 Li 和 Tang 等文献数据开发，属于样本内试算，不计入固定验收或独立验证。"
+    elif req.hydrogenSiteSaturation:
+        interpretation = "氢气双位点候选模型用 Li 径向数据开发，属于样本内试算，不计入固定验收或独立验证。"
+    else:
+        interpretation = "这是跨论文/跨工况端点代理验证，不是严格原始数据复现；误差大时表示时间尺度、氢气抑制、流动穿透或几何边界仍有物理缺口。"
     return {
         "status": "ok",
         "hydrogenSiteSaturation": req.hydrogenSiteSaturation,
-        # Li profiles informed the candidate. Never publish its in-sample
-        # performance as the nominal CVI-7/1 acceptance score.
-        "scorecard": None if req.hydrogenSiteSaturation else score,
-        "developmentMetrics": score["metrics"] if req.hydrogenSiteSaturation and score else None,
+        "speciesConvergenceMode": req.speciesConvergenceMode,
+        "speciesRtol": req.speciesRtol,
+        "speciesMaxIterations": req.speciesMaxIterations,
+        "speciesRelaxation": req.speciesRelaxation,
+        # Never publish in-sample or adaptive convergence trials as a nominal CVI-7/1 acceptance score.
+        "scorecard": None if is_trial else score,
+        "developmentMetrics": score["metrics"] if is_trial and score else None,
         "timeScaleStatus": time_scale_status,
         "meanAbsDensityGainRelativeErrorPct": mean_abs,
         "kineticScale": kinetic_scale,
@@ -984,12 +1040,10 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         "li2008Transfer": run_li2008_transfer(
             req.gridResolution, req.hydrogenSiteSaturation,
             boundary=req.li2008Boundary, min_iterations=req.li2008MinIterations,
+            species_convergence_mode=req.speciesConvergenceMode,
+            species_rtol=req.speciesRtol,
+            species_max_iterations=req.speciesMaxIterations,
+            species_relaxation=req.speciesRelaxation,
         ) if req.includeLi2008 else None,
-        "interpretation": (
-            "局部温氢饱和模型用 Li 和 Tang 等文献数据开发，属于样本内试算，不计入固定验收或独立验证。"
-            if req.hydrogenSiteSaturation == "local" else
-            "氢气双位点候选模型用 Li 径向数据开发，属于样本内试算，不计入固定验收或独立验证。"
-            if req.hydrogenSiteSaturation else
-            "这是跨论文/跨工况端点代理验证，不是严格原始数据复现；误差大时表示时间尺度、氢气抑制、流动穿透或几何边界仍有物理缺口。"
-        ),
+        "interpretation": interpretation,
     }
