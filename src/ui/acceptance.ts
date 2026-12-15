@@ -312,6 +312,7 @@ export type Matrix = {
     observations?: unknown[];
   }[];
   hydrogenSiteSaturation?: SiteSaturation;
+  inletControlMode?: InletControlMode;
   speciesConvergenceMode?: SpeciesConvergenceMode;
   speciesRtol?: number;
   speciesMaxIterations?: number;
@@ -504,12 +505,14 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
   const references = catalog.contextualPapers ?? [];
   const isSiteTrial = Boolean(run?.hydrogenSiteSaturation);
   const isAdaptive = run?.speciesConvergenceMode === 'adaptive';
-  const isTrial = isSiteTrial || isAdaptive;
-  const trialProtocol = isSiteTrial && isAdaptive
-    ? '样本内 + 自适应试算'
-    : isAdaptive
-      ? '自适应试算'
-      : '样本内试算';
+  const isVelocityTrial = run?.inletControlMode === 'velocity';
+  const isTrial = isSiteTrial || isAdaptive || isVelocityTrial;
+  const trialParts = [
+    isSiteTrial && '样本内',
+    isAdaptive && '自适应',
+    isVelocityTrial && '定速入口',
+  ].filter(Boolean) as string[];
+  const trialProtocol = trialParts.length ? `${trialParts.join(' + ')}试算` : '';
   const score = isTrial
     ? run?.developmentMetrics && { protocol: trialProtocol, metrics: run.developmentMetrics }
     : run?.scorecard;
@@ -519,6 +522,7 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
     ? '局部温氢饱和 · Li、Tang 等数据参与模型开发' : '入口氢双位点 · Li 数据参与模型开发';
   return `${isSiteTrial ? `<p class="audit-warn">${trial}，不计入固定验收，不是独立验证。</p>` : ''}
     ${isAdaptive ? `<p class="audit-warn">非线性自适应组分收敛试算（rtol ${formatCompact(run?.speciesRtol ?? 1e-3)}，上限 ${run?.speciesMaxIterations ?? 40} 次，ω=${formatCompact(run?.speciesRelaxation ?? 1)}），不计入固定验收，不生成固定协议通过标记。</p>` : ''}
+    ${isVelocityTrial ? '<p class="audit-warn">给定入口速度控制试算（inletControlMode=velocity），不计入固定验收，不生成固定协议通过标记。</p>' : ''}
     ${failedCaseCount > 0 ? `<p class="audit-warn">存在 ${failedCaseCount} 个基准案例组分未收敛，以下误差指标不可作为有效数值结果。</p>` : ''}
     ${score ? scorecard(score, failedCaseCount > 0) : `<p class="field-hint">${run ? `本次为${escapeHtml(grid ?? '')}网格试算，不计入固定指标。` : '运行标准网格获得四项固定指标。'}</p>`}
     <p class="field-hint">${sources.size ? `${sources.size} 篇来源 · ` : ''}${cases.length} 个单件代理案例 · ${radialCount} 个径向测点。未验证多层、料架或圆筒的实测精度。</p>

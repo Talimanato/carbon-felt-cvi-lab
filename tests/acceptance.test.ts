@@ -818,3 +818,44 @@ test('M2 UI inlet control mode wiring, STP labels, diagnosticCurves integration,
   assert.ok(client.includes("config.inletControlMode === 'velocity'"));
   assert.match(client, /给定入口速度模式 \(velocity\) 需要连接 Python FVM 后端/);
 });
+
+test('validationTable treats inletControlMode=velocity runs as trials using developmentMetrics and never CVI-7/1', () => {
+  const metric = { value: 3.2, limit: 10, stretch: 5, passed: true };
+  const catalog: Matrix = {
+    quantitativeCases: [{
+      id: 'Li-2006',
+      knownGap: '单件代理',
+      target: { finalTotalPorosityPct: 25 },
+      prediction: { finalPorosityPct: 24.5, boundaryAudit: sampleBoundaryAudit({ controlMode: 'velocity' }) },
+      error: { densityGainRelativePct: 2.1, transientMeanAbsDensityGainRelativePct: null, radialRmsDensityErrorGcm3: null },
+    }],
+  };
+  const velocityRun: Matrix = {
+    ...catalog,
+    inletControlMode: 'velocity',
+    scorecard: {
+      protocol: 'CVI-7/1',
+      metrics: { meanGainPct: metric, worstEndpointPct: metric, worstRadialRMSE: metric, worstCarbonPct: metric },
+    },
+    developmentMetrics: {
+      meanGainPct: metric,
+      worstEndpointPct: metric,
+      worstRadialRMSE: { value: 0.04, limit: 0.1, stretch: 0.05, passed: true },
+      worstCarbonPct: { value: 0.12, limit: 1, stretch: 0.1, passed: true },
+    },
+  };
+  const html = validationTable(catalog, velocityRun, 'standard');
+  assert.match(html, /class="audit-warn"[\s\S]*给定入口速度控制试算（inletControlMode=velocity），不计入固定验收/);
+  assert.match(html, /定速入口试算 · 标准网格/);
+  assert.match(html, /score-cell/);
+  assert.doesNotMatch(html, /CVI-7/);
+  assert.doesNotMatch(html, /本次为standard网格试算/);
+
+  const combined = validationTable(catalog, {
+    ...velocityRun,
+    hydrogenSiteSaturation: 'local',
+    speciesConvergenceMode: 'adaptive',
+  }, 'standard');
+  assert.match(combined, /样本内 \+ 自适应 \+ 定速入口试算/);
+  assert.doesNotMatch(combined, /CVI-7/);
+});
