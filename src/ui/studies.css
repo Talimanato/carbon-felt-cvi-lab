@@ -43,7 +43,9 @@
 .score-cell strong { font-size: 15px; }
 .score-cell small { font-size: 10px; color: var(--muted); }
 .score-cell[data-state=pass] strong { color: var(--success); }
-.score-cell[data-state=fail] strong, .study-stack .audit-warn { color: var(--warning); }
+.score-cell[data-state=fail] strong, .study-stack .audit-warn, .study-stack tr.audit-warn th, .study-stack tr.audit-warn td { color: var(--warning); font-weight: 600; }
+.matrix-adaptive-settings { margin: 6px 0; }
+.matrix-adaptive-settings input[type="number"] { width: 6.5em; }
 .case-row { border-block-start: 1px solid var(--line); }
 .case-row summary { min-height: 36px; font-variant-numeric: tabular-nums; }
 .case-row summary::before { content: '+'; font-size: 14px; color: var(--accent); }

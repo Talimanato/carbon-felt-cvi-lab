@@ -73,7 +73,12 @@ import { icon, element, escapeHtml } from './ui/dom';
 import { renderApp } from './workbench';
 import { generateEngineeringReportHtml } from './ui/report';
 import { StudiesPanel } from './ui/studies';
-import { carbonStatus, parseSiteModel } from './ui/acceptance';
+import {
+  carbonStatus,
+  isSpeciesConvergenceFailed,
+  parseSiteModel,
+  speciesConvergenceShortStatus,
+} from './ui/acceptance';
 import { FurnaceCampaign } from './ui/furnace-campaign';
 import { FieldProbe } from './ui/field-probe';
 import { createVtu } from './field-data';
@@ -434,6 +439,10 @@ function updateFieldAvailability(config: Config): void {
   setFieldEnabled(form, 'stagger', config.layout === 'staggered' && layerCount(config) > 1, true);
 
   setFieldEnabled(form, 'fraction', config.gas !== 'argon', true);
+  const isAdaptiveSpecies = config.speciesConvergenceMode === 'adaptive';
+  setFieldEnabled(form, 'speciesRtol', isAdaptiveSpecies, true);
+  setFieldEnabled(form, 'speciesMaxIterations', isAdaptiveSpecies, true);
+  setFieldEnabled(form, 'speciesRelaxation', isAdaptiveSpecies, true);
   document.querySelectorAll<HTMLButtonElement>('[data-route-choice]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.routeChoice === config.route);
   });
@@ -664,11 +673,15 @@ function updateDiagnosticsStrip(): void {
   if (convEl) {
     if (d) {
       const audit = d.numericalAudit;
+      const speciesConv = audit?.speciesConvergence ?? null;
+      const speciesFailed = isSpeciesConvergenceFailed(speciesConv);
       const flowFailed = audit ? audit.maxFlowImbalancePct >= 5 : d.converged === false;
       const carbonFailed = audit?.carbonImbalancePct != null && audit.carbonLimitPct != null
         && audit.carbonImbalancePct > audit.carbonLimitPct;
+      const anyFailed = flowFailed || carbonFailed || speciesFailed || d.converged === false;
       const statusTag = flowFailed ? '流量平衡未达标' : '流量平衡达标';
-      const base = `${statusTag} · ${audit ? carbonStatus(audit) : `质量残差 ${d.massImbalancePct.toFixed(2)}%`} · Re ${d.reynolds.toFixed(1)}`;
+      const speciesTag = speciesConv ? ` · ${speciesConvergenceShortStatus(speciesConv)}` : '';
+      const base = `${statusTag} · ${audit ? carbonStatus(audit) : `质量残差 ${d.massImbalancePct.toFixed(2)}%`}${speciesTag} · Re ${d.reynolds.toFixed(1)}`;
       const ecviSuffix =
         storedConfig.heatingMode === 'ecvi' && d.emApplicable
           ? ` · U=${d.ecviVoltageV.toFixed(1)}V · R=${d.ecviResistanceOhm.toFixed(3)}Ω`
@@ -686,8 +699,8 @@ function updateDiagnosticsStrip(): void {
             : '';
       convEl.textContent = `${base}${ecviSuffix}${validationTag}`;
       if (result?.validation?.accuracyStatement) convEl.title = result.validation.accuracyStatement;
-      convEl.classList.toggle('is-ok', !flowFailed && !carbonFailed);
-      convEl.classList.toggle('is-warn', flowFailed || carbonFailed);
+      convEl.classList.toggle('is-ok', !anyFailed);
+      convEl.classList.toggle('is-warn', anyFailed);
     } else {
       convEl.textContent = result?.engine === 'worker-reduced'
         ? '离线精简核不输出收敛/传输诊断；连接 Python FVM 后端后显示完整量。'
@@ -1133,6 +1146,19 @@ function applyConfigState(
 
 function onFormChanged(ev?: Event): void {
   if (ev?.target instanceof HTMLElement && ev.target.id === 'process-recipe') return;
+  if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'speciesConvergenceMode' && ev.target.value === 'fixed') {
+    const form = element<HTMLFormElement>('#config-form');
+    const relaxInput = form.elements.namedItem('speciesRelaxation') as HTMLInputElement | null;
+    if (relaxInput) relaxInput.value = String(DEFAULT.speciesRelaxation);
+    const rtolInput = form.elements.namedItem('speciesRtol') as HTMLInputElement | null;
+    if (rtolInput && (!Number.isFinite(rtolInput.valueAsNumber) || rtolInput.valueAsNumber < 1e-6 || rtolInput.valueAsNumber > 1e-1)) {
+      rtolInput.value = String(DEFAULT.speciesRtol);
+    }
+    const maxIterInput = form.elements.namedItem('speciesMaxIterations') as HTMLInputElement | null;
+    if (maxIterInput && (!Number.isInteger(maxIterInput.valueAsNumber) || maxIterInput.valueAsNumber < 2 || maxIterInput.valueAsNumber > 128)) {
+      maxIterInput.value = String(DEFAULT.speciesMaxIterations);
+    }
+  }
   if ((ev?.target instanceof HTMLInputElement || ev?.target instanceof HTMLSelectElement) && ['kineticScale', 'surfaceActivationScale',
     'hydrogenInhibitionScale', 'diffusivityAxial', 'poreDiameterLogStd', 'pyrocarbonDensity',
     'textureDensityCoupling', 'hydrogenSiteSaturation'].includes(ev.target.name)) {

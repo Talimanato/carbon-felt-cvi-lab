@@ -1,7 +1,7 @@
 import { LAYOUT_NAMES, layerCount, type Simulation } from '../model.ts';
 import { escapeHtml } from './dom.ts';
 import { meshStudyTable, type MeshStudy } from './mesh-study.ts';
-import { auditSummary } from './acceptance.ts';
+import { auditSummary, isSpeciesConvergenceFailed } from './acceptance.ts';
 
 const ROUTE_LABELS: Record<string, string> = {
   bottom: '底部进气 → 顶部抽排',
@@ -53,8 +53,15 @@ export function generateEngineeringReportHtml(
         ? 'Python 2D-RZ 轴对称 FVM'
         : '离线 WebWorker 精简核';
 
+  const speciesFailed = isSpeciesConvergenceFailed(diag?.numericalAudit?.speciesConvergence);
   const converged = diag?.converged;
-  const convLabel = converged == null ? '未提供' : converged ? '全局流量平衡达标' : '全局流量平衡未达标';
+  const convLabel = converged == null
+    ? '未提供'
+    : speciesFailed
+      ? '组分未收敛（数值检查未通过）'
+      : converged
+        ? '全局流量平衡达标'
+        : '全局流量平衡未达标';
   const gridStr = diag?.gridShape?.length ? diag.gridShape.join(' × ') : '—';
   const elapsedStr = result.elapsedMs != null ? `${result.elapsedMs.toFixed(1)} ms` : '—';
 
@@ -163,9 +170,11 @@ export function generateEngineeringReportHtml(
     ${cfg.textureDensityCoupling ? '<li>局部织构决定新增热解碳的体积，历史沉积按各步织构累积。</li>' : ''}
     ${cfg.mechanismYaml ? '<li>气相反应由导入的 Cantera YAML 计算，表面沉积沿用内置模型。</li>' : ''}
     ${cfg.radiationMode === 'surface' ? '<li>面对面辐射采用透明气体、漫灰表面与恒温炉壁。</li>' : ''}
-    ${cfg.couplingMode === 'two-scale' ? '<li>两尺度模式冻结初始反应器稳态场，在每层预制体的 48 个厚度单元中积分增密。出口碳通量按摄碳变化估计。</li>' : ''}</ul>
+    ${cfg.couplingMode === 'two-scale' ? '<li>两尺度模式冻结初始反应器稳态场，在每层预制体的 48 个厚度单元中积分增密。出口碳通量按摄碳变化估计。</li>' : ''}
+    ${cfg.speciesConvergenceMode === 'adaptive' ? `<li>非线性自适应组分收敛试算：相对容差 rtol = ${escapeHtml(String(cfg.speciesRtol))}，单宏步上限 ${cfg.speciesMaxIterations} 次，滞后欠松弛系数 ω = ${cfg.speciesRelaxation}。试算结果不计入固定验收。</li>` : ''}</ul>
     <div class="cfg-grid">
     <div class="cfg-row"><span>网格档位 / 求解器版本</span><strong>${escapeHtml(cfg.gridResolution)} / ${escapeHtml(provenance?.solverVersion ?? '—')}</strong></div>
+    <div class="cfg-row"><span>组分收敛模式</span><strong>${escapeHtml(cfg.speciesConvergenceMode === 'adaptive' ? `自适应 (rtol=${cfg.speciesRtol}, max=${cfg.speciesMaxIterations}, ω=${cfg.speciesRelaxation})` : '固定迭代')}</strong></div>
     <div class="cfg-row"><span>动力学版本 / 来源</span><strong>${escapeHtml(cfg.kineticScaleModelVersion)} / ${escapeHtml(cfg.kineticScaleSource)}</strong></div>
     <div class="cfg-row"><span>Git 提交</span><strong>${escapeHtml(provenance?.gitCommit || '—')}</strong></div>
     </div>
@@ -194,7 +203,8 @@ export function generateEngineeringReportHtml(
     header.report-header { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px 24px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
     header h1 { margin: 0 0 6px; font-size: 20px; color: var(--ink); }
     .meta { color: var(--muted); font-size: 12px; display: flex; flex-wrap: wrap; gap: 12px; }
-    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; background: ${converged ? '#dcfce7' : '#fee2e2'}; color: ${converged ? '#166534' : '#991b1b'}; }
+    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; background: ${converged && !speciesFailed ? '#dcfce7' : '#fee2e2'}; color: ${converged && !speciesFailed ? '#166534' : '#991b1b'}; }
+    .audit-warn { color: #b45309; font-weight: 600; }
     .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 22px; }
     h2 { margin: 0 0 12px; font-size: 15px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
     .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }

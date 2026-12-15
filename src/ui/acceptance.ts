@@ -1,8 +1,15 @@
-import type { SimulationDiagnostics, SiteSaturation } from '../model.ts';
+import type {
+  NumericalAudit,
+  SiteSaturation,
+  SpeciesConvergenceMode,
+  SpeciesConvergenceStep,
+  SpeciesConvergenceSummary,
+  SpeciesStopReason,
+} from '../model.ts';
 import { escapeHtml } from './dom.ts';
 
 type Metric = { value: number | null; limit: number; stretch: number; passed: boolean | null };
-type Audit = NonNullable<SimulationDiagnostics['numericalAudit']>;
+type Audit = NumericalAudit;
 type TransferSource = { paper: string; doi: string; knownGap: string };
 type Comparison = {
   rmseGcm3: number;
@@ -28,7 +35,12 @@ type Benchmark = {
   paper?: string;
   knownGap: string;
   target: { finalTotalPorosityPct: number; transientDensityGcm3?: unknown[]; radialDensityGcm3?: unknown[] };
-  prediction?: { finalPorosityPct: number; audit?: Audit; radialDensityProfile?: RadialPoint[] };
+  prediction?: {
+    finalPorosityPct: number;
+    audit?: Audit;
+    speciesConvergenceSteps?: SpeciesConvergenceStep[];
+    radialDensityProfile?: RadialPoint[];
+  };
   error?: { densityGainRelativePct: number; transientMeanAbsDensityGainRelativePct: number | null; radialRmsDensityErrorGcm3: number | null };
 };
 
@@ -39,6 +51,110 @@ const labels = {
   worstCarbonPct: '最大碳收支差',
 } as const;
 
+const stopReasonLabels: Record<SpeciesStopReason, string> = {
+  converged: '已收敛',
+  fixed_completed: '固定迭代完成',
+  max_iterations: '达到迭代上限 (max_iterations)',
+  oscillating: '持续振荡 (oscillating)',
+  diverging: '发散 (diverging)',
+  non_finite: '非有限值 (non_finite)',
+  no_reaction: '无反应/惰性 (no_reaction)',
+  skipped: '跳过求解 (skipped)',
+  cancelled: '已中止 (cancelled)',
+};
+
+const failedStopReasons = new Set<SpeciesStopReason>([
+  'max_iterations',
+  'oscillating',
+  'diverging',
+  'non_finite',
+  'cancelled',
+]);
+
+const speciesMetricLabels: Record<string, string> = {
+  precursor: '前驱体',
+  ethylene: '乙烯 C₂H₄',
+  acetylene: '乙炔 C₂H₂',
+  pah: '芳烃 PAH',
+  hydrogen: '氢气 H₂',
+  depositionField: '局部沉积率',
+  depositionIntegral: '总沉积速率',
+  depositionRate: '局部沉积率',
+};
+
+export function isSpeciesConvergenceFailed(summary?: SpeciesConvergenceSummary | null): boolean {
+  return Boolean(summary && (summary.failedSteps > 0 || summary.speciesConverged === false));
+}
+
+export function isSpeciesStepFailed(step: SpeciesConvergenceStep): boolean {
+  return step.converged === false || failedStopReasons.has(step.stopReason);
+}
+
+export function speciesStopReasonLabel(reason?: string | null): string {
+  if (!reason) return '—';
+  return stopReasonLabels[reason as SpeciesStopReason] ?? reason;
+}
+
+export function speciesMetricLabel(name?: string | null): string {
+  if (!name) return '—';
+  return speciesMetricLabels[name] ?? name;
+}
+
+function formatHours(value: number): string {
+  return Number.isFinite(value) ? String(Number(value.toFixed(2))) : '—';
+}
+
+function formatCompact(value: number): string {
+  return Number.isFinite(value) ? String(Number(value.toPrecision(3))) : '—';
+}
+
+function formatMetric(value?: number | null): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  if (value === 0) return '0';
+  if (Math.abs(value) >= 1e4 || Math.abs(value) < 1e-3) return value.toExponential(2);
+  return value.toPrecision(3);
+}
+
+export function speciesFailureCallout(summary: SpeciesConvergenceSummary): string {
+  const firstHour = summary.firstFailureTimeHours != null ? ` · 首个 ${formatHours(summary.firstFailureTimeHours)} h` : '';
+  const reason = summary.firstFailureReason ? ` · ${speciesStopReasonLabel(summary.firstFailureReason)}` : '';
+  return `组分未收敛 · 失败 ${summary.failedSteps} / ${summary.evaluatedSteps} 步${firstHour}${reason}`;
+}
+
+export function speciesConvergenceShortStatus(summary?: SpeciesConvergenceSummary | null): string {
+  if (!summary) return '';
+  if (isSpeciesConvergenceFailed(summary)) return speciesFailureCallout(summary);
+  if (summary.mode === 'adaptive') {
+    if (summary.speciesConverged === true) {
+      return `组分自适应收敛（最大 ${summary.maxIterations} / 总 ${summary.totalIterations} 次）`;
+    }
+    return '组分自适应未评估（无反应或跳过）';
+  }
+  return `固定组分迭代（最大 ${summary.maxIterations} / 总 ${summary.totalIterations} 次）`;
+}
+
+export function speciesConvergenceStepTable(steps?: SpeciesConvergenceStep[]): string {
+  if (!steps?.length) return '';
+  return `<div class="table-wrap" tabindex="0" aria-label="每宏步组分收敛明细"><table>
+    <caption>每宏步组分收敛记录</caption>
+    <thead><tr><th>宏步</th><th>时间 (h)</th><th>模式</th><th>迭代</th><th>状态 / 退出原因</th><th>最差组分</th><th>更新范数</th><th>沉积变化</th><th>瞬时碳差 (%)</th></tr></thead>
+    <tbody>${steps.map(step => {
+      const failed = isSpeciesStepFailed(step);
+      return `<tr${failed ? ' class="audit-warn"' : ''}>
+        <td>${step.stepIndex}</td>
+        <td>${formatHours(step.timeHours)}</td>
+        <td>${step.mode === 'adaptive' ? '自适应' : '固定'}</td>
+        <td>${step.iterations}</td>
+        <td>${escapeHtml(speciesStopReasonLabel(step.stopReason))}</td>
+        <td>${escapeHtml(speciesMetricLabel(step.worstSpecies))}</td>
+        <td>${formatMetric(step.updateNorm)}</td>
+        <td>${formatMetric(step.depositionChange)}</td>
+        <td>${step.instantaneousCarbonImbalancePct == null ? '—' : step.instantaneousCarbonImbalancePct.toPrecision(3)}</td>
+      </tr>`;
+    }).join('')}</tbody>
+  </table></div>`;
+}
+
 export type Matrix = {
   quantitativeCases: Benchmark[];
   li2008Source?: TransferSource;
@@ -47,13 +163,19 @@ export type Matrix = {
     macroSteps: number;
     boundary?: keyof typeof liBoundaries;
     minIterations?: number;
+    speciesConvergenceMode?: SpeciesConvergenceMode;
+    speciesRtol?: number;
+    speciesMaxIterations?: number;
+    speciesRelaxation?: number;
     cases: {
       fiberVolumeFractionPct: number;
       flowSLM?: number;
       inletAreaMm2?: number;
       hotEquivalentVelocityMS?: number;
       speciesIterations?: number;
-      audit?: Pick<Audit, 'carbonImbalancePct' | 'carbonLimitPct'>;
+      speciesConvergence?: SpeciesConvergenceSummary | null;
+      speciesConvergenceSteps?: SpeciesConvergenceStep[];
+      audit?: Partial<Audit> & Pick<Audit, 'carbonImbalancePct' | 'carbonLimitPct'>;
       curve: Comparison;
       profiles: (Comparison & { timeHours: number })[];
     }[];
@@ -66,6 +188,11 @@ export type Matrix = {
     observations?: unknown[];
   }[];
   hydrogenSiteSaturation?: SiteSaturation;
+  speciesConvergenceMode?: SpeciesConvergenceMode;
+  speciesRtol?: number;
+  speciesMaxIterations?: number;
+  speciesRelaxation?: number;
+  interpretation?: string;
   developmentMetrics?: Record<keyof typeof labels, Metric> | null;
   scorecard?: { protocol: string; metrics: Record<keyof typeof labels, Metric> } | null;
 };
@@ -113,33 +240,68 @@ export function carbonStatus(audit?: Audit): string {
 
 export function auditSummary(audit?: Audit): string {
   if (!audit) return '';
-  const failed = audit.carbonImbalancePct != null && audit.carbonLimitPct != null
+  const carbonFailed = audit.carbonImbalancePct != null && audit.carbonLimitPct != null
     && audit.carbonImbalancePct > audit.carbonLimitPct;
+  const instPct = audit.maxInstantaneousCarbonImbalancePct;
+  const instFailed = instPct != null && audit.carbonLimitPct != null && instPct > audit.carbonLimitPct;
+  const speciesConv = audit.speciesConvergence ?? null;
+  const speciesFailed = isSpeciesConvergenceFailed(speciesConv);
+  const limitSuffix = audit.carbonLimitPct == null ? '' : `（限值 ${audit.carbonLimitPct}%）`;
+  const carbonLine = speciesFailed
+    ? audit.carbonImbalancePct == null
+      ? '无累计碳收支数据 · 组分未收敛，数值检查未通过'
+      : `累计碳差 ${audit.carbonImbalancePct.toPrecision(3)}%${carbonFailed ? ' · 超限' : ' · 组分未收敛，数值检查未通过'}${limitSuffix}`
+    : `${carbonStatus(audit)}${limitSuffix}`;
+  const energyDefect = audit.maxAbsEnergyEquationDefectW == null
+    ? '—（等温）'
+    : `${audit.maxAbsEnergyEquationDefectW.toPrecision(3)} W`;
   return `<section class="audit-summary">
     <h3>当前工况 · 数值检查</h3>
-    <p class="${failed ? 'audit-warn' : ''}">${carbonStatus(audit)}${audit.carbonLimitPct == null ? '' : `（限值 ${audit.carbonLimitPct}%）`}</p>
+    ${speciesFailed && speciesConv ? `<p class="audit-warn">${escapeHtml(speciesFailureCallout(speciesConv))}</p>` : ''}
+    <p class="${carbonFailed || speciesFailed ? 'audit-warn' : ''}">${carbonLine}</p>
+    ${!speciesFailed && speciesConv
+      ? `<p>${escapeHtml(speciesConvergenceShortStatus(speciesConv))}${speciesConv.mode === 'adaptive'
+        ? ` · rtol ${formatCompact(speciesConv.rtol)} · 上限 ${speciesConv.maxIterationsLimit} 次` : ''}</p>` : ''}
     <dl class="audit-values">
-      <dt>累计碳差</dt><dd>${audit.carbonImbalanceG.toPrecision(4)} g</dd>
+      <dt>累计碳差</dt><dd>${audit.carbonImbalanceG.toPrecision(4)} g${audit.carbonImbalancePct != null ? ` (${audit.carbonImbalancePct.toPrecision(3)}%)` : ''}</dd>
+      <dt>最大瞬时气相碳差</dt><dd${instFailed ? ' class="audit-warn"' : ''}>${instPct == null ? '—' : `${instPct.toPrecision(3)}%`}</dd>
       <dt>最大流量不平衡</dt><dd>${audit.maxFlowImbalancePct.toPrecision(3)}%</dd>
       <dt>固体质量差</dt><dd>${audit.solidInventoryDefectG.toPrecision(3)} g</dd>
-      <dt>最大能量方程差</dt><dd>${audit.maxAbsEnergyEquationDefectW.toPrecision(3)} W</dd>
+      <dt>最大能量方程差</dt><dd>${energyDefect}</dd>
+      ${speciesConv ? `
+      <dt>组分收敛模式</dt><dd>${speciesConv.mode === 'adaptive' ? `自适应 (rtol ${formatCompact(speciesConv.rtol)}, ω=${formatCompact(speciesConv.relaxation)})` : '固定迭代'}</dd>
+      <dt>组分迭代（最大 / 总计）</dt><dd>${speciesConv.maxIterations} / ${speciesConv.totalIterations} 次</dd>
+      <dt>最差组分</dt><dd>${escapeHtml(speciesMetricLabel(speciesConv.worstSpecies))}</dd>
+      <dt>最大更新范数</dt><dd${speciesFailed ? ' class="audit-warn"' : ''}>${formatMetric(speciesConv.maxUpdateNorm)}</dd>
+      ${speciesFailed ? `
+      <dt>未收敛步数</dt><dd class="audit-warn">${speciesConv.failedSteps} / ${speciesConv.evaluatedSteps} 步</dd>
+      <dt>首个失败时刻 / 原因</dt><dd class="audit-warn">${speciesConv.firstFailureTimeHours == null ? '—' : `${formatHours(speciesConv.firstFailureTimeHours)} h`} · ${escapeHtml(speciesStopReasonLabel(speciesConv.firstFailureReason))}</dd>` : ''}` : ''}
     </dl>
-    ${failed ? '<p>先核查出口和沉积积分，再加密时间步。不要用流量平衡代替碳守恒。</p>' : ''}
+    ${carbonFailed || instFailed ? '<p>先核查出口和沉积积分，再加密时间步。不要用流量平衡代替碳守恒。</p>' : ''}
+    ${speciesFailed ? '<p class="audit-warn">存在组分外迭代未收敛步，请检查每宏步收敛明细，勿将该结果视为稳定数值解。</p>' : ''}
   </section>`;
 }
 
-function scorecard(score: NonNullable<Matrix['scorecard']>): string {
+function scorecard(score: NonNullable<Matrix['scorecard']>, hasNumericalFailure = false): string {
   const keys = Object.keys(labels) as (keyof typeof labels)[];
   const passed = keys.filter(k => score.metrics[k].passed === true).length;
-  return `<div class="score-header"><strong>${escapeHtml(score.protocol)} · 标准网格</strong><span>${passed} / ${keys.length} 达标</span></div>
+  return `<div class="score-header"><strong>${escapeHtml(score.protocol)} · 标准网格</strong>${hasNumericalFailure
+    ? '<span class="audit-warn">存在组分未收敛 · 不可采信</span>'
+    : `<span>${passed} / ${keys.length} 达标</span>`}</div>
     <div class="score-grid">${keys.map(key => {
       const metric = score.metrics[key];
       const unit = key === 'worstRadialRMSE' ? ' g/cm³' : '%';
-      const state = metric.passed == null ? 'unknown' : metric.passed ? 'pass' : 'fail';
+      const state = metric.passed == null ? 'unknown'
+        : metric.passed ? (hasNumericalFailure ? 'unknown' : 'pass') : 'fail';
+      const statusText = metric.passed == null
+        ? '缺数据'
+        : metric.passed
+          ? (hasNumericalFailure ? '组分未收敛（不计通过）' : '达标')
+          : '未达标';
       return `<div class="score-cell" data-state="${state}">
         <span>${labels[key]}</span>
         <strong>${metric.value == null ? '—' : metric.value.toFixed(key === 'worstRadialRMSE' ? 3 : 2) + unit}</strong>
-        <span>${metric.passed == null ? '缺数据' : metric.passed ? '达标' : '未达标'} · ≤ ${metric.limit}${unit}</span>
+        <span>${statusText} · ≤ ${metric.limit}${unit}</span>
         <small>进阶 ≤ ${metric.stretch}${unit}</small>
       </div>`;
     }).join('')}</div>`;
@@ -151,8 +313,23 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
   if (!source) return '';
   const port = result?.cases[0];
   const signed = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(4)}`;
-  const comparison = (label: string, group: Comparison) => `<details class="case-row">
-    <summary><span>${label} · ${group.points.length} 点</span><b>${group.rmseGcm3.toFixed(3)}</b></summary>
+  const transferAdaptive = result?.speciesConvergenceMode === 'adaptive'
+    || Boolean(result?.cases.some(row => row.speciesConvergence?.mode === 'adaptive' || row.audit?.speciesConvergence?.mode === 'adaptive'));
+  const iterSummary = (() => {
+    if (!result) return '';
+    if (!transferAdaptive) {
+      return port?.speciesIterations ? ` · 组分迭代 ${port.speciesIterations} 次` : '';
+    }
+    const maxIter = Math.max(0, ...result.cases.map(row =>
+      row.speciesConvergence?.maxIterations ?? row.audit?.speciesConvergence?.maxIterations ?? row.speciesIterations ?? 0));
+    const totalIter = result.cases.reduce((sum, row) =>
+      sum + (row.speciesConvergence?.totalIterations ?? row.audit?.speciesConvergence?.totalIterations ?? 0), 0);
+    if (totalIter > 0) return ` · 自适应（最大 ${maxIter} / 总 ${totalIter} 次）`;
+    if (maxIter > 0) return ` · 自适应（最大 ${maxIter} 次）`;
+    return ' · 自适应试算';
+  })();
+  const comparison = (label: string, group: Comparison, failed = false) => `<details class="case-row">
+    <summary><span>${label} · ${group.points.length} 点</span>${failed ? '<span class="audit-warn">组分未收敛</span>' : ''}<b>${group.rmseGcm3.toFixed(3)}</b></summary>
     ${group.topMinusBottom ? `<p class="field-hint">顶段 − 底段（各四点均值）· 实验 ${signed(group.topMinusBottom.targetGcm3)}，
       预测 ${signed(group.topMinusBottom.predictedGcm3)} g/cm³</p>` : ''}
     <table class="radial-table">
@@ -166,15 +343,27 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
     <p class="field-hint">${escapeHtml(source.paper)} · DOI ${escapeHtml(source.doi)}<br>${escapeHtml(source.knownGap)}</p>
     ${result ? `<p class="field-hint">${escapeHtml(liBoundaries[result.boundary ?? 'proxy'])}
       ${port?.flowSLM != null && port.inletAreaMm2 != null && port.hotEquivalentVelocityMS != null
-        ? `<br>${port.flowSLM.toFixed(4)} SLM · 网格入口 ${port.inletAreaMm2.toFixed(1)} mm² · 折算至 1368 K 为 ${port.hotEquivalentVelocityMS.toFixed(3)} m/s` : ''}</p>
-      <div class="score-header"><span>${result.macroSteps} 宏步${port?.speciesIterations ? ` · 组分迭代 ${port.speciesIterations} 次` : ''} · 实验符号读图</span><span>RMSE (g/cm³)</span></div>
+        ? `<br>${port.flowSLM.toFixed(4)} SLM · 网格入口 ${port.inletAreaMm2.toFixed(1)} mm² · 折算至 1368 K 为 ${port.hotEquivalentVelocityMS.toFixed(3)} m/s` : ''}
+      ${transferAdaptive && (result.speciesRtol != null || result.speciesMaxIterations != null)
+        ? `<br>自适应组分收敛试算 · rtol ${formatCompact(result.speciesRtol ?? 1e-3)} · 上限 ${result.speciesMaxIterations ?? 40} 次` : ''}</p>
+      <div class="score-header"><span>${result.macroSteps} 宏步${iterSummary} · 实验符号读图</span><span>RMSE (g/cm³)</span></div>
       ${result.cases.map(row => {
         const pct = row.audit?.carbonImbalancePct, limit = row.audit?.carbonLimitPct;
+        const instPct = row.audit?.maxInstantaneousCarbonImbalancePct;
         const label = `${row.fiberVolumeFractionPct.toFixed(1)}%`;
-        const warning = pct != null && limit != null && pct > limit
+        const speciesConv = row.speciesConvergence ?? row.audit?.speciesConvergence ?? null;
+        const speciesFailed = isSpeciesConvergenceFailed(speciesConv);
+        const carbonWarn = pct != null && limit != null && pct > limit
           ? `<p class="audit-warn">${label} 累计碳差 ${pct.toFixed(3)}% 超过 ${limit}% 限值</p>` : '';
-        return warning + comparison(`纤维 ${label} · 均密度`, row.curve)
-          + row.profiles.map(group => comparison(`${label} · ${Number(group.timeHours)} h 剖面`, group)).join('');
+        const instWarn = instPct != null && limit != null && instPct > limit
+          ? `<p class="audit-warn">${label} 最大瞬时气相碳差 ${instPct.toFixed(3)}% 超过 ${limit}% 限值</p>` : '';
+        const speciesBanner = speciesFailed && speciesConv
+          ? `<p class="audit-warn">${label} ${escapeHtml(speciesFailureCallout(speciesConv))}（最大 ${speciesConv.maxIterations} / 总 ${speciesConv.totalIterations} 次，RMSE 不可采信）</p>`
+          : transferAdaptive && speciesConv
+            ? `<p class="field-hint">${label} ${escapeHtml(speciesConvergenceShortStatus(speciesConv))}${speciesConv.maxUpdateNorm != null ? ` · 最大更新范数 ${formatMetric(speciesConv.maxUpdateNorm)}` : ''}</p>`
+            : '';
+        return speciesBanner + carbonWarn + instWarn + comparison(`纤维 ${label} · 均密度`, row.curve, speciesFailed)
+          + row.profiles.map(group => comparison(`${label} · ${Number(group.timeHours)} h 剖面`, group, speciesFailed)).join('');
       }).join('')}`
       : '<p class="field-hint">勾选加跑后查看均密度曲线和 30 / 90 h 切片误差。</p>'}
   </section>`;
@@ -185,19 +374,34 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
   const sources = new Set(cases.map(row => row.paper).filter(Boolean));
   const radialCount = cases.reduce((n, row) => n + (row.target.radialDensityGcm3?.length ?? 0), 0);
   const references = catalog.contextualPapers ?? [];
-  const score = run?.hydrogenSiteSaturation
-    ? run.developmentMetrics && { protocol: '样本内试算', metrics: run.developmentMetrics }
+  const isSiteTrial = Boolean(run?.hydrogenSiteSaturation);
+  const isAdaptive = run?.speciesConvergenceMode === 'adaptive';
+  const isTrial = isSiteTrial || isAdaptive;
+  const trialProtocol = isSiteTrial && isAdaptive
+    ? '样本内 + 自适应试算'
+    : isAdaptive
+      ? '自适应试算'
+      : '样本内试算';
+  const score = isTrial
+    ? run?.developmentMetrics && { protocol: trialProtocol, metrics: run.developmentMetrics }
     : run?.scorecard;
+  const failedCaseCount = (run?.quantitativeCases ?? []).filter(row =>
+    isSpeciesConvergenceFailed(row.prediction?.audit?.speciesConvergence)).length;
   const trial = run?.hydrogenSiteSaturation === 'local'
     ? '局部温氢饱和 · Li、Tang 等数据参与模型开发' : '入口氢双位点 · Li 数据参与模型开发';
-  return `${run?.hydrogenSiteSaturation ? `<p class="audit-warn">${trial}，不计入固定验收，不是独立验证。</p>` : ''}
-    ${score ? scorecard(score) : `<p class="field-hint">${run ? `本次为${escapeHtml(grid ?? '')}网格试算，不计入固定指标。` : '运行标准网格获得四项固定指标。'}</p>`}
+  return `${isSiteTrial ? `<p class="audit-warn">${trial}，不计入固定验收，不是独立验证。</p>` : ''}
+    ${isAdaptive ? `<p class="audit-warn">非线性自适应组分收敛试算（rtol ${formatCompact(run?.speciesRtol ?? 1e-3)}，上限 ${run?.speciesMaxIterations ?? 40} 次），不计入固定验收，不生成固定协议通过标记。</p>` : ''}
+    ${failedCaseCount > 0 ? `<p class="audit-warn">存在 ${failedCaseCount} 个基准案例组分未收敛，以下误差指标不可作为有效数值结果。</p>` : ''}
+    ${score ? scorecard(score, failedCaseCount > 0) : `<p class="field-hint">${run ? `本次为${escapeHtml(grid ?? '')}网格试算，不计入固定指标。` : '运行标准网格获得四项固定指标。'}</p>`}
     <p class="field-hint">${sources.size ? `${sources.size} 篇来源 · ` : ''}${cases.length} 个单件代理案例 · ${radialCount} 个径向测点。未验证多层、料架或圆筒的实测精度。</p>
     <p class="field-hint">平均增密误差按案例等权，Tang 取曲线均值，其余取端点绝对值。展开案例查看假设。</p>
     <div class="score-header"><span>案例 / 超限项</span><span>端点增密误差</span></div>
     <div class="case-list">${cases.map(row => {
       const measured = run?.quantitativeCases.find(r => r.id === row.id);
       const error = measured?.error;
+      const audit = measured?.prediction?.audit;
+      const speciesConv = audit?.speciesConvergence ?? null;
+      const speciesFailed = isSpeciesConvergenceFailed(speciesConv);
       const radial = error?.radialRmsDensityErrorGcm3;
       const transient = error?.transientMeanAbsDensityGainRelativePct;
       const gain = error?.densityGainRelativePct;
@@ -209,17 +413,24 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
       const failures = values ? [
         gain != null && Math.abs(gain) > values.worstEndpointPct.limit && '端点',
         radial != null && radial > values.worstRadialRMSE.limit && '径向',
-        (measured?.prediction?.audit?.carbonImbalancePct ?? 0) > values.worstCarbonPct.limit && '碳差',
+        (audit?.carbonImbalancePct ?? 0) > values.worstCarbonPct.limit && '碳差',
       ].filter(Boolean) : [];
       return `<details class="case-row"><summary><span>${escapeHtml(row.id)}</span>
+        ${speciesFailed ? '<span class="audit-warn">组分未收敛</span>' : ''}
         ${failures.length ? `<span class="audit-warn">${failures.join(' / ')}超限</span>` : ''}
         <b>${format(gain)}</b></summary>
+        ${speciesFailed && speciesConv ? `<p class="audit-warn">${escapeHtml(speciesFailureCallout(speciesConv))}</p>` : ''}
         <dl class="audit-values">
           <dt>端点增密误差</dt><dd>${format(gain)}</dd>
           ${row.target.transientDensityGcm3?.length ? `<dt>曲线平均误差</dt><dd>${format(transient)}</dd>` : ''}
           ${row.target.radialDensityGcm3?.length ? `<dt>径向 RMSE</dt><dd>${radial == null ? '—' : `${radial.toFixed(3)} g/cm³`}</dd>` : ''}
           <dt>目标 / 预测孔隙率</dt><dd>${format(row.target.finalTotalPorosityPct)} / ${format(measured?.prediction?.finalPorosityPct)}</dd>
-          <dt>碳收支差</dt><dd>${format(measured?.prediction?.audit?.carbonImbalancePct)}</dd>
+          <dt>碳收支差</dt><dd>${format(audit?.carbonImbalancePct)}</dd>
+          ${audit?.maxInstantaneousCarbonImbalancePct !== undefined ? `<dt>最大瞬时气相碳差</dt><dd>${format(audit.maxInstantaneousCarbonImbalancePct)}</dd>` : ''}
+          ${speciesConv ? `
+          <dt>组分收敛</dt><dd${speciesFailed ? ' class="audit-warn"' : ''}>${escapeHtml(speciesConvergenceShortStatus(speciesConv))}</dd>
+          <dt>组分迭代（最大 / 总计）</dt><dd>${speciesConv.maxIterations} / ${speciesConv.totalIterations} 次</dd>
+          ${speciesConv.maxUpdateNorm != null ? `<dt>最大更新范数</dt><dd>${formatMetric(speciesConv.maxUpdateNorm)}</dd>` : ''}` : ''}
         </dl>${radialTable(measured?.prediction?.radialDensityProfile)}<p>${escapeHtml(row.knownGap)}</p></details>`;
     }).join('')}</div>
     ${transferTable(catalog, run)}

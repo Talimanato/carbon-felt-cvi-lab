@@ -295,6 +295,18 @@ function solverControls(config: Config): string {
       <button type="button" class="text-button" id="export-openfoam-case">导出 OpenFOAM + Cantera 算例包</button>
     </div>`;
 
+  const speciesConvergence = `<div class="subsection-title">组分非线性收敛（Python FVM）</div>
+    <div class="field-grid">
+      ${select(config, '组分收敛策略', 'speciesConvergenceMode', [
+        ['fixed', '固定迭代（默认）'],
+        ['adaptive', '非线性自适应（试算）'],
+      ])}
+      ${numeric(config, '相对容差 rtol', 'speciesRtol', '—', 1e-6, 0.1, 'any')}
+      ${numeric(config, '最大迭代上限', 'speciesMaxIterations', '次', 2, 128, 1)}
+      ${numeric(config, '滞后欠松弛 ω', 'speciesRelaxation', '—', 0.2, 1, 'any')}
+    </div>
+    <p class="field-hint" id="species-convergence-hint">默认固定迭代保持既有基线一致；自适应模式仅支持 Python FVM 内置机理，不计入固定验收。</p>`;
+
   const production = `<div class="field-grid">
       ${numeric(config, 'MPI 并行核数', 'openfoamParallelProcs', '核', 1, 64, 1)}
       ${numeric(config, '目标网格单元数', 'openfoamMeshTargetCells', '格', 10000, 5000000, 10000)}
@@ -327,7 +339,7 @@ function solverControls(config: Config): string {
     ${select(config, 'FVM 辐射模式', 'radiationMode', [['default', '随求解维度自动'], ['surface', '面对面辐射 (3D)']])}
     <input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/><input type="hidden" name="kineticScaleModelVersion" value="${config.kineticScaleModelVersion}"/>`;
 
-  return `${core}${advancedBlock('生产级 3D / OpenFOAM 参数', production, 'MPI / DOM / 张量 / 力学')}${advancedBlock('动力学标定、浮力与辐射', physics, '标定系数 / 3D 辐射')}`;
+  return `${core}${speciesConvergence}${advancedBlock('生产级 3D / OpenFOAM 参数', production, 'MPI / DOM / 张量 / 力学')}${advancedBlock('动力学标定、浮力与辐射', physics, '标定系数 / 3D 辐射')}`;
 }
 
 // Follow main.ts's selection even when a shortcut or a change in field

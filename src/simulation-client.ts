@@ -378,6 +378,9 @@ export function calculateWorker(
   arrangement?: ArrangementObject[],
   onProgress?: (progress: SimulationProgress) => void,
 ): Promise<Simulation> {
+  if (config.speciesConvergenceMode === 'adaptive') {
+    return Promise.reject(new Error('自适应组分收敛需要连接 Python FVM 后端。'));
+  }
   return new Promise((resolve, reject) => {
     const id = ++requestId;
     pending.set(id, { resolve, reject, onProgress });
@@ -554,6 +557,9 @@ export async function calculate(
     throw new Error('自定义活化能与氢抑制系数需要连接 Python FVM 后端。');
   }
   if (config.mechanismYaml) throw new Error('Cantera 气相机理需要连接 Python FVM 后端。');
+  if (config.speciesConvergenceMode === 'adaptive') {
+    throw new Error('自适应组分收敛需要连接 Python FVM 后端。');
+  }
   if ([config.permeabilityRadial, config.permeabilityAxial, config.diffusivityRadial, config.diffusivityAxial].some(value => value !== 1)) {
     throw new Error('定向渗透率和扩散需要连接 Python FVM 后端。');
   }

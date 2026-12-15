@@ -106,3 +106,74 @@ test('P0 wide-window thermal, enthalpy, texture-density, and adaptive-step field
     });
   }, /多温区温度/);
 });
+
+test('M1 species convergence defaults, legacy JSON import, and opt-in adaptive config validate cleanly', () => {
+  assert.equal(DEFAULT.speciesConvergenceMode, 'fixed');
+  assert.equal(DEFAULT.speciesRtol, 1e-3);
+  assert.equal(DEFAULT.speciesMaxIterations, 40);
+  assert.equal(DEFAULT.speciesRelaxation, 1);
+
+  // Legacy saved JSON lacking M1 fields populates fixed defaults without breaking import
+  const legacy = validateConfig({ temperature: 1080, pressure: 15, flow: 10, hours: 80 });
+  assert.equal(legacy.speciesConvergenceMode, 'fixed');
+  assert.equal(legacy.speciesRtol, 1e-3);
+  assert.equal(legacy.speciesMaxIterations, 40);
+  assert.equal(legacy.speciesRelaxation, 1);
+
+  const adaptive = validateConfig({
+    ...DEFAULT,
+    speciesConvergenceMode: 'adaptive',
+    speciesRtol: 5e-4,
+    speciesMaxIterations: 64,
+    speciesRelaxation: 0.7,
+  });
+  assert.equal(adaptive.speciesConvergenceMode, 'adaptive');
+  assert.equal(adaptive.speciesRtol, 5e-4);
+  assert.equal(adaptive.speciesMaxIterations, 64);
+  assert.equal(adaptive.speciesRelaxation, 0.7);
+
+  // Built-in propane and two-scale stack remain valid in adaptive mode
+  const propaneAdaptive = validateConfig({
+    ...DEFAULT,
+    gas: 'propane',
+    speciesConvergenceMode: 'adaptive',
+  });
+  assert.equal(propaneAdaptive.speciesConvergenceMode, 'adaptive');
+
+  const twoScaleAdaptive = validateConfig({
+    ...DEFAULT,
+    layout: 'stack',
+    couplingMode: 'two-scale',
+    speciesConvergenceMode: 'adaptive',
+  });
+  assert.equal(twoScaleAdaptive.speciesConvergenceMode, 'adaptive');
+});
+
+test('M1 species convergence enforces parameter bounds and cross-field refusals without silent fallback', () => {
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, speciesConvergenceMode: 'auto' as unknown as 'fixed' }),
+    /不支持的选项/,
+  );
+  assert.throws(() => validateConfig({ ...DEFAULT, speciesRtol: 1e-7 }), /speciesRtol/);
+  assert.throws(() => validateConfig({ ...DEFAULT, speciesRtol: 0.2 }), /speciesRtol/);
+  assert.throws(() => validateConfig({ ...DEFAULT, speciesRtol: Number.NaN }), /speciesRtol/);
+  assert.throws(() => validateConfig({ ...DEFAULT, speciesMaxIterations: 1 }), /speciesMaxIterations/);
+  assert.throws(() => validateConfig({ ...DEFAULT, speciesMaxIterations: 129 }), /speciesMaxIterations/);
+  assert.throws(() => validateConfig({ ...DEFAULT, speciesMaxIterations: 12.5 }), /整数/);
+  assert.throws(() => validateConfig({ ...DEFAULT, speciesRelaxation: 0.1 }), /speciesRelaxation/);
+  assert.throws(() => validateConfig({ ...DEFAULT, speciesRelaxation: 1.1 }), /speciesRelaxation/);
+
+  // Explicit cross-field refusals mirroring Python backend
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, solverEngine: 'openfoam-cantera', speciesConvergenceMode: 'adaptive' }),
+    /Python FVM/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, mechanismYaml: 'description: custom', speciesConvergenceMode: 'adaptive' }),
+    /Cantera/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, speciesConvergenceMode: 'fixed', speciesRelaxation: 0.6 }),
+    /欠松弛/,
+  );
+});

@@ -25,8 +25,59 @@ export type TurbulenceModel = 'laminar' | 'kOmegaSST';
 export type GridResolution = 'fast' | 'standard' | 'fine';
 // Preserve the saved boolean modes: false = nominal, true = feed hydrogen.
 export type SiteSaturation = boolean | 'local';
+export type SpeciesConvergenceMode = 'fixed' | 'adaptive';
+export type SpeciesStopReason =
+  | 'converged'
+  | 'fixed_completed'
+  | 'max_iterations'
+  | 'oscillating'
+  | 'diverging'
+  | 'non_finite'
+  | 'no_reaction'
+  | 'skipped'
+  | 'cancelled';
 export type KineticScaleSource = 'nominal' | 'manual' | 'calibrated' | 'multi-calibrated';
 export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'c5';
+
+export interface SpeciesConvergenceStep {
+  stepIndex: number;
+  timeHours: number;
+  mode: SpeciesConvergenceMode;
+  iterations: number;
+  converged: boolean | null;
+  stopReason: SpeciesStopReason;
+  worstSpecies: string | null;
+  worstMetric: string | null;
+  updateNorm: number | null;
+  speciesUpdateNorm: number | null;
+  depositionChange: number | null;
+  depositionIntegralChange: number | null;
+  linearResidualMax: number | null;
+  instantaneousCarbonImbalancePct: number | null;
+}
+
+export interface SpeciesConvergenceSummary {
+  mode: SpeciesConvergenceMode;
+  rtol: number;
+  maxIterationsLimit: number;
+  relaxation: number;
+  atols?: Record<string, number>;
+  speciesConverged: boolean | null;
+  evaluatedSteps: number;
+  convergedSteps: number;
+  failedSteps: number;
+  noReactionSteps: number;
+  skippedSteps: number;
+  firstFailureTimeHours: number | null;
+  firstFailureReason: SpeciesStopReason | null;
+  maxIterations: number;
+  minIterations: number;
+  totalIterations: number;
+  maxUpdateNorm: number | null;
+  maxDepositionChange: number | null;
+  worstSpecies: string | null;
+  stopReasons: SpeciesStopReason[];
+}
 
 export interface AssemblyPart {
   id: string;
@@ -135,6 +186,10 @@ export interface Config {
   adaptiveTimeStepping: boolean;
   macroSteps: number;
   gridResolution: GridResolution;
+  speciesConvergenceMode: SpeciesConvergenceMode;
+  speciesRtol: number;
+  speciesMaxIterations: number;
+  speciesRelaxation: number;
 }
 
 export interface Cell {
@@ -263,6 +318,20 @@ export interface ThicknessProfile {
   crustingRatio: number;
 }
 
+export interface NumericalAudit {
+  carbonLimitPct?: number;
+  carbonImbalancePct: number | null;
+  maxInstantaneousCarbonImbalancePct?: number | null;
+  carbonImbalanceG: number;
+  byproductOutletG?: number;
+  byproductFormedG?: number;
+  maxFlowImbalancePct: number;
+  solidInventoryDefectG: number;
+  maxAbsEnergyEquationDefectW: number | null;
+  maxFinalResiduals?: Record<string, number>;
+  speciesConvergence?: SpeciesConvergenceSummary | null;
+}
+
 export interface SimulationDiagnostics {
   pressureDropPa: number;
   massImbalancePct: number;
@@ -287,16 +356,9 @@ export interface SimulationDiagnostics {
   stageOperations?: Array<{ timeHours: number; flipped: boolean; stripDepthMm: number; removedG: number }>;
   preformProfiles?: Array<{ layer: number; depthMm: number[]; density: number[] }>;
   converged?: boolean;
-  numericalAudit?: {
-    carbonLimitPct?: number;
-    carbonImbalancePct: number | null;
-    carbonImbalanceG: number;
-    byproductOutletG?: number;
-    byproductFormedG?: number;
-    maxFlowImbalancePct: number;
-    solidInventoryDefectG: number;
-    maxAbsEnergyEquationDefectW: number;
-  };
+  speciesIterations?: number;
+  speciesConvergence?: SpeciesConvergenceStep[];
+  numericalAudit?: NumericalAudit;
   flowIterations?: number;
   thermalIterations?: number;
   cacheHit?: boolean;
@@ -317,6 +379,7 @@ export interface SimulationDiagnostics {
     depositedG: number;
     removedG?: number;
     imbalanceG: number;
+    instantaneousImbalancePct?: number | null;
   }>;
 }
 
@@ -467,6 +530,7 @@ export interface Simulation {
     gridResolution: GridResolution;
     kineticScaleSource: KineticScaleSource;
     kineticScaleModelVersion: string;
+    speciesConvergenceMode?: SpeciesConvergenceMode;
   };
 }
 
@@ -573,6 +637,7 @@ export const DEFAULT: Config = {
   zoneTemperatures: [], wallInsulationU: 5.5, includeReactionEnthalpy: true,
   textureDensityCoupling: false, hydrogenSiteSaturation: false, adaptiveTimeStepping: false,
   couplingMode: 'coupled', macroSteps: 8, gridResolution: 'standard',
+  speciesConvergenceMode: 'fixed', speciesRtol: 1e-3, speciesMaxIterations: 40, speciesRelaxation: 1,
   permeabilityRadial: 1, permeabilityAxial: 1, diffusivityRadial: 1, diffusivityAxial: 1, poreDiameterLogStd: 0,
 };
 
@@ -698,6 +763,7 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   pressure: [1, 100], hours: [0, 500], gravity: [0, 20], humidityPpm: [0, 5000],
   coilCurrent: [0, 1200], coilFrequency: [1, 100], electrodeCurrent: [0, 500], sensorAccuracy: [0.1, 10],
   kineticScale: [0.02, 50], macroSteps: [2, 16],
+  speciesRtol: [1e-6, 1e-1], speciesMaxIterations: [2, 128], speciesRelaxation: [0.2, 1.0],
   surfaceActivationScale: [0.5, 1.5], hydrogenInhibitionScale: [0.1, 10],
   openfoamParallelProcs: [1, 64], openfoamMeshTargetCells: [10000, 5000000], forchheimerBeta: [0, 10000],
   wallInsulationU: [0.5, 80],
@@ -782,6 +848,9 @@ export function validateConfig(value: unknown): Config {
   if (![config.layers, config.rings, config.rows, config.columns, config.macroSteps, config.openfoamParallelProcs, config.openfoamMeshTargetCells].every(Number.isInteger)) {
     throw new Error('层数、环数、行数、列数、耦合步数和 OpenFOAM 网格/并行数必须为整数');
   }
+  if (!Number.isInteger(config.speciesMaxIterations)) {
+    throw new Error('自适应组分最大迭代次数必须为整数');
+  }
   if (!Array.isArray(config.assemblyParts) || config.assemblyParts.length > 32) {
     throw new Error('多部件装配体最多支持 32 个构件');
   }
@@ -809,8 +878,19 @@ export function validateConfig(value: unknown): Config {
     || !['python-fvm', 'openfoam-cantera'].includes(config.solverEngine)
     || !['laminar', 'kOmegaSST'].includes(config.openfoamTurbulence)
     || !['fast', 'standard', 'fine'].includes(config.gridResolution)
+    || !['fixed', 'adaptive'].includes(config.speciesConvergenceMode)
     || !['nominal', 'manual', 'calibrated', 'multi-calibrated'].includes(config.kineticScaleSource)) {
     throw new Error('工况中含有不支持的选项');
+  }
+  if (config.speciesConvergenceMode === 'adaptive') {
+    if (config.solverEngine !== 'python-fvm') {
+      throw new Error('自适应组分收敛仅支持 Python FVM 求解器');
+    }
+    if (config.mechanismYaml) {
+      throw new Error('自适应组分收敛暂不支持自定义 Cantera 机理，请使用固定迭代模式');
+    }
+  } else if (config.speciesRelaxation !== 1) {
+    throw new Error('固定迭代模式不支持自定义欠松弛系数，请切换到自适应组分收敛模式');
   }
   const fitted = ['calibrated', 'multi-calibrated'].includes(config.kineticScaleSource);
   if (config.gas === 'methane' && fitted && config.kineticScaleModelVersion !== CURRENT_KINETIC_MODEL_VERSION) {

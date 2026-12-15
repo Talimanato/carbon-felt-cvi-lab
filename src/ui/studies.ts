@@ -1,11 +1,21 @@
 import type { ArrangementObject } from '../arrangement';
 import { meshStudyTable, type MeshStudy } from "./mesh-study.ts";
-import type { Simulation } from '../model';
+import type { Simulation, SpeciesConvergenceMode, SpeciesConvergenceSummary } from '../model';
 import { calculateBackgroundStudy, requestStudy } from '../simulation-client';
 import { downloadJson, escapeHtml } from './dom';
 import { ProductionPanels } from './production-panels';
 import { runHistory } from './run-history';
-import { auditSummary, liBoundaries, parseSiteModel, siteModelOptions, validationTable, type Matrix } from './acceptance.ts';
+import {
+  auditSummary,
+  isSpeciesConvergenceFailed,
+  isSpeciesStepFailed,
+  liBoundaries,
+  parseSiteModel,
+  siteModelOptions,
+  speciesConvergenceStepTable,
+  validationTable,
+  type Matrix,
+} from './acceptance.ts';
 
 type Quantiles = { p2_5: number; p50: number; p97_5: number };
 type Uncertainty = {
@@ -34,20 +44,28 @@ const inputs = [
 type TimeStudy = {
   changeLimitPct: number;
   runs: Array<{ macroSteps: number; meanDensity: number; massGainG: number;
-    audit: { maxFlowImbalancePct: number; carbonImbalancePct: number | null; maxAbsEnergyEquationDefectW: number } }>;
-  metrics: Record<string, { lastChangePct: number | null }>;
+    audit: {
+      maxFlowImbalancePct: number;
+      carbonImbalancePct: number | null;
+      maxAbsEnergyEquationDefectW: number | null;
+      speciesConvergence?: SpeciesConvergenceSummary | null;
+    } }>;
+  metrics: Record<string, { status?: string; lastChangePct: number | null }>;
 };
 
 function timeTable(study: TimeStudy): string {
+  const speciesFailed = Object.values(study.metrics).some(m => m.status === 'species-convergence-failed')
+    || study.runs.some(r => isSpeciesConvergenceFailed(r.audit.speciesConvergence));
   const changes = ['meanDensity', 'massGainG', 'crustingRatio'].map((key, i) => {
     const value = study.metrics[key].lastChangePct;
-    const failed = value != null && value > study.changeLimitPct;
-    return `<dt>${['密度', '增重', '结壳比'][i]}</dt><dd class="${failed ? 'audit-warn' : ''}">${value == null ? '无法比较' : `${value.toPrecision(3)}%${failed ? ' · 超限' : ''}`}</dd>`;
+    const failed = speciesFailed || (value != null && value > study.changeLimitPct);
+    return `<dt>${['密度', '增重', '结壳比'][i]}</dt><dd class="${failed ? 'audit-warn' : ''}">${value == null ? '无法比较' : `${value.toPrecision(3)}%${failed ? (speciesFailed ? ' · 组分未收敛' : ' · 超限') : ''}`}</dd>`;
   }).join('');
-  return `<div class="table-wrap"><table><thead><tr><th>步数</th><th>密度 g/cm³</th><th>增重 g</th><th>最大流量差 %</th><th>碳差 %</th><th>最大能量方程差 W</th></tr></thead>
+  return `${speciesFailed ? '<p class="audit-warn">存在组分未收敛步，时间步收敛性评估不可用。</p>' : ''}
+    <div class="table-wrap"><table><thead><tr><th>步数</th><th>密度 g/cm³</th><th>增重 g</th><th>最大流量差 %</th><th>碳差 %</th><th>最大能量方程差 W</th></tr></thead>
     <tbody>${study.runs.map(r => `<tr><th>${r.macroSteps}</th><td>${r.meanDensity.toFixed(5)}</td><td>${r.massGainG.toFixed(3)}</td>
       <td>${r.audit.maxFlowImbalancePct.toPrecision(3)}</td><td>${r.audit.carbonImbalancePct?.toFixed(2) ?? '—'}</td>
-      <td>${r.audit.maxAbsEnergyEquationDefectW.toPrecision(3)}</td></tr>`).join('')}</tbody></table></div>
+      <td>${r.audit.maxAbsEnergyEquationDefectW == null ? '—（等温）' : r.audit.maxAbsEnergyEquationDefectW.toPrecision(3)}</td></tr>`).join('')}</tbody></table></div>
     <p>8 → 16 步相对变化 · 目标 ≤ ${study.changeLimitPct}%</p><dl class="audit-values">${changes}</dl>
     <p>时间步稳定不代表守恒达标。</p>`;
 }
@@ -92,20 +110,26 @@ const equationLabels: Record<string, string> = {
 };
 
 function diagnosticCurves(sim: Simulation | null): string {
-  if (!sim?.diagnostics?.residualHistory?.length) return '';
-  return `<details><summary>方程残差与碳平衡</summary>
-    <p class="field-hint">残差为每个耦合步的线性化方程相对 L₂ 残差。沉积量采用实际增密积分。${sim.config.couplingMode === 'two-scale'
+  const hasResiduals = Boolean(sim?.diagnostics?.residualHistory?.length);
+  const speciesSteps = sim?.diagnostics?.speciesConvergence ?? [];
+  if (!hasResiduals && !speciesSteps.length) return '';
+  const hasSpeciesFailure = speciesSteps.some(isSpeciesStepFailed);
+  const carbonRows = sim?.diagnostics?.carbonBalance ?? [];
+  const hasInstCarbon = carbonRows.some(row => row.instantaneousImbalancePct != null);
+  return `<details${hasSpeciesFailure ? ' open' : ''}><summary>方程残差、组分收敛与碳平衡</summary>
+    <p class="field-hint">残差为每个耦合步的线性化方程相对 L₂ 残差；组分收敛表记录外迭代非线性更新范数与退出原因。沉积量采用实际增密积分。${sim!.config.couplingMode === 'two-scale'
       ? '出口采用初始稳态通量与预制体摄碳变化的估计值，初始反应器碳收支差额仍会保留。'
       : '气相准稳态出口通量独立积分，不用入口减沉积反推。'}</p>
-    ${(sim.diagnostics.numericalAudit?.byproductFormedG ?? 0) > 0 ? `<p>甲烷缩减机理 · 乙烯裂解副产物按被动碳输运。生成 ${sim.diagnostics.numericalAudit?.byproductFormedG?.toPrecision(5)} g，排出 ${sim.diagnostics.numericalAudit?.byproductOutletG?.toPrecision(5)} g（已计入出口）。</p>` : ''}
-    <div class="study-actions"><label>耦合步 <select id="residual-step">
-      ${sim.diagnostics.residualHistory.map((step, i, arr) => `<option value="${i}" ${i === arr.length - 1 ? 'selected' : ''}>${i} · ${step.timeHours.toFixed(2)} h</option>`).join('')}
+    ${(sim!.diagnostics?.numericalAudit?.byproductFormedG ?? 0) > 0 ? `<p>甲烷缩减机理 · 乙烯裂解副产物按被动碳输运。生成 ${sim!.diagnostics?.numericalAudit?.byproductFormedG?.toPrecision(5)} g，排出 ${sim!.diagnostics?.numericalAudit?.byproductOutletG?.toPrecision(5)} g（已计入出口）。</p>` : ''}
+    ${speciesConvergenceStepTable(speciesSteps)}
+    ${hasResiduals ? `<div class="study-actions"><label>耦合步 <select id="residual-step">
+      ${sim!.diagnostics!.residualHistory!.map((step, i, arr) => `<option value="${i}" ${i === arr.length - 1 ? 'selected' : ''}>${i} · ${step.timeHours.toFixed(2)} h</option>`).join('')}
     </select></label><label>方程 <select id="residual-equation"></select></label></div>
-    <div id="residual-plot"></div>
+    <div id="residual-plot"></div>` : ''}
     <figure class="study-figure" id="carbon-plot"></figure>
-    <div class="table-wrap" tabindex="0" aria-label="碳平衡数据"><table><thead><tr><th>时间 (h)</th><th>入口 (g)</th><th>出口 (g)</th><th>累计沉积 (g)</th><th>去除 (g)</th><th>差额 (g)</th></tr></thead>
-    <tbody>${(sim.diagnostics.carbonBalance ?? []).map(row => `<tr>${[row.timeHours, row.inletG, row.outletG, row.depositedG, row.removedG ?? 0, row.imbalanceG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-    ${sim.diagnostics.stageOperations?.map(row => `<p>${row.timeHours.toFixed(2)} h · ${row.flipped ? '翻转 · ' : ''}${row.stripDepthMm ? `表层 ${row.stripDepthMm} mm 去除沉积碳 ${row.removedG.toPrecision(4)} g` : '原位增密续算'}</p>`).join('') ?? ''}
+    <div class="table-wrap" tabindex="0" aria-label="碳平衡数据"><table><thead><tr><th>时间 (h)</th><th>入口 (g)</th><th>出口 (g)</th><th>累计沉积 (g)</th><th>去除 (g)</th><th>差额 (g)</th>${hasInstCarbon ? '<th>瞬时碳差 (%)</th>' : ''}</tr></thead>
+    <tbody>${carbonRows.map(row => `<tr>${[row.timeHours, row.inletG, row.outletG, row.depositedG, row.removedG ?? 0, row.imbalanceG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasInstCarbon ? `<td>${row.instantaneousImbalancePct == null ? '—' : row.instantaneousImbalancePct.toPrecision(3)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
+    ${sim!.diagnostics?.stageOperations?.map(row => `<p>${row.timeHours.toFixed(2)} h · ${row.flipped ? '翻转 · ' : ''}${row.stripDepthMm ? `表层 ${row.stripDepthMm} mm 去除沉积碳 ${row.removedG.toPrecision(4)} g` : '原位增密续算'}</p>`).join('') ?? ''}
   </details>`;
 }
 
@@ -126,12 +150,14 @@ export function scalarPlot(points: [number, number][], xLabel: string, yLabel: s
 }
 
 function bindDiagnosticCurves(host: HTMLElement, sim: Simulation | null): void {
+  const carbon = host.querySelector<HTMLElement>('#carbon-plot');
+  const balances = sim?.diagnostics?.carbonBalance ?? [];
+  if (carbon && balances.length) carbon.innerHTML = scalarPlot(balances.map(row => [row.timeHours, row.imbalanceG]), 'h', '累计碳平衡差额 (g)');
   const step = host.querySelector<HTMLSelectElement>('#residual-step');
   const equation = host.querySelector<HTMLSelectElement>('#residual-equation');
   const plot = host.querySelector<HTMLElement>('#residual-plot');
-  const carbon = host.querySelector<HTMLElement>('#carbon-plot');
   const history = sim?.diagnostics?.residualHistory;
-  if (!step || !equation || !plot || !sim || !history) return;
+  if (!step || !equation || !plot || !sim || !history?.length) return;
   const rows = () => {
     const selected = history[Number(step.value)];
     return { flow: selected.flow, thermal: selected.thermal, species: selected.species };
@@ -152,8 +178,6 @@ function bindDiagnosticCurves(host: HTMLElement, sim: Simulation | null): void {
   step.addEventListener('change', updateOptions);
   equation.addEventListener('change', updatePlot);
   updateOptions();
-  const balances = sim.diagnostics?.carbonBalance ?? [];
-  if (carbon && balances.length) carbon.innerHTML = scalarPlot(balances.map(row => [row.timeHours, row.imbalanceG]), 'h', '累计碳平衡差额 (g)');
 }
 
 export class StudiesPanel {
@@ -162,6 +186,9 @@ export class StudiesPanel {
   private catalog?: Matrix;
   private validation?: Matrix;
   private validationGrid?: string;
+  private validationSpeciesMode: SpeciesConvergenceMode = 'fixed';
+  private validationSpeciesRtol = 1e-3;
+  private validationSpeciesMaxIter = 40;
   private validationRunning = false;
   private uncertainty?: Uncertainty;
   private timeStudy?: TimeStudy;
@@ -184,6 +211,10 @@ export class StudiesPanel {
       !(p.name === 'temperature' && (sim?.config.schedule.length || sim?.config.zoneTemperatures.length)) &&
       !(p.name === 'poreDiameterLogStd' && sim?.config.couplingMode === 'two-scale'));
     const mesh = sim?.diagnostics?.meshStats;
+    const speciesMode = this.validationSpeciesMode;
+    const isAdaptive = speciesMode === 'adaptive';
+    const speciesRtol = this.validationSpeciesRtol;
+    const speciesMaxIter = this.validationSpeciesMaxIter;
     host.innerHTML = `<div class="study-stack">
       <div class="study-status">
         <p id="study-message" role="status">${escapeHtml(this.message || (allowed ? '' : '完成在线 FVM 求解后可研究当前工况。'))}</p>
@@ -196,7 +227,21 @@ export class StudiesPanel {
             ${siteModelOptions(this.validation?.hydrogenSiteSaturation)}
           </select>
         </label>
-        <p class="field-hint">仅名义模型的标准网格结果计入固定验收。</p>
+        <label class="toolbar-select">组分收敛
+          <select id="matrix-species-mode" ${this.validationRunning ? 'disabled' : ''}>
+            <option value="fixed" ${!isAdaptive ? 'selected' : ''}>固定迭代（默认）</option>
+            <option value="adaptive" ${isAdaptive ? 'selected' : ''}>非线性自适应（试算）</option>
+          </select>
+        </label>
+        <div id="matrix-adaptive-settings" class="study-actions matrix-adaptive-settings" ${isAdaptive ? '' : 'hidden'}>
+          <label class="toolbar-select">rtol
+            <input id="matrix-species-rtol" type="number" min="1e-6" max="0.1" step="any" value="${speciesRtol}" ${this.validationRunning || !isAdaptive ? 'disabled' : ''}>
+          </label>
+          <label class="toolbar-select">迭代上限
+            <input id="matrix-species-max-iter" type="number" min="2" max="128" step="1" value="${speciesMaxIter}" ${this.validationRunning || !isAdaptive ? 'disabled' : ''}>
+          </label>
+        </div>
+        <p class="field-hint">仅名义模型与固定迭代的标准网格结果计入固定验收。</p>
         <label><input id="matrix-transfer" type="checkbox" ${this.validation?.li2008Transfer ? 'checked' : ''}
           ${this.validationRunning ? 'disabled' : ''}> 加跑 Li 2008 跨工况复核（另算 2 组，不计分）</label>
         <div id="matrix-settings" ${this.validation?.li2008Transfer ? '' : 'hidden'}>
@@ -205,8 +250,8 @@ export class StudiesPanel {
             ${Object.entries(liBoundaries).map(([value, label]) => `<option value="${value}" ${value === (this.validation?.li2008Transfer?.boundary ?? 'proxy') ? 'selected' : ''}>${label}</option>`).join('')}
           </select>
         </label>
-        <label class="toolbar-select">加跑组分迭代
-          <select id="matrix-iterations" ${this.validationRunning ? 'disabled' : ''}>
+        <label id="matrix-iterations-wrap" class="toolbar-select" ${isAdaptive ? 'hidden' : ''}>加跑组分迭代
+          <select id="matrix-iterations" ${this.validationRunning || isAdaptive ? 'disabled' : ''}>
             ${[3, 8, 16].map(n => `<option value="${n}" ${n === (this.validation?.li2008Transfer?.minIterations ?? 3) ? 'selected' : ''}>${n === 3 ? '模型默认（3 或 8 次）' : `统一 ${n} 次`}</option>`).join('')}
           </select>
         </label>
@@ -322,18 +367,62 @@ export class StudiesPanel {
       if (!this.validation) return;
       const data = { gridResolution: this.validationGrid, macroSteps: 4, ...this.validation };
       const variant = data.hydrogenSiteSaturation === 'local' ? 'local-' : data.hydrogenSiteSaturation ? 'feed-' : '';
-      downloadJson(`cvi-benchmark-${variant}${this.validationGrid}-${new Date().toISOString().slice(0, 10)}.json`, data);
+      const modeTag = data.speciesConvergenceMode === 'adaptive' ? 'adaptive-' : '';
+      downloadJson(`cvi-benchmark-${variant}${modeTag}${this.validationGrid}-${new Date().toISOString().slice(0, 10)}.json`, data);
     });
     currentHost('#matrix-transfer')?.addEventListener('change', event => {
       currentHost('#matrix-settings')?.toggleAttribute('hidden', !(event.currentTarget as HTMLInputElement).checked);
     });
+    const syncMatrixSpeciesControls = () => {
+      const modeEl = host.querySelector<HTMLSelectElement>('#matrix-species-mode');
+      const adaptive = modeEl?.value === 'adaptive';
+      this.validationSpeciesMode = adaptive ? 'adaptive' : 'fixed';
+      currentHost('#matrix-adaptive-settings')?.toggleAttribute('hidden', !adaptive);
+      currentHost('#matrix-iterations-wrap')?.toggleAttribute('hidden', adaptive);
+      const rtolEl = host.querySelector<HTMLInputElement>('#matrix-species-rtol');
+      const maxIterEl = host.querySelector<HTMLInputElement>('#matrix-species-max-iter');
+      const iterEl = host.querySelector<HTMLSelectElement>('#matrix-iterations');
+      if (rtolEl) rtolEl.disabled = this.validationRunning || !adaptive;
+      if (maxIterEl) maxIterEl.disabled = this.validationRunning || !adaptive;
+      if (iterEl) iterEl.disabled = this.validationRunning || adaptive;
+    };
+    currentHost('#matrix-species-mode')?.addEventListener('change', syncMatrixSpeciesControls);
+    currentHost('#matrix-species-rtol')?.addEventListener('change', event => {
+      const val = (event.currentTarget as HTMLInputElement).valueAsNumber;
+      if (Number.isFinite(val)) this.validationSpeciesRtol = val;
+    });
+    currentHost('#matrix-species-max-iter')?.addEventListener('change', event => {
+      const val = (event.currentTarget as HTMLInputElement).valueAsNumber;
+      if (Number.isFinite(val)) this.validationSpeciesMaxIter = val;
+    });
     currentHost('#matrix-run')?.addEventListener('click', async event => {
       if (this.validationRunning) return;
+      const grid = host.querySelector<HTMLSelectElement>('#validation-grid')!.value;
+      const hydrogenSiteSaturation = parseSiteModel(host.querySelector<HTMLSelectElement>('#matrix-sites')!.value);
+      const speciesConvergenceMode: SpeciesConvergenceMode =
+        host.querySelector<HTMLSelectElement>('#matrix-species-mode')!.value === 'adaptive' ? 'adaptive' : 'fixed';
+      const speciesRtol = speciesConvergenceMode === 'adaptive'
+        ? host.querySelector<HTMLInputElement>('#matrix-species-rtol')!.valueAsNumber
+        : 1e-3;
+      const speciesMaxIterations = speciesConvergenceMode === 'adaptive'
+        ? host.querySelector<HTMLInputElement>('#matrix-species-max-iter')!.valueAsNumber
+        : 40;
+      if (speciesConvergenceMode === 'adaptive') {
+        if (!Number.isFinite(speciesRtol) || speciesRtol < 1e-6 || speciesRtol > 1e-1) {
+          showMessage('自适应组分相对容差 rtol 必须在 1e-6–0.1 范围内。');
+          return;
+        }
+        if (!Number.isInteger(speciesMaxIterations) || speciesMaxIterations < 2 || speciesMaxIterations > 128) {
+          showMessage('自适应组分最大迭代上限必须为 2–128 的整数。');
+          return;
+        }
+        this.validationSpeciesRtol = speciesRtol;
+        this.validationSpeciesMaxIter = speciesMaxIterations;
+      }
+      this.validationSpeciesMode = speciesConvergenceMode;
       this.validationRunning = true;
       const button = event.currentTarget as HTMLButtonElement;
       button.disabled = true;
-      const grid = host.querySelector<HTMLSelectElement>('#validation-grid')!.value;
-      const hydrogenSiteSaturation = parseSiteModel(host.querySelector<HTMLSelectElement>('#matrix-sites')!.value);
       const includeLi2008 = host.querySelector<HTMLInputElement>('#matrix-transfer')!.checked;
       const li2008Boundary = host.querySelector<HTMLSelectElement>('#matrix-boundary')!.value;
       const li2008MinIterations = Number(host.querySelector<HTMLSelectElement>('#matrix-iterations')!.value);
@@ -341,21 +430,45 @@ export class StudiesPanel {
       currentHost('#matrix-iterations')?.setAttribute('disabled', '');
       currentHost('#matrix-transfer')?.setAttribute('disabled', '');
       currentHost('#matrix-sites')?.setAttribute('disabled', '');
+      currentHost('#matrix-species-mode')?.setAttribute('disabled', '');
+      currentHost('#matrix-species-rtol')?.setAttribute('disabled', '');
+      currentHost('#matrix-species-max-iter')?.setAttribute('disabled', '');
       currentHost('#validation-grid')?.setAttribute('disabled', '');
       const output = currentHost('#matrix-output');
       if (output) output.setAttribute('aria-busy', 'true');
-      showMessage(hydrogenSiteSaturation ? '正在试算表面反应模型，不计入固定验收。' : '正在计算文献基准，系数固定为名义值。');
+      showMessage(
+        speciesConvergenceMode === 'adaptive'
+          ? '正在试算非线性自适应组分收敛，不计入固定验收。'
+          : hydrogenSiteSaturation
+            ? '正在试算表面反应模型，不计入固定验收。'
+            : '正在计算文献基准，系数固定为名义值。',
+      );
       try {
         const catalog = this.catalog ?? await this.loadCatalog();
         if (!catalog) throw new Error('文献验证需要 Python FVM 后端。');
         const result = await requestStudy<Matrix>('/api/validation/run', {
-          gridResolution: grid, macroSteps: 4, includeFlowSensitivity: false, hydrogenSiteSaturation,
-          includeLi2008, li2008Boundary, li2008MinIterations,
+          gridResolution: grid,
+          macroSteps: 4,
+          includeFlowSensitivity: false,
+          hydrogenSiteSaturation,
+          includeLi2008,
+          li2008Boundary,
+          li2008MinIterations,
+          speciesConvergenceMode,
+          speciesRtol,
+          speciesMaxIterations,
+          speciesRelaxation: 1.0,
         });
         if (hydrogenSiteSaturation !== (result.hydrogenSiteSaturation ?? false)) throw new Error('后端模型不匹配，请更新 Python FVM 服务。');
+        if (speciesConvergenceMode !== (result.speciesConvergenceMode ?? 'fixed')) throw new Error('后端组分收敛模式不匹配，请更新 Python FVM 服务。');
         if (includeLi2008 && !result.li2008Transfer) throw new Error('后端未返回 Li 2008 结果，请更新 Python FVM 服务。');
-        if (includeLi2008 && (result.li2008Transfer?.boundary !== li2008Boundary
-          || result.li2008Transfer?.minIterations !== li2008MinIterations)) throw new Error('Li 2008 对照设置不匹配，请更新 Python FVM 服务。');
+        if (includeLi2008 && result.li2008Transfer?.boundary !== li2008Boundary) throw new Error('Li 2008 边界设置不匹配，请更新 Python FVM 服务。');
+        if (includeLi2008 && speciesConvergenceMode === 'fixed' && result.li2008Transfer?.minIterations !== li2008MinIterations) {
+          throw new Error('Li 2008 对照迭代设置不匹配，请更新 Python FVM 服务。');
+        }
+        if (includeLi2008 && (result.li2008Transfer?.speciesConvergenceMode ?? 'fixed') !== speciesConvergenceMode) {
+          throw new Error('Li 2008 组分收敛模式不匹配，请更新 Python FVM 服务。');
+        }
         this.validation = result;
         this.validationGrid = grid;
         const liveOutput = currentHost('#matrix-output');
@@ -369,10 +482,11 @@ export class StudiesPanel {
         button.disabled = false;
         currentHost('#matrix-run')?.removeAttribute('disabled');
         currentHost('#matrix-sites')?.removeAttribute('disabled');
+        currentHost('#matrix-species-mode')?.removeAttribute('disabled');
         currentHost('#matrix-transfer')?.removeAttribute('disabled');
         currentHost('#matrix-boundary')?.removeAttribute('disabled');
-        currentHost('#matrix-iterations')?.removeAttribute('disabled');
         currentHost('#validation-grid')?.removeAttribute('disabled');
+        syncMatrixSpeciesControls();
         output?.removeAttribute('aria-busy');
       }
     });
