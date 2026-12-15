@@ -2,10 +2,20 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import { DEFAULT, simulate, type SpeciesConvergenceStep, type SpeciesConvergenceSummary } from '../src/model.ts';
+import {
+  DEFAULT,
+  simulate,
+  validateConfig,
+  type BoundaryAudit,
+  type SpeciesConvergenceStep,
+  type SpeciesConvergenceSummary,
+} from '../src/model.ts';
 import {
   RECOMMENDED_ADAPTIVE_SPECIES_RELAXATION,
+  RECOMMENDED_INLET_VELOCITY_MS,
   auditSummary,
+  boundaryAuditSummary,
+  inletVelocityOnModeSwitch,
   parseSiteModel,
   siteModelOptions,
   speciesConvergenceStepTable,
@@ -539,4 +549,272 @@ test('UI mode-switch relaxation prefill recommends 0.7 on fixed->adaptive while 
   const onFormStart = main.indexOf('function onFormChanged(');
   assert.ok(applyStart > 0 && onFormStart > applyStart);
   assert.equal(main.slice(applyStart, onFormStart).includes('speciesRelaxationOnModeSwitch'), false);
+});
+
+function sampleBoundaryAudit(overrides?: Partial<BoundaryAudit>): BoundaryAudit {
+  return {
+    slmStandard: {
+      temperatureK: 273.15,
+      pressureKpa: 101.325,
+      gasConstantJMolK: 8.314462618,
+      molarVolumeLPerMol: 22.41397,
+    },
+    controlMode: 'flow',
+    inletVelocityTemperatureBasis: 'hot-setpoint',
+    inletAreaBasis: 'open-grid',
+    route: 'bottom',
+    solverModeUsed: 'axisymmetric',
+    isothermal: false,
+    geometry: {
+      nominalApertureBasis: 'annular-band r=21.0±1.0mm',
+      nominalApertureAreaMm2: 263.8938,
+      unoccludedGridAreaMm2: 246.664,
+      openGridAreaMm2: 246.664,
+      outletOpenGridAreaMm2: 246.664,
+      inletCellCount: 3,
+      outletCellCount: 3,
+      inletRegionCounts: { GAS: 3 },
+      openVsNominalAreaPct: -6.529,
+      occludedAreaFraction: 0.0,
+      blockageStatus: 'open',
+      inletFallbackRelocated: false,
+    },
+    thermalState: {
+      setpointTempK: 1368.0,
+      inletTempMeanK: 300.0,
+      inletTempMinK: 300.0,
+      inletTempMaxK: 300.0,
+      inletTempHarmonicK: 300.0,
+      outletTempMeanK: 1365.4,
+      inletTempUniform: true,
+    },
+    flowAndVelocity: {
+      specifiedFlowSlm: 0.846,
+      specifiedVelocityMs: null,
+      effectiveFlowSlm: 0.846,
+      actualInletVelocityMs: 0.2827,
+      hotEquivalentVelocityOpenGridMs: 1.2892,
+      hotEquivalentVelocityNominalMs: 1.205,
+      hotToActualVelocityRatio: 4.56,
+    },
+    fluxConservation: {
+      analyticalMolarFlowMolS: 0.00062907,
+      analyticalCarbonMolarFlowMolS: 0.00062907,
+      analyticalMassFlowKgS: 1.0092e-5,
+      discreteFlowMassInflowKgS: 1.0092e-5,
+      discreteFlowMassRelErrPct: 0.0,
+      discreteFlowVolumetricInflowM3S: 6.974e-5,
+      discreteSpeciesVolumetricInflowM3S: 6.974e-5,
+      flowVsSpeciesInletVolRelDiffPct: 0.083,
+      discreteSpeciesCarbonInflowMolS: 0.00062907,
+      discreteSpeciesCarbonRelErrPct: 0.0,
+      outletNormalVolumetricOutflowM3S: 2.59e-4,
+      outletNetDivergenceOutflowM3S: 3.18e-4,
+      outletTangentialFlowFractionPct: 18.51,
+    },
+    warnings: ['出口切向流占比 18.51% 超过 10% <warn>'],
+    ...overrides,
+  };
+}
+
+test('boundaryAuditSummary renders STP basis, areas, T_in vs T_set, u_in vs u_hot, flux errors, and audit-warn callouts', () => {
+  assert.equal(boundaryAuditSummary(null), '');
+  assert.equal(boundaryAuditSummary(undefined), '');
+
+  const audit = sampleBoundaryAudit({
+    geometry: {
+      ...sampleBoundaryAudit().geometry,
+      occludedAreaFraction: 0.36,
+      blockageStatus: 'partially-occluded',
+    },
+  });
+  const html = boundaryAuditSummary(audit);
+  assert.match(html, /标准总流量 SLM（273\.15 K \/ 101\.325 kPa/);
+  assert.match(html, /8\.314462618/);
+  assert.match(html, /263\.89 \/ 246\.66 mm² \(-6\.53%\)/);
+  assert.match(html, /36\.0% · 部分遮挡 \(partially-occluded\)/);
+  assert.match(html, /3 \/ 3（GAS:3）/);
+  assert.match(html, /300\.0 K \/ 1368\.0 K/);
+  assert.match(html, /0\.2827 \/ 1\.2892 m\/s（名义 1\.2050 m\/s） · 4\.56×/);
+  assert.match(html, /0\.8460 SLM（指定 0\.8460 SLM）/);
+  assert.match(html, /解析 \/ 离散质量入流误差/);
+  assert.match(html, /解析 \/ 离散碳摩尔入流误差/);
+  assert.match(html, /流场 vs 组分入口体积通量差[\s\S]*class="audit-warn">\+0\.083%/);
+  assert.match(html, /出口切向流占比[\s\S]*class="audit-warn">18\.51%/);
+  assert.match(html, /<p class="audit-warn">出口切向流占比 18\.51% 超过 10% &lt;warn&gt;<\/p>/);
+  assert.doesNotMatch(html, /<warn>|达标/);
+
+  // Clean unoccluded velocity-controlled audit produces zero warnings and displays both bases
+  const cleanVelocity = sampleBoundaryAudit({
+    controlMode: 'velocity',
+    inletVelocityTemperatureBasis: 'hot-setpoint',
+    inletAreaBasis: 'open-grid',
+    isothermal: true,
+    geometry: {
+      ...sampleBoundaryAudit().geometry,
+      nominalApertureAreaMm2: 263.8938,
+      openGridAreaMm2: 263.8938,
+      openVsNominalAreaPct: 0,
+      occludedAreaFraction: 0,
+      blockageStatus: 'open',
+    },
+    thermalState: {
+      ...sampleBoundaryAudit().thermalState,
+      inletTempMeanK: 1368.0,
+      inletTempMinK: 1368.0,
+      inletTempMaxK: 1368.0,
+      inletTempHarmonicK: 1368.0,
+    },
+    flowAndVelocity: {
+      specifiedFlowSlm: null,
+      specifiedVelocityMs: 0.45,
+      effectiveFlowSlm: 0.3159,
+      actualInletVelocityMs: 0.45,
+      hotEquivalentVelocityOpenGridMs: 0.45,
+      hotEquivalentVelocityNominalMs: 0.45,
+      hotToActualVelocityRatio: 1.0,
+    },
+    fluxConservation: {
+      ...sampleBoundaryAudit().fluxConservation,
+      flowVsSpeciesInletVolRelDiffPct: 0.0,
+      outletTangentialFlowFractionPct: 0.0,
+    },
+    warnings: [],
+  });
+  const cleanHtml = boundaryAuditSummary(cleanVelocity);
+  assert.match(cleanHtml, /给定入口速度 m\/s · 热态设定温度 · 网格自由开口面积/);
+  assert.match(cleanHtml, /1368\.0 K \/ 1368\.0 K（等温）/);
+  assert.match(cleanHtml, /0\.3159 SLM（指定 0\.450 m\/s）/);
+  assert.doesNotMatch(cleanHtml, /audit-warn/);
+});
+
+test('validationTable embeds boundaryAudit in Li 2008 transfer and quantitative cases cleanly', () => {
+  const source = { paper: 'Li 2008', doi: '10.1016/j.compscitech.2007.07.007', knownGap: '单件切片' };
+  const audit = sampleBoundaryAudit();
+  const catalog: Matrix = {
+    quantitativeCases: [{
+      id: 'Li-2006',
+      knownGap: '单件代理',
+      target: { finalTotalPorosityPct: 25 },
+      prediction: {
+        finalPorosityPct: 24.8,
+        boundaryAudit: audit,
+      },
+      error: { densityGainRelativePct: 1.2, transientMeanAbsDensityGainRelativePct: null, radialRmsDensityErrorGcm3: null },
+    }],
+    li2008Source: source,
+  };
+  const stats = { rmseGcm3: 0.082, maxAbsErrorGcm3: 0.14 };
+  const point = { targetDensityGcm3: 1.0, predictedDensityGcm3: 1.02 };
+  const html = validationTable(catalog, {
+    ...catalog,
+    li2008Transfer: {
+      source,
+      macroSteps: 8,
+      boundary: 'proxy',
+      cases: [{
+        fiberVolumeFractionPct: 7.1,
+        flowSLM: 0.846,
+        inletAreaMm2: 246.664,
+        hotEquivalentVelocityMS: 1.289,
+        speciesIterations: 8,
+        boundaryAudit: audit,
+        curve: { ...stats, points: [{ ...point, timeHours: 30 }] },
+        profiles: [],
+      }],
+    },
+  });
+  assert.match(html, /0\.8460 SLM（273\.15 K \/ 101\.325 kPa）/);
+  assert.match(html, /纤维 7\.1% · 入口边界核对[\s\S]*class="audit-warn">1 项提示<\/span>/);
+  assert.match(html, /出口切向流占比[\s\S]*18\.51%/);
+  assert.doesNotMatch(html, /达标|score-cell/);
+});
+
+test('engineering report handles velocity mode (flow === null) null-safely and includes boundaryAuditSummary', () => {
+  const velCfg = validateConfig({
+    inletControlMode: 'velocity',
+    inletVelocityMs: 0.45,
+    inletVelocityTemperatureBasis: 'inlet',
+    inletAreaBasis: 'nominal',
+    hours: 12,
+  });
+  const sim = simulate(velCfg);
+  const audit = sampleBoundaryAudit({
+    controlMode: 'velocity',
+    inletVelocityTemperatureBasis: 'inlet',
+    inletAreaBasis: 'nominal',
+    flowAndVelocity: {
+      specifiedFlowSlm: null,
+      specifiedVelocityMs: 0.45,
+      effectiveFlowSlm: 1.4412,
+      actualInletVelocityMs: 0.45,
+      hotEquivalentVelocityOpenGridMs: 2.052,
+      hotEquivalentVelocityNominalMs: 2.052,
+      hotToActualVelocityRatio: 4.56,
+    },
+  });
+  sim.diagnostics = {
+    pressureDropPa: 0.05,
+    massImbalancePct: 0.01,
+    reynolds: 2.1,
+    carbonEfficiencyPct: 40,
+    meanThiele: 0.25,
+    maxThiele: 0.42,
+    crustingRatio: 1.08,
+    feltMeanTempC: 1050,
+    feltDeltaTempC: 4,
+    thermalPowerKw: 2.1,
+    emPowerKw: 0,
+    ecviVoltageV: 0,
+    ecviResistanceOhm: 0,
+    emApplicable: false,
+    finalMeanDensity: 0.35,
+    finalUniformity: 92,
+    finalGainG: 80,
+    finalPorosityPct: 82,
+    converged: true,
+    boundaryAudit: audit,
+  };
+  const reportHtml = generateEngineeringReportHtml(sim, 0);
+  assert.doesNotMatch(reportHtml, /null SLM|undefined|NaN/);
+  assert.match(reportHtml, /入口速度控制 \/ 压力[\s\S]*0\.45 m\/s（实际入口温度 · 名义几何面积 · 折算 1\.4412 SLM）/);
+  assert.match(reportHtml, /入口边界与通量核对/);
+  assert.match(reportHtml, /标准总流量 SLM（273\.15 K \/ 101\.325 kPa/);
+  assert.match(reportHtml, /出口切向流占比 18\.51%/);
+});
+
+test('M2 UI inlet control mode wiring, STP labels, diagnosticCurves integration, and offline worker refusal', () => {
+  assert.equal(RECOMMENDED_INLET_VELOCITY_MS, 0.45);
+  assert.equal(inletVelocityOnModeSwitch('velocity', Number.NaN), 0.45);
+  assert.equal(inletVelocityOnModeSwitch('velocity', 0), 0.45);
+  assert.equal(inletVelocityOnModeSwitch('velocity', 0.8), null);
+  assert.equal(inletVelocityOnModeSwitch('flow', Number.NaN), null);
+
+  const root = resolve(import.meta.dirname, '..');
+  const workbench = readFileSync(resolve(root, 'src/workbench.ts'), 'utf8');
+  const main = readFileSync(resolve(root, 'src/main.ts'), 'utf8');
+  const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
+  const client = readFileSync(resolve(root, 'src/simulation-client.ts'), 'utf8');
+
+  assert.ok(workbench.includes('标准总流量 SLM（273.15 K / 101.325 kPa）'));
+  assert.ok(workbench.includes("'inlet-control-mode'"));
+  assert.ok(workbench.includes('给定标准流量 SLM（默认）'));
+  assert.ok(workbench.includes('给定入口速度 m/s（互斥）'));
+  assert.ok(workbench.includes('热态设定温度'));
+  assert.ok(workbench.includes('实际入口温度'));
+  assert.ok(workbench.includes('网格自由开口面积'));
+  assert.ok(workbench.includes('名义几何面积'));
+
+  assert.ok(main.includes('STP_MOLAR_VOLUME_L'));
+  assert.ok(main.includes('inletVelocityOnModeSwitch('));
+  assert.ok(main.includes('config.flow = null;'));
+  assert.ok(main.includes('config.inletVelocityMs = null;'));
+  const applyStart = main.indexOf('function applyConfigState(');
+  const onFormStart = main.indexOf('function onFormChanged(');
+  assert.ok(applyStart > 0 && onFormStart > applyStart);
+  assert.equal(main.slice(applyStart, onFormStart).includes('inletVelocityOnModeSwitch'), false);
+
+  assert.ok(studies.includes('boundaryAuditSummary(boundaryAudit)'));
+  assert.ok(client.includes("config.inletControlMode === 'velocity'"));
+  assert.match(client, /给定入口速度模式 \(velocity\) 需要连接 Python FVM 后端/);
 });

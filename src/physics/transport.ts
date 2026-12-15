@@ -27,7 +27,7 @@ export function workerTransportScaling(
   const refTempK = 1050 + 273.15;
   const pressure = Math.max(1, config.pressure);
   const diameterScale = Math.max(0.25, config.diameter / 600);
-  const volumetricFlowScale = (Math.max(0.1, config.flow) / 15) * (10 / pressure) * (tempK / refTempK) / (diameterScale * diameterScale);
+  const volumetricFlowScale = (Math.max(0.1, config.flow ?? 15) / 15) * (10 / pressure) * (tempK / refTempK) / (diameterScale * diameterScale);
   const targetMeanSpeed = Math.max(0.035, Math.min(0.28, 0.12 * volumetricFlowScale));
   const diffusivity = Math.max(0.008, Math.min(0.085, 0.024 * (10 / pressure) * Math.pow(tempK / refTempK, 1.5)));
   const gasFactor = config.gas === 'argon' ? 0 : config.gas === 'propane' ? 1.55 : 1.0;

@@ -7,6 +7,7 @@ import { ProductionPanels } from './production-panels';
 import { runHistory } from './run-history';
 import {
   auditSummary,
+  boundaryAuditSummary,
   isSpeciesConvergenceFailed,
   isSpeciesStepFailed,
   liBoundaries,
@@ -113,11 +114,14 @@ const equationLabels: Record<string, string> = {
 function diagnosticCurves(sim: Simulation | null): string {
   const hasResiduals = Boolean(sim?.diagnostics?.residualHistory?.length);
   const speciesSteps = sim?.diagnostics?.speciesConvergence ?? [];
-  if (!hasResiduals && !speciesSteps.length) return '';
+  const boundaryAudit = sim?.diagnostics?.boundaryAudit ?? null;
+  if (!hasResiduals && !speciesSteps.length && !boundaryAudit) return '';
   const hasSpeciesFailure = speciesSteps.some(isSpeciesStepFailed);
+  const hasBoundaryWarnings = Boolean(boundaryAudit?.warnings?.length);
   const carbonRows = sim?.diagnostics?.carbonBalance ?? [];
   const hasInstCarbon = carbonRows.some(row => row.instantaneousImbalancePct != null);
-  return `<details${hasSpeciesFailure ? ' open' : ''}><summary>方程残差、组分收敛与碳平衡</summary>
+  return `<details${hasSpeciesFailure || hasBoundaryWarnings ? ' open' : ''}><summary>边界核对、方程残差、组分收敛与碳平衡</summary>
+    ${boundaryAuditSummary(boundaryAudit)}
     <p class="field-hint">残差为每个耦合步的线性化方程相对 L₂ 残差；组分收敛表记录外迭代非线性更新范数与退出原因。沉积量采用实际增密积分。${sim!.config.couplingMode === 'two-scale'
       ? '出口采用初始稳态通量与预制体摄碳变化的估计值，初始反应器碳收支差额仍会保留。'
       : '气相准稳态出口通量独立积分，不用入口减沉积反推。'}</p>
@@ -127,9 +131,9 @@ function diagnosticCurves(sim: Simulation | null): string {
       ${sim!.diagnostics!.residualHistory!.map((step, i, arr) => `<option value="${i}" ${i === arr.length - 1 ? 'selected' : ''}>${i} · ${step.timeHours.toFixed(2)} h</option>`).join('')}
     </select></label><label>方程 <select id="residual-equation"></select></label></div>
     <div id="residual-plot"></div>` : ''}
-    <figure class="study-figure" id="carbon-plot"></figure>
+    ${carbonRows.length ? `<figure class="study-figure" id="carbon-plot"></figure>
     <div class="table-wrap" tabindex="0" aria-label="碳平衡数据"><table><thead><tr><th>时间 (h)</th><th>入口 (g)</th><th>出口 (g)</th><th>累计沉积 (g)</th><th>去除 (g)</th><th>差额 (g)</th>${hasInstCarbon ? '<th>瞬时碳差 (%)</th>' : ''}</tr></thead>
-    <tbody>${carbonRows.map(row => `<tr>${[row.timeHours, row.inletG, row.outletG, row.depositedG, row.removedG ?? 0, row.imbalanceG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasInstCarbon ? `<td>${row.instantaneousImbalancePct == null ? '—' : row.instantaneousImbalancePct.toPrecision(3)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
+    <tbody>${carbonRows.map(row => `<tr>${[row.timeHours, row.inletG, row.outletG, row.depositedG, row.removedG ?? 0, row.imbalanceG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasInstCarbon ? `<td>${row.instantaneousImbalancePct == null ? '—' : row.instantaneousImbalancePct.toPrecision(3)}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : ''}
     ${sim!.diagnostics?.stageOperations?.map(row => `<p>${row.timeHours.toFixed(2)} h · ${row.flipped ? '翻转 · ' : ''}${row.stripDepthMm ? `表层 ${row.stripDepthMm} mm 去除沉积碳 ${row.removedG.toPrecision(4)} g` : '原位增密续算'}</p>`).join('') ?? ''}
   </details>`;
 }

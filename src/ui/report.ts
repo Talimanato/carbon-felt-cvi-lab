@@ -1,7 +1,13 @@
 import { LAYOUT_NAMES, layerCount, type Simulation } from '../model.ts';
 import { escapeHtml } from './dom.ts';
 import { meshStudyTable, type MeshStudy } from './mesh-study.ts';
-import { auditSummary, isSpeciesConvergenceFailed } from './acceptance.ts';
+import {
+  INLET_AREA_BASIS_LABELS,
+  INLET_VELOCITY_TEMP_BASIS_LABELS,
+  auditSummary,
+  boundaryAuditSummary,
+  isSpeciesConvergenceFailed,
+} from './acceptance.ts';
 
 const ROUTE_LABELS: Record<string, string> = {
   bottom: '底部进气 → 顶部抽排',
@@ -157,9 +163,17 @@ export function generateEngineeringReportHtml(
       </section>`
     : '';
   const provenance = result.provenance;
+  const tempBasisLabel = INLET_VELOCITY_TEMP_BASIS_LABELS[cfg.inletVelocityTemperatureBasis] ?? cfg.inletVelocityTemperatureBasis;
+  const areaBasisLabel = INLET_AREA_BASIS_LABELS[cfg.inletAreaBasis] ?? cfg.inletAreaBasis;
+  const isVelocityControl = cfg.inletControlMode === 'velocity' || cfg.flow == null;
+  const effSlmFromAudit = diag?.boundaryAudit?.flowAndVelocity.effectiveFlowSlm;
+  const inletControlCfgRow = isVelocityControl
+    ? `<div class="cfg-row"><span>入口速度控制 / 压力</span><strong>${cfg.inletVelocityMs != null ? `${cfg.inletVelocityMs} m/s` : '—'}（${escapeHtml(tempBasisLabel)} · ${escapeHtml(areaBasisLabel)}${effSlmFromAudit != null ? ` · 折算 ${effSlmFromAudit.toFixed(4)} SLM` : ''}）· ${cfg.pressure} kPa</strong></div>`
+    : `<div class="cfg-row"><span>标准总流量 SLM（273.15 K / 101.325 kPa） / 压力</span><strong>${cfg.flow} SLM · ${cfg.pressure} kPa</strong></div>`;
   const engineeringSection = `<section class="card">
     <h2>模型假设与运行溯源</h2>
     ${auditSummary(diag?.numericalAudit)}
+    ${boundaryAuditSummary(diag?.boundaryAudit)}
     <ul><li>${result.engine === 'python-fvm-coupled'
       ? '准稳态气相与热流场按耦合步更新，增密按子步积分。导出体素场从求解网格重采样。'
       : '离线核采用降阶模型，密度和流场用于工艺趋势分析。'}</li>
@@ -171,9 +185,11 @@ export function generateEngineeringReportHtml(
     ${cfg.mechanismYaml ? '<li>气相反应由导入的 Cantera YAML 计算，表面沉积沿用内置模型。</li>' : ''}
     ${cfg.radiationMode === 'surface' ? '<li>面对面辐射采用透明气体、漫灰表面与恒温炉壁。</li>' : ''}
     ${cfg.couplingMode === 'two-scale' ? '<li>两尺度模式冻结初始反应器稳态场，在每层预制体的 48 个厚度单元中积分增密。出口碳通量按摄碳变化估计。</li>' : ''}
+    ${isVelocityControl ? `<li>入口边界采用给定入口速度模式：${cfg.inletVelocityMs != null ? `${cfg.inletVelocityMs} m/s` : '—'}（${escapeHtml(tempBasisLabel)} · ${escapeHtml(areaBasisLabel)}），与标准流量互斥，不计入固定验收。</li>` : ''}
     ${cfg.speciesConvergenceMode === 'adaptive' ? `<li>非线性自适应组分收敛试算：相对容差 rtol = ${escapeHtml(String(cfg.speciesRtol))}，单宏步上限 ${cfg.speciesMaxIterations} 次，滞后欠松弛系数 ω = ${cfg.speciesRelaxation}。试算结果不计入固定验收。</li>` : ''}</ul>
     <div class="cfg-grid">
     <div class="cfg-row"><span>网格档位 / 求解器版本</span><strong>${escapeHtml(cfg.gridResolution)} / ${escapeHtml(provenance?.solverVersion ?? '—')}</strong></div>
+    <div class="cfg-row"><span>入口控制模式</span><strong>${escapeHtml(isVelocityControl ? `给定入口速度 (${cfg.inletVelocityMs ?? '—'} m/s)` : '给定标准流量 SLM（273.15 K / 101.325 kPa）')}</strong></div>
     <div class="cfg-row"><span>组分收敛模式</span><strong>${escapeHtml(cfg.speciesConvergenceMode === 'adaptive' ? `自适应 (rtol=${cfg.speciesRtol}, max=${cfg.speciesMaxIterations}, ω=${cfg.speciesRelaxation})` : '固定迭代')}</strong></div>
     <div class="cfg-row"><span>动力学版本 / 来源</span><strong>${escapeHtml(cfg.kineticScaleModelVersion)} / ${escapeHtml(cfg.kineticScaleSource)}</strong></div>
     <div class="cfg-row"><span>Git 提交</span><strong>${escapeHtml(provenance?.gitCommit || '—')}</strong></div>
@@ -182,7 +198,7 @@ export function generateEngineeringReportHtml(
     </section>
     <section class="card"><h2>网格研究 · 终态</h2>${meshStudy ? meshStudyTable(meshStudy) : '<p>当前运行尚无三档网格对比。</p>'}</section>
     ${cfg.schedule?.length ? `<section class="card"><h2>工艺时间表</h2><table>
-      <thead><tr><th>工艺段</th><th>时长 (h)</th><th>目标温度 (°C)</th><th>总压 (kPa)</th><th>标准流量 (SLM)</th><th>温度方式</th></tr></thead>
+      <thead><tr><th>工艺段</th><th>时长 (h)</th><th>目标温度 (°C)</th><th>总压 (kPa)</th><th>标准流量 SLM（273.15 K / 101.325 kPa）</th><th>温度方式</th></tr></thead>
       <tbody>${cfg.schedule.map((step, i) => `<tr><td>${i + 1}</td><td>${step.hours}</td><td>${step.temperature}</td><td>${step.pressure}</td><td>${step.flow}</td><td>${step.ramp ? '渐变' : '恒温'}</td></tr>`).join('')}</tbody>
       </table></section>` : ''}`;
 
@@ -205,6 +221,12 @@ export function generateEngineeringReportHtml(
     .meta { color: var(--muted); font-size: 12px; display: flex; flex-wrap: wrap; gap: 12px; }
     .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; background: ${converged && !speciesFailed ? '#dcfce7' : '#fee2e2'}; color: ${converged && !speciesFailed ? '#166534' : '#991b1b'}; }
     .audit-warn { color: #b45309; font-weight: 600; }
+    .audit-summary { margin: 10px 0 12px; padding: 10px 14px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; background: #f8fafc; }
+    .audit-summary h3, .audit-summary h4 { margin: 0 0 6px; font-size: 13px; }
+    .audit-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; margin: 8px 0; font-variant-numeric: tabular-nums; }
+    .audit-values dt { color: var(--muted); }
+    .audit-values dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+    .field-hint { color: var(--muted); font-size: 12px; margin: 4px 0 6px; }
     .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 22px; }
     h2 { margin: 0 0 12px; font-size: 15px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
     .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
@@ -268,7 +290,7 @@ export function generateEngineeringReportHtml(
         <div class="cfg-row"><span>初始密度</span><strong>${cfg.initialDensity.toFixed(2)} g/cm³</strong></div>
         <div class="cfg-row"><span>进气方式</span><strong>${escapeHtml(ROUTE_LABELS[cfg.route] ?? cfg.route)}</strong></div>
         <div class="cfg-row"><span>气氛组成</span><strong>${cfg.fraction}% ${escapeHtml(GAS_LABELS[cfg.gas] ?? cfg.gas)} / ${escapeHtml(CARRIER_LABELS[cfg.carrier] ?? cfg.carrier)}</strong></div>
-        <div class="cfg-row"><span>总流量 / 压力</span><strong>${cfg.flow} SLM · ${cfg.pressure} kPa</strong></div>
+        ${inletControlCfgRow}
         <div class="cfg-row"><span>水分含量 / 重力</span><strong>${cfg.humidityPpm} ppm · ${cfg.gravity} m/s²</strong></div>
         <div class="cfg-row"><span>加热方式</span><strong>${escapeHtml(HEATING_LABELS[cfg.heatingMode] ?? cfg.heatingMode)}</strong></div>
         <div class="cfg-row"><span>炉温 / 时长</span><strong>${cfg.temperature} °C · ${cfg.hours} h</strong></div>

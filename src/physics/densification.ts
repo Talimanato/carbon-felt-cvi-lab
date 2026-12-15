@@ -1,4 +1,12 @@
-import { CLOSED_POROSITY_FRACTION, validateConfig, type Config } from '../model.ts';
+import {
+  CLOSED_POROSITY_FRACTION,
+  R_GAS,
+  STP_MOLAR_VOLUME_L,
+  STP_T_K,
+  resolveOfflineFlowSlm,
+  validateConfig,
+  type Config,
+} from '../model.ts';
 import type { VoxelGrid } from './voxelize.ts';
 
 export interface VoxelDensificationResult {
@@ -39,12 +47,13 @@ export function densifyVoxels(
     densities[id] = storedInitialDensity;
   }
   const initialMass = feltVolume * storedInitialDensity;
-  const temperatureK = config.temperature + 273.15;
+  const temperatureK = config.temperature + STP_T_K;
+  const effectiveFlow = resolveOfflineFlowSlm(config);
   const gasActivity = { methane: 1, propane: 1.6, argon: 0 }[config.gas];
   const carbonAtoms = config.gas === 'propane' ? 3 : 1;
-  const carbonPerHour = config.flow * 60 * config.fraction / 100 * carbonAtoms * 12.011 / 22.414
+  const carbonPerHour = effectiveFlow * 60 * config.fraction / 100 * carbonAtoms * 12.011 / STP_MOLAR_VOLUME_L
     * (config.gas === 'argon' ? 0 : 1);
-  const uniformActivation = Math.exp(-125000 / 8.314 * (1 / temperatureK - 1 / 1323.15));
+  const uniformActivation = Math.exp(-125000 / R_GAS * (1 / temperatureK - 1 / 1323.15));
   const carrierActivity = { nitrogen: 1, hydrogen: 0.76, argon: 0.94 }[config.carrier];
   const inletFraction = config.gas === 'argon' ? 0 : config.fraction / 100;
   const carrierFactor = 1 + (carrierActivity - 1) * (1 - inletFraction);
@@ -52,7 +61,7 @@ export function densifyVoxels(
   // exposed reduced-order calibration knobs rather than fundamental kinetic constants.
   const humidityFactor = 1 / (1 + config.humidityPpm / 800);
   const kineticScale = config.kineticScale * 0.012 * uniformActivation * gasActivity * carrierFactor * humidityFactor
-    * (config.fraction / 35) * (config.pressure / 10) * Math.sqrt(5 / config.flow);
+    * (config.fraction / 35) * (config.pressure / 10) * Math.sqrt(5 / effectiveFlow);
   const densityFrames: Float32Array[] = [];
   const mean: number[] = [];
   const uniformity: number[] = [];
@@ -94,7 +103,7 @@ export function densifyVoxels(
         const porosity = Math.max(0, initialPorosity - (densities[id] - storedInitialDensity) / pyrocarbonDensity);
         const surfaceFactor = (Math.max(0, porosity / initialPorosity) ** 0.67) * (4.5 / config.fiberRadiusUm);
         const localActivation = temperatureField
-          ? Math.exp(-125000 / 8.314 * (1 / (temperatureField[id] + 273.15) - 1 / 1323.15)) / uniformActivation
+          ? Math.exp(-125000 / R_GAS * (1 / (temperatureField[id] + STP_T_K) - 1 / 1323.15)) / uniformActivation
           : 1;
         rates[id] = kineticScale * localActivation * Math.max(0, concentration[id]) * surfaceFactor;
       }

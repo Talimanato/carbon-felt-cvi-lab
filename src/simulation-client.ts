@@ -378,6 +378,9 @@ export function calculateWorker(
   arrangement?: ArrangementObject[],
   onProgress?: (progress: SimulationProgress) => void,
 ): Promise<Simulation> {
+  if (config.inletControlMode === 'velocity') {
+    return Promise.reject(new Error('给定入口速度模式 (velocity) 需要连接 Python FVM 后端，不支持离线浏览器精简核。'));
+  }
   if (config.speciesConvergenceMode === 'adaptive') {
     return Promise.reject(new Error('自适应组分收敛需要连接 Python FVM 后端。'));
   }
@@ -557,6 +560,9 @@ export async function calculate(
     throw new Error('自定义活化能与氢抑制系数需要连接 Python FVM 后端。');
   }
   if (config.mechanismYaml) throw new Error('Cantera 气相机理需要连接 Python FVM 后端。');
+  if (config.inletControlMode === 'velocity') {
+    throw new Error('给定入口速度模式 (velocity) 需要连接 Python FVM 后端，不支持离线浏览器精简核。');
+  }
   if (config.speciesConvergenceMode === 'adaptive') {
     throw new Error('自适应组分收敛需要连接 Python FVM 后端。');
   }
@@ -605,6 +611,9 @@ export async function runSweep(
 ): Promise<SweepResult> {
   if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
     throw new Error('离线单文件模式不支持参数扫描，请启动 Python FVM 后端服务');
+  }
+  if (config.inletControlMode === 'velocity' && parameter === 'flow') {
+    throw new Error('给定入口速度模式 (velocity) 不支持对标准流量 (flow) 执行参数扫描，请先切换为标准流量模式。');
   }
   if (signal?.aborted) {
     const abortErr = new Error('参数扫描已取消');

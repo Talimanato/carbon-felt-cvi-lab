@@ -1,4 +1,9 @@
 export const CLOSED_POROSITY_FRACTION = 0.06;
+export const STP_T_K = 273.15;
+export const STP_P_KPA = 101.325;
+export const STP_P_PA = 101325.0;
+export const R_GAS = 8.314462618;
+export const STP_MOLAR_VOLUME_L = (R_GAS * STP_T_K) / STP_P_KPA;
 
 export const LAYOUT_NAMES = {
   stack: '实心叠层', channel: '中心气道', single: '单件装填',
@@ -38,6 +43,73 @@ export type SpeciesStopReason =
   | 'cancelled';
 export type KineticScaleSource = 'nominal' | 'manual' | 'calibrated' | 'multi-calibrated';
 export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'c5';
+export type InletControlMode = 'flow' | 'velocity';
+export type InletVelocityTemperatureBasis = 'inlet' | 'hot-setpoint';
+export type InletAreaBasis = 'open-grid' | 'nominal';
+export type InletBlockageStatus = 'open' | 'partially-occluded' | 'blocked';
+
+export interface BoundaryAudit {
+  slmStandard: {
+    temperatureK: number;
+    pressureKpa: number;
+    gasConstantJMolK: number;
+    molarVolumeLPerMol: number;
+  };
+  controlMode: InletControlMode;
+  inletVelocityTemperatureBasis: InletVelocityTemperatureBasis;
+  inletAreaBasis: InletAreaBasis;
+  route: Route | string;
+  solverModeUsed: 'axisymmetric' | '3d' | string;
+  isothermal: boolean;
+  geometry: {
+    nominalApertureBasis: string;
+    nominalApertureAreaMm2: number | null;
+    unoccludedGridAreaMm2: number | null;
+    openGridAreaMm2: number;
+    outletOpenGridAreaMm2: number | null;
+    inletCellCount: number;
+    outletCellCount: number;
+    inletRegionCounts: Record<string, number>;
+    openVsNominalAreaPct: number | null;
+    occludedAreaFraction: number | null;
+    blockageStatus: InletBlockageStatus | string;
+    inletFallbackRelocated: boolean;
+  };
+  thermalState: {
+    setpointTempK: number;
+    inletTempMeanK: number | null;
+    inletTempMinK: number | null;
+    inletTempMaxK: number | null;
+    inletTempHarmonicK: number | null;
+    outletTempMeanK: number | null;
+    inletTempUniform: boolean | null;
+  };
+  flowAndVelocity: {
+    specifiedFlowSlm: number | null;
+    specifiedVelocityMs: number | null;
+    effectiveFlowSlm: number | null;
+    actualInletVelocityMs: number | null;
+    hotEquivalentVelocityOpenGridMs: number | null;
+    hotEquivalentVelocityNominalMs: number | null;
+    hotToActualVelocityRatio: number | null;
+  };
+  fluxConservation: {
+    analyticalMolarFlowMolS: number | null;
+    analyticalCarbonMolarFlowMolS: number | null;
+    analyticalMassFlowKgS: number | null;
+    discreteFlowMassInflowKgS: number | null;
+    discreteFlowMassRelErrPct: number | null;
+    discreteFlowVolumetricInflowM3S: number | null;
+    discreteSpeciesVolumetricInflowM3S: number | null;
+    flowVsSpeciesInletVolRelDiffPct: number | null;
+    discreteSpeciesCarbonInflowMolS: number | null;
+    discreteSpeciesCarbonRelErrPct: number | null;
+    outletNormalVolumetricOutflowM3S: number | null;
+    outletNetDivergenceOutflowM3S: number | null;
+    outletTangentialFlowFractionPct: number | null;
+  };
+  warnings: string[];
+}
 
 export interface SpeciesConvergenceStep {
   stepIndex: number;
@@ -132,7 +204,11 @@ export interface Config {
   mechanismYaml: string;
   carrier: 'nitrogen' | 'hydrogen' | 'argon';
   fraction: number;
-  flow: number;
+  flow: number | null;
+  inletControlMode: InletControlMode;
+  inletVelocityMs: number | null;
+  inletVelocityTemperatureBasis: InletVelocityTemperatureBasis;
+  inletAreaBasis: InletAreaBasis;
   temperature: number;
   pressure: number;
   hours: number;
@@ -359,6 +435,7 @@ export interface SimulationDiagnostics {
   speciesIterations?: number;
   speciesConvergence?: SpeciesConvergenceStep[];
   numericalAudit?: NumericalAudit;
+  boundaryAudit?: BoundaryAudit;
   flowIterations?: number;
   thermalIterations?: number;
   cacheHit?: boolean;
@@ -531,6 +608,7 @@ export interface Simulation {
     kineticScaleSource: KineticScaleSource;
     kineticScaleModelVersion: string;
     speciesConvergenceMode?: SpeciesConvergenceMode;
+    inletControlMode?: InletControlMode;
   };
 }
 
@@ -616,11 +694,12 @@ export interface SimulationProgress {
   phase?: string;
 }
 
-export const DEFAULT: Config = {
+export const DEFAULT: Config & { flow: number; inletControlMode: 'flow'; inletVelocityMs: null } = {
   diameter: 600, height: 900, layout: 'channel', layers: 5,
   loadingDiameter: 74, channels: 18, rings: 3, bore: 30, rows: 3, columns: 3, stagger: 40,
   thickness: 25, tubeHeight: 560, gap: 45, initialDensity: 0.2, fiberDensity: 1.8, pyrocarbonDensity: 2.1, fiberRadiusUm: 4.5, route: 'bottom',
   gas: 'methane', mechanismYaml: '', carrier: 'nitrogen', fraction: 45, flow: 15,
+  inletControlMode: 'flow', inletVelocityMs: null, inletVelocityTemperatureBasis: 'hot-setpoint', inletAreaBasis: 'open-grid',
   temperature: 1050, pressure: 10, hours: 100, schedule: [], feltMesh: [],
   gravity: 9.81, humidityPpm: 20, heatingMode: 'resistance', radiationMode: 'default',
   coilCurrent: 350, coilFrequency: 20, electrodeCurrent: 80,
@@ -759,7 +838,7 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   thickness: [10, 80], tubeHeight: [100, 1600], gap: [5, 100], initialDensity: [0.1, 0.6], fiberDensity: [1.5, 2.3], pyrocarbonDensity: [1.4, 2.25], fiberRadiusUm: [2, 15],
   loadingDiameter: [55, 92], rings: [2, 5], bore: [10, 60],
   channels: [5, 40], rows: [2, 4], columns: [2, 4], stagger: [0, 50],
-  fraction: [0, 100], flow: [0.1, 100], temperature: [800, 1300],
+  fraction: [0, 100], temperature: [800, 1300],
   pressure: [1, 100], hours: [0, 500], gravity: [0, 20], humidityPpm: [0, 5000],
   coilCurrent: [0, 1200], coilFrequency: [1, 100], electrodeCurrent: [0, 500], sensorAccuracy: [0.1, 10],
   kineticScale: [0.02, 50], macroSteps: [2, 16],
@@ -879,8 +958,43 @@ export function validateConfig(value: unknown): Config {
     || !['laminar', 'kOmegaSST'].includes(config.openfoamTurbulence)
     || !['fast', 'standard', 'fine'].includes(config.gridResolution)
     || !['fixed', 'adaptive'].includes(config.speciesConvergenceMode)
+    || !['flow', 'velocity'].includes(config.inletControlMode)
+    || !['inlet', 'hot-setpoint'].includes(config.inletVelocityTemperatureBasis)
+    || !['open-grid', 'nominal'].includes(config.inletAreaBasis)
     || !['nominal', 'manual', 'calibrated', 'multi-calibrated'].includes(config.kineticScaleSource)) {
     throw new Error('工况中含有不支持的选项');
+  }
+  const hasSuppliedFlow = Object.hasOwn(supplied, 'flow') && supplied.flow !== undefined;
+  const hasSuppliedVelocity = Object.hasOwn(supplied, 'inletVelocityMs') && supplied.inletVelocityMs !== undefined;
+  if (config.inletControlMode === 'velocity') {
+    if (hasSuppliedFlow && supplied.flow !== null) {
+      throw new Error('给定标准流量 (flow) 与给定入口速度 (inletVelocityMs) 不得同时强制指定；velocity 模式请省略 flow 或设为 null');
+    }
+    config.flow = null;
+    if (typeof config.inletVelocityMs !== 'number' || !Number.isFinite(config.inletVelocityMs)
+      || config.inletVelocityMs <= 0 || config.inletVelocityMs > 50) {
+      throw new Error('速度控制模式 (velocity) 必须提供 (0, 50] m/s 范围内的入口速度 inletVelocityMs');
+    }
+    if (config.solverEngine !== 'python-fvm') {
+      throw new Error('速度控制模式 (velocity) 仅支持 Python FVM 求解器');
+    }
+    if (config.couplingMode !== 'coupled') {
+      throw new Error('速度控制模式 (velocity) 仅支持双向耦合模式 (coupled)');
+    }
+    if (config.schedule.length > 0) {
+      throw new Error('速度控制模式 (velocity) 暂不支持多段工艺时间表 (schedule)');
+    }
+  } else {
+    if (hasSuppliedVelocity && supplied.inletVelocityMs !== null) {
+      throw new Error("流量控制模式 (flow) 与给定入口速度 (inletVelocityMs) 不得同时强制指定；若需定速请将 inletControlMode 设为 'velocity' 且不提供 flow");
+    }
+    config.inletVelocityMs = null;
+    if (config.flow === null || config.flow === undefined) {
+      throw new Error('流量控制模式 (flow) 必须提供 0.1–100 SLM 的标准流量');
+    }
+    if (typeof config.flow !== 'number' || !Number.isFinite(config.flow) || config.flow < 0.1 || config.flow > 100) {
+      throw new Error('参数 flow 必须在 0.1–100 范围内');
+    }
   }
   if (config.speciesConvergenceMode === 'adaptive') {
     if (config.solverEngine !== 'python-fvm') {
@@ -1090,6 +1204,29 @@ function makePaths(cells: Cell[], config: Config): number[][] {
   return config.route === 'top' ? paths.map(path => path.reverse()) : paths;
 }
 
+export function velocityToSlm(velocityMs: number, areaM2: number, pressureKpa: number, temperatureK: number): number {
+  if (!Number.isFinite(velocityMs) || !Number.isFinite(areaM2) || !Number.isFinite(pressureKpa) || !Number.isFinite(temperatureK)
+    || velocityMs <= 0 || areaM2 <= 0 || pressureKpa <= 0 || temperatureK <= 0) {
+    return 0;
+  }
+  return velocityMs * areaM2 * 60000 * (pressureKpa / STP_P_KPA) * (STP_T_K / temperatureK);
+}
+
+export function resolveOfflineFlowSlm(config: Config): number {
+  if (config.flow != null && Number.isFinite(config.flow)) return config.flow;
+  if (config.inletControlMode === 'velocity' && config.inletVelocityMs != null && Number.isFinite(config.inletVelocityMs)) {
+    const geom = portGeometry(config, 'inlet');
+    const areaMm2 = config.route === 'side'
+      ? 4 * geom.halfY * geom.halfZ
+      : geom.ring > 0
+        ? 2 * Math.PI * geom.ring * 2
+        : Math.PI * geom.halfZ * geom.halfZ;
+    const tempK = config.inletVelocityTemperatureBasis === 'inlet' ? 300.0 : config.temperature + STP_T_K;
+    return Math.max(0.1, velocityToSlm(config.inletVelocityMs, areaMm2 * 1e-6, config.pressure, tempK));
+  }
+  return DEFAULT.flow;
+}
+
 export function simulate(input: Config): Simulation {
   const config = validateConfig(input);
   const cells = createCells(config);
@@ -1103,18 +1240,19 @@ export function simulate(input: Config): Simulation {
   const concentrations = cells.map(() => inletFraction);
   const speeds = cells.map(() => 0);
   const frames: Frame[] = [];
-  const temperatureK = config.temperature + 273.15;
+  const temperatureK = config.temperature + STP_T_K;
+  const effectiveFlow = resolveOfflineFlowSlm(config);
   // Illustrative coefficients, deliberately exposed here for future calibration.
   const gasActivity = { methane: 1, propane: 1.6, argon: 0 }[config.gas];
   const carbonAtoms = config.gas === 'propane' ? 3 : 1;
-  const carbonPerHour = config.flow * 60 * config.fraction / 100 * carbonAtoms * 12.011 / 22.414
+  const carbonPerHour = effectiveFlow * 60 * config.fraction / 100 * carbonAtoms * 12.011 / STP_MOLAR_VOLUME_L
     * (config.gas === 'argon' ? 0 : 1);
-  const activation = Math.exp(-125000 / 8.314 * (1 / temperatureK - 1 / 1323.15));
+  const activation = Math.exp(-125000 / R_GAS * (1 / temperatureK - 1 / 1323.15));
   const carrierActivity = { nitrogen: 1, hydrogen: 0.76, argon: 0.94 }[config.carrier];
   const carrierFactor = 1 + (carrierActivity - 1) * (1 - inletFraction);
   const residenceFactor = (config.diameter / 600) ** 2 * (config.height / 900)
-    * (5 / config.flow) * (config.pressure / 10) * (1323.15 / temperatureK);
-  const actualFlow = config.flow / 60000 * temperatureK / 273.15 * 101.325 / config.pressure;
+    * (5 / effectiveFlow) * (config.pressure / 10) * (1323.15 / temperatureK);
+  const actualFlow = effectiveFlow / 60000 * temperatureK / STP_T_K * STP_P_KPA / config.pressure;
   const openArea = Math.PI * (config.diameter / 2000) ** 2;
   const spacing = layerCount(config) === 1 ? 1 : 0.7 + 0.3 * config.gap / (config.gap + config.thickness);
   const radius = config.diameter * config.loadingDiameter / 200;

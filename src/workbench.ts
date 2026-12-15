@@ -10,8 +10,11 @@ function numeric(
   min: number,
   max: number,
   step: number | 'any' = 1,
+  title = '',
 ): string {
-  return `<label class="field"><span>${label}<small>${unit}</small></span><input name="${name}" type="number" min="${min}" max="${max}" step="${step}" value="${config[name]}" required /></label>`;
+  const raw = config[name];
+  const valueAttr = raw == null ? '' : String(raw);
+  return `<label class="field"${title ? ` title="${escapeHtml(title)}"` : ''}><span>${label}<small>${unit}</small></span><input name="${name}" type="number" min="${min}" max="${max}" step="${step}" value="${valueAttr}" required /></label>`;
 }
 
 function select(config: Config, label: string, name: keyof Config, options: [string, string][], id = ''): string {
@@ -168,11 +171,27 @@ function processControls(config: Config): string {
       ${numeric(config, '炉控温度', 'temperature', '°C', 800, 1300, 'any')}
       ${numeric(config, '保温时长', 'hours', 'h', 0, 500, 'any')}
       ${numeric(config, '绝对压力', 'pressure', 'kPa', 1, 100, 'any')}
-      ${numeric(config, '标准总流量', 'flow', 'SLM', 0.1, 100, 'any')}
+      ${numeric(config, '标准总流量', 'flow', 'SLM', 0.1, 100, 'any', '标准总流量 SLM（273.15 K / 101.325 kPa）')}
+      ${numeric(config, '入口速度', 'inletVelocityMs', 'm/s', 0.0001, 50, 'any', '给定入口速度（与标准总流量 SLM 互斥）')}
     </div>
+    ${select(config, '入口边界控制', 'inletControlMode', [
+      ['flow', '给定标准流量 SLM（默认）'],
+      ['velocity', '给定入口速度 m/s（互斥）'],
+    ], 'inlet-control-mode')}
+    <div class="field-grid" id="inlet-velocity-basis-fields"${config.inletControlMode === 'velocity' ? '' : ' hidden'}>
+      ${select(config, '速度温度基准', 'inletVelocityTemperatureBasis', [
+        ['hot-setpoint', '热态设定温度'],
+        ['inlet', '实际入口温度'],
+      ], 'inlet-velocity-temp-basis')}
+      ${select(config, '速度面积基准', 'inletAreaBasis', [
+        ['open-grid', '网格自由开口面积'],
+        ['nominal', '名义几何面积'],
+      ], 'inlet-area-basis')}
+    </div>
+    <p class="field-hint" id="inlet-control-hint">标准总流量 SLM（273.15 K / 101.325 kPa）；流量与入口速度互斥，不可同时强制指定。</p>
     <div class="field-grid unit-controls">
       <label class="toolbar-select">压力单位 <select id="pressure-unit"><option>kPa</option><option>Pa</option><option>Torr</option></select></label>
-      <label class="toolbar-select">流量单位 <select id="flow-unit"><option>SLM</option><option>sccm</option></select></label>
+      <label class="toolbar-select" id="flow-unit-wrap">流量单位 <select id="flow-unit"><option>SLM</option><option>sccm</option></select></label>
     </div>`;
 
   const gas = `<div class="subsection-title">前驱体与气氛</div>

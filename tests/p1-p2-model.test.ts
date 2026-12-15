@@ -1,6 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT, validateConfig } from '../src/model.ts';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  DEFAULT,
+  R_GAS,
+  STP_MOLAR_VOLUME_L,
+  STP_P_KPA,
+  STP_P_PA,
+  STP_T_K,
+  resolveOfflineFlowSlm,
+  simulate,
+  validateConfig,
+  velocityToSlm,
+} from '../src/model.ts';
+import { voxelizeFurnace } from '../src/physics/voxelize.ts';
+import { densifyVoxels } from '../src/physics/densification.ts';
+import { workerTransportScaling } from '../src/physics/transport.ts';
 
 test('experimental site saturation is opt-in, exclusive and needs the coupled methane solver', () => {
   const cfg = { ...DEFAULT, hydrogenSiteSaturation: true };
@@ -185,4 +201,150 @@ test('M1 species convergence enforces parameter bounds and cross-field refusals 
     () => validateConfig({ ...DEFAULT, speciesConvergenceMode: 'fixed', speciesRelaxation: 0.6 }),
     /欠松弛/,
   );
+});
+
+test('M2 unified STP constants match exact 273.15 K / 101.325 kPa / R=8.314462618 basis', () => {
+  assert.equal(STP_T_K, 273.15);
+  assert.equal(STP_P_KPA, 101.325);
+  assert.equal(STP_P_PA, 101325.0);
+  assert.equal(R_GAS, 8.314462618);
+  assert.ok(Math.abs(STP_MOLAR_VOLUME_L - (8.314462618 * 273.15) / 101.325) < 1e-12);
+  assert.ok(Math.abs(STP_MOLAR_VOLUME_L - 22.413969545014137) < 1e-9);
+
+  // Verify sealed-2mm (263.8938 mm²) and sealed-5mm (706.8583 mm²) exact velocity-to-SLM anchors at 1368 K, 22.5 kPa
+  const sealed2mmAreaM2 = Math.PI * (22 ** 2 - 20 ** 2) * 1e-6;
+  const sealed5mmAreaM2 = Math.PI * (25 ** 2 - 20 ** 2) * 1e-6;
+  assert.ok(Math.abs(velocityToSlm(0.45, sealed2mmAreaM2, 22.5, 1368.0) - 0.3159176834) < 1e-8);
+  assert.ok(Math.abs(velocityToSlm(0.45, sealed5mmAreaM2, 22.5, 1368.0) - 0.8462080805) < 1e-8);
+
+  // Ensure hardcoded approximate 22.414 and 8.314 literals are eliminated from model, densification, and main
+  const root = resolve(import.meta.dirname, '..');
+  for (const rel of ['src/model.ts', 'src/physics/densification.ts', 'src/main.ts']) {
+    const src = readFileSync(resolve(root, rel), 'utf8');
+    assert.equal(/\b22\.414\b/.test(src), false, `${rel} should not hardcode 22.414`);
+    assert.equal(/\b8\.314\b/.test(src), false, `${rel} should not hardcode approximate 8.314`);
+  }
+});
+
+test('M2 inletControlMode enforces strict flow-vs-velocity mutual exclusivity and preserves legacy JSONs', () => {
+  assert.equal(DEFAULT.inletControlMode, 'flow');
+  assert.equal(DEFAULT.flow, 15);
+  assert.equal(DEFAULT.inletVelocityMs, null);
+  assert.equal(DEFAULT.inletVelocityTemperatureBasis, 'hot-setpoint');
+  assert.equal(DEFAULT.inletAreaBasis, 'open-grid');
+
+  // Legacy JSON lacking M2 fields defaults cleanly to flow mode
+  const legacy = validateConfig({ temperature: 1080, pressure: 15, flow: 10, hours: 80 });
+  assert.equal(legacy.inletControlMode, 'flow');
+  assert.equal(legacy.flow, 10);
+  assert.equal(legacy.inletVelocityMs, null);
+  assert.equal(legacy.inletVelocityTemperatureBasis, 'hot-setpoint');
+  assert.equal(legacy.inletAreaBasis, 'open-grid');
+
+  // Velocity mode with omitted flow resolves flow to null (never injects DEFAULT.flow = 15)
+  const velOmittedFlow = validateConfig({
+    inletControlMode: 'velocity',
+    inletVelocityMs: 0.45,
+  });
+  assert.equal(velOmittedFlow.inletControlMode, 'velocity');
+  assert.equal(velOmittedFlow.flow, null);
+  assert.equal(velOmittedFlow.inletVelocityMs, 0.45);
+  assert.equal(velOmittedFlow.inletVelocityTemperatureBasis, 'hot-setpoint');
+  assert.equal(velOmittedFlow.inletAreaBasis, 'open-grid');
+
+  // Lossless JSON round-trip in velocity mode with explicit bases
+  const velCustom = validateConfig({
+    ...DEFAULT,
+    inletControlMode: 'velocity',
+    flow: null,
+    inletVelocityMs: 0.65,
+    inletVelocityTemperatureBasis: 'inlet',
+    inletAreaBasis: 'nominal',
+  });
+  const roundTrip = validateConfig(JSON.parse(JSON.stringify(velCustom)));
+  assert.equal(roundTrip.inletControlMode, 'velocity');
+  assert.equal(roundTrip.flow, null);
+  assert.equal(roundTrip.inletVelocityMs, 0.65);
+  assert.equal(roundTrip.inletVelocityTemperatureBasis, 'inlet');
+  assert.equal(roundTrip.inletAreaBasis, 'nominal');
+
+  // Simultaneous over-specification MUST be rejected in both modes
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, inletControlMode: 'velocity', inletVelocityMs: 0.45 }),
+    /不得同时强制指定/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, inletControlMode: 'flow', inletVelocityMs: 0.45 }),
+    /不得同时强制指定/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, inletVelocityMs: 0 }),
+    /不得同时强制指定/,
+  );
+
+  // Missing or out-of-range values rejected
+  assert.throws(() => validateConfig({ ...DEFAULT, flow: null }), /标准流量/);
+  assert.throws(() => validateConfig({ inletControlMode: 'velocity' }), /入口速度/);
+  assert.throws(() => validateConfig({ inletControlMode: 'velocity', inletVelocityMs: 0 }), /入口速度/);
+  assert.throws(() => validateConfig({ inletControlMode: 'velocity', inletVelocityMs: -1 }), /入口速度/);
+  assert.throws(() => validateConfig({ inletControlMode: 'velocity', inletVelocityMs: 50.1 }), /入口速度/);
+  assert.throws(() => validateConfig({ inletControlMode: 'velocity', inletVelocityMs: Number.NaN }), /入口速度/);
+  assert.throws(() => validateConfig({ inletControlMode: 'velocity', inletVelocityMs: Number.POSITIVE_INFINITY }), /入口速度/);
+  assert.throws(() => validateConfig({ inletControlMode: 'pressure' as unknown as 'flow' }), /不支持的选项/);
+  assert.throws(
+    () => validateConfig({ inletControlMode: 'velocity', inletVelocityMs: 0.45, inletVelocityTemperatureBasis: 'cold' as unknown as 'inlet' }),
+    /不支持的选项/,
+  );
+  assert.throws(
+    () => validateConfig({ inletControlMode: 'velocity', inletVelocityMs: 0.45, inletAreaBasis: 'gross' as unknown as 'nominal' }),
+    /不支持的选项/,
+  );
+
+  // Scope refusals in velocity mode (mirroring Python backend §4.2)
+  assert.throws(
+    () => validateConfig({ inletControlMode: 'velocity', inletVelocityMs: 0.45, solverEngine: 'openfoam-cantera' }),
+    /Python FVM/,
+  );
+  assert.throws(
+    () => validateConfig({ inletControlMode: 'velocity', inletVelocityMs: 0.45, couplingMode: 'two-scale', layout: 'stack' }),
+    /双向耦合/,
+  );
+  assert.throws(
+    () => validateConfig({
+      inletControlMode: 'velocity',
+      inletVelocityMs: 0.45,
+      schedule: [{ hours: 20, temperature: 1050, pressure: 10, flow: 15, ramp: false, flip: false, stripDepthMm: 0 }],
+    }),
+    /工艺时间表/,
+  );
+});
+
+test('M2 model and offline helpers handle flow === null safely in velocity mode', () => {
+  const velCfg = validateConfig({
+    inletControlMode: 'velocity',
+    inletVelocityMs: 0.45,
+    hours: 10,
+  });
+  assert.equal(velCfg.flow, null);
+  assert.ok(resolveOfflineFlowSlm(velCfg) >= 0.1);
+
+  const sim = simulate(velCfg);
+  assert.equal(sim.frames.length, 61);
+  for (const frame of sim.frames) {
+    assert.ok(Number.isFinite(frame.mean));
+    assert.ok(Number.isFinite(frame.gain));
+    assert.ok(Number.isFinite(frame.suppliedCarbon));
+    assert.ok(frame.gain <= frame.suppliedCarbon + 1e-7);
+  }
+
+  const grid = voxelizeFurnace(velCfg, 10, 14, 10);
+  const conc = new Float32Array(grid.nx * grid.ny * grid.nz).fill(0.45);
+  const dens = densifyVoxels(velCfg, grid, conc);
+  assert.ok(dens.mean.every(Number.isFinite));
+  assert.ok(dens.gain.every(Number.isFinite));
+
+  const scaling = workerTransportScaling(velCfg);
+  assert.ok(Number.isFinite(scaling.targetMeanSpeed) && scaling.targetMeanSpeed > 0);
+  assert.ok(Number.isFinite(scaling.diffusivity) && scaling.diffusivity > 0);
+  assert.ok(Number.isFinite(scaling.reaction) && scaling.reaction >= 0);
 });

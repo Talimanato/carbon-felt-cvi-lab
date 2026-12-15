@@ -1,4 +1,8 @@
 import type {
+  BoundaryAudit,
+  InletAreaBasis,
+  InletControlMode,
+  InletVelocityTemperatureBasis,
   NumericalAudit,
   SiteSaturation,
   SpeciesConvergenceMode,
@@ -38,6 +42,7 @@ type Benchmark = {
   prediction?: {
     finalPorosityPct: number;
     audit?: Audit;
+    boundaryAudit?: BoundaryAudit;
     speciesConvergenceSteps?: SpeciesConvergenceStep[];
     radialDensityProfile?: RadialPoint[];
   };
@@ -83,6 +88,34 @@ const speciesMetricLabels: Record<string, string> = {
 };
 
 export const RECOMMENDED_ADAPTIVE_SPECIES_RELAXATION = 0.7;
+export const RECOMMENDED_INLET_VELOCITY_MS = 0.45;
+
+export const INLET_VELOCITY_TEMP_BASIS_LABELS: Record<InletVelocityTemperatureBasis, string> = {
+  'hot-setpoint': '热态设定温度',
+  inlet: '实际入口温度',
+};
+
+export const INLET_AREA_BASIS_LABELS: Record<InletAreaBasis, string> = {
+  'open-grid': '网格自由开口面积',
+  nominal: '名义几何面积',
+};
+
+const blockageStatusLabels: Record<string, string> = {
+  open: '通畅 (open)',
+  'partially-occluded': '部分遮挡 (partially-occluded)',
+  blocked: '完全堵塞 (blocked)',
+};
+
+export function inletVelocityOnModeSwitch(
+  nextMode: InletControlMode,
+  currentVelocity: number,
+): number | null {
+  if (nextMode !== 'velocity') return null;
+  if (!Number.isFinite(currentVelocity) || currentVelocity <= 0 || currentVelocity > 50) {
+    return RECOMMENDED_INLET_VELOCITY_MS;
+  }
+  return null;
+}
 
 export function speciesRelaxationOnModeSwitch(
   previousMode: SpeciesConvergenceMode,
@@ -132,6 +165,77 @@ function formatMetric(value?: number | null): string {
   if (value === 0) return '0';
   if (Math.abs(value) >= 1e4 || Math.abs(value) < 1e-3) return value.toExponential(2);
   return value.toPrecision(3);
+}
+
+function formatFixed(value: number | null | undefined, digits: number): string {
+  return value == null || !Number.isFinite(value) ? '—' : value.toFixed(digits);
+}
+
+function formatPct(value: number | null | undefined, digits = 2, signed = false): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  const sign = signed && value > 0 ? '+' : '';
+  const body = value !== 0 && Math.abs(value) < 0.01 ? value.toPrecision(2) : value.toFixed(digits);
+  return `${sign}${body}%`;
+}
+
+function formatFlux(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  if (value === 0) return '0';
+  return Math.abs(value) >= 1e4 || Math.abs(value) < 1e-3 ? value.toExponential(3) : value.toPrecision(4);
+}
+
+export function boundaryAuditSummary(audit?: BoundaryAudit | null, title = '入口边界与通量核对'): string {
+  if (!audit) return '';
+  const std = audit.slmStandard;
+  const g = audit.geometry;
+  const t = audit.thermalState;
+  const fv = audit.flowAndVelocity;
+  const fc = audit.fluxConservation;
+  const tempBasisLabel = INLET_VELOCITY_TEMP_BASIS_LABELS[audit.inletVelocityTemperatureBasis] ?? audit.inletVelocityTemperatureBasis;
+  const areaBasisLabel = INLET_AREA_BASIS_LABELS[audit.inletAreaBasis] ?? audit.inletAreaBasis;
+  const controlLabel = audit.controlMode === 'velocity'
+    ? `给定入口速度 m/s · ${tempBasisLabel} · ${areaBasisLabel}`
+    : '给定标准流量 SLM';
+  const regionEntries = Object.entries(g.inletRegionCounts ?? {});
+  const regionText = regionEntries.length ? `（${regionEntries.map(([k, v]) => `${k}:${v}`).join(', ')}）` : '';
+  const areaWarn = g.openVsNominalAreaPct != null && Math.abs(g.openVsNominalAreaPct) > 15;
+  const occlusionWarn = (g.occludedAreaFraction ?? 0) > 0 || g.blockageStatus !== 'open' || g.inletFallbackRelocated;
+  const tempWarn = t.inletTempUniform === false;
+  const massErrWarn = fc.discreteFlowMassRelErrPct != null && Math.abs(fc.discreteFlowMassRelErrPct) > 0.1;
+  const carbonErrWarn = fc.discreteSpeciesCarbonRelErrPct != null && Math.abs(fc.discreteSpeciesCarbonRelErrPct) > 0.1;
+  const volDiffWarn = fc.flowVsSpeciesInletVolRelDiffPct != null && Math.abs(fc.flowVsSpeciesInletVolRelDiffPct) > 0.05;
+  const tangentialWarn = fc.outletTangentialFlowFractionPct != null && fc.outletTangentialFlowFractionPct > 10;
+  const tRange = t.inletTempMinK != null && t.inletTempMaxK != null && Math.abs(t.inletTempMaxK - t.inletTempMinK) > 0.1
+    ? ` [${formatFixed(t.inletTempMinK, 1)}–${formatFixed(t.inletTempMaxK, 1)} K]`
+    : '';
+  const velocityRatio = fv.hotToActualVelocityRatio != null ? ` · ${formatFixed(fv.hotToActualVelocityRatio, 2)}×` : '';
+  const nominalHot = fv.hotEquivalentVelocityNominalMs != null
+    ? `（名义 ${formatFixed(fv.hotEquivalentVelocityNominalMs, 4)} m/s）`
+    : '';
+  const specifiedNote = fv.specifiedVelocityMs != null
+    ? `（指定 ${formatFixed(fv.specifiedVelocityMs, 3)} m/s）`
+    : fv.specifiedFlowSlm != null
+      ? `（指定 ${formatFixed(fv.specifiedFlowSlm, 4)} SLM）`
+      : '';
+  const warningsHtml = (audit.warnings ?? []).map(w => `<p class="audit-warn">${escapeHtml(w)}</p>`).join('');
+  return `<section class="audit-summary boundary-audit">
+    <h4>${escapeHtml(title)}</h4>
+    <p class="field-hint">标准总流量 SLM（${formatFixed(std.temperatureK, 2)} K / ${formatFixed(std.pressureKpa, 3)} kPa，R=${std.gasConstantJMolK} J/(mol·K)，V<sub>m</sub>=${formatFixed(std.molarVolumeLPerMol, 5)} L/mol）· ${escapeHtml(controlLabel)}</p>
+    ${warningsHtml}
+    <dl class="audit-values">
+      <dt>名义开口 / 网格自由面积</dt><dd${areaWarn ? ' class="audit-warn"' : ''}>${formatFixed(g.nominalApertureAreaMm2, 2)} / ${formatFixed(g.openGridAreaMm2, 2)} mm²${g.openVsNominalAreaPct != null ? ` (${formatPct(g.openVsNominalAreaPct, 2, true)})` : ''}</dd>
+      ${g.nominalApertureBasis ? `<dt>名义口径依据</dt><dd>${escapeHtml(g.nominalApertureBasis)}</dd>` : ''}
+      <dt>遮挡占比 / 堵塞状态</dt><dd${occlusionWarn ? ' class="audit-warn"' : ''}>${g.occludedAreaFraction == null ? '—' : `${(g.occludedAreaFraction * 100).toFixed(1)}%`} · ${escapeHtml(blockageStatusLabels[g.blockageStatus] ?? g.blockageStatus)}</dd>
+      <dt>入口 / 出口有效单元</dt><dd>${g.inletCellCount} / ${g.outletCellCount}${escapeHtml(regionText)}</dd>
+      <dt>实际入口 T_in / 设定 T_set</dt><dd${tempWarn ? ' class="audit-warn"' : ''}>${formatFixed(t.inletTempMeanK, 1)} K / ${formatFixed(t.setpointTempK, 1)} K${audit.isothermal ? '（等温）' : ''}${tRange}</dd>
+      <dt>实际速度 u_in / 热态等效 u_hot</dt><dd>${formatFixed(fv.actualInletVelocityMs, 4)} / ${formatFixed(fv.hotEquivalentVelocityOpenGridMs, 4)} m/s${nominalHot}${velocityRatio}</dd>
+      <dt>等效标准流量 (SLM)</dt><dd>${formatFixed(fv.effectiveFlowSlm, 4)} SLM${specifiedNote}</dd>
+      <dt>解析 / 离散质量入流误差</dt><dd${massErrWarn ? ' class="audit-warn"' : ''}>${formatFlux(fc.analyticalMassFlowKgS)} / ${formatFlux(fc.discreteFlowMassInflowKgS)} kg/s (${formatPct(fc.discreteFlowMassRelErrPct, 3, true)})</dd>
+      <dt>解析 / 离散碳摩尔入流误差</dt><dd${carbonErrWarn ? ' class="audit-warn"' : ''}>${formatFlux(fc.analyticalCarbonMolarFlowMolS)} / ${formatFlux(fc.discreteSpeciesCarbonInflowMolS)} mol/s (${formatPct(fc.discreteSpeciesCarbonRelErrPct, 3, true)})</dd>
+      <dt>流场 vs 组分入口体积通量差</dt><dd${volDiffWarn ? ' class="audit-warn"' : ''}>${formatPct(fc.flowVsSpeciesInletVolRelDiffPct, 3, true)}</dd>
+      <dt>出口切向流占比</dt><dd${tangentialWarn ? ' class="audit-warn"' : ''}>${formatPct(fc.outletTangentialFlowFractionPct, 2)}</dd>
+    </dl>
+  </section>`;
 }
 
 export function speciesFailureCallout(summary: SpeciesConvergenceSummary): string {
@@ -194,6 +298,7 @@ export type Matrix = {
       speciesIterations?: number;
       speciesConvergence?: SpeciesConvergenceSummary | null;
       speciesConvergenceSteps?: SpeciesConvergenceStep[];
+      boundaryAudit?: BoundaryAudit;
       audit?: Partial<Audit> & Pick<Audit, 'carbonImbalancePct' | 'carbonLimitPct'>;
       curve: Comparison;
       profiles: (Comparison & { timeHours: number })[];
@@ -362,7 +467,7 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
     <p class="field-hint">${escapeHtml(source.paper)} · DOI ${escapeHtml(source.doi)}<br>${escapeHtml(source.knownGap)}</p>
     ${result ? `<p class="field-hint">${escapeHtml(liBoundaries[result.boundary ?? 'proxy'])}
       ${port?.flowSLM != null && port.inletAreaMm2 != null && port.hotEquivalentVelocityMS != null
-        ? `<br>${port.flowSLM.toFixed(4)} SLM · 网格入口 ${port.inletAreaMm2.toFixed(1)} mm² · 折算至 1368 K 为 ${port.hotEquivalentVelocityMS.toFixed(3)} m/s` : ''}
+        ? `<br>${port.flowSLM.toFixed(4)} SLM（273.15 K / 101.325 kPa） · 网格入口 ${port.inletAreaMm2.toFixed(1)} mm² · 折算至 1368 K 为 ${port.hotEquivalentVelocityMS.toFixed(3)} m/s` : ''}
       ${transferAdaptive && (result.speciesRtol != null || result.speciesMaxIterations != null || result.speciesRelaxation != null)
         ? `<br>自适应组分收敛试算 · rtol ${formatCompact(result.speciesRtol ?? 1e-3)} · 上限 ${result.speciesMaxIterations ?? 40} 次 · ω=${formatCompact(result.speciesRelaxation ?? 1)}` : ''}</p>
       <div class="score-header"><span>${result.macroSteps} 宏步${iterSummary} · 实验符号读图</span><span>RMSE (g/cm³)</span></div>
@@ -381,8 +486,12 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
           : transferAdaptive && speciesConv
             ? `<p class="field-hint">${label} ${escapeHtml(speciesConvergenceShortStatus(speciesConv))}${speciesConv.maxUpdateNorm != null ? ` · 最大更新范数 ${formatMetric(speciesConv.maxUpdateNorm)}` : ''}</p>`
             : '';
+        const boundaryDetails = row.boundaryAudit
+          ? `<details class="case-row"><summary><span>纤维 ${label} · 入口边界核对</span>${row.boundaryAudit.warnings?.length ? `<span class="audit-warn">${row.boundaryAudit.warnings.length} 项提示</span>` : '<b>正常</b>'}</summary>${boundaryAuditSummary(row.boundaryAudit, `纤维 ${label} · 入口边界与通量核对`)}</details>`
+          : '';
         return speciesBanner + carbonWarn + instWarn + comparison(`纤维 ${label} · 均密度`, row.curve, speciesFailed)
-          + row.profiles.map(group => comparison(`${label} · ${Number(group.timeHours)} h 剖面`, group, speciesFailed)).join('');
+          + row.profiles.map(group => comparison(`${label} · ${Number(group.timeHours)} h 剖面`, group, speciesFailed)).join('')
+          + boundaryDetails;
       }).join('')}`
       : '<p class="field-hint">勾选加跑后查看均密度曲线和 30 / 90 h 切片误差。</p>'}
   </section>`;
@@ -450,7 +559,7 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
           <dt>组分收敛</dt><dd${speciesFailed ? ' class="audit-warn"' : ''}>${escapeHtml(speciesConvergenceShortStatus(speciesConv))}</dd>
           <dt>组分迭代（最大 / 总计）</dt><dd>${speciesConv.maxIterations} / ${speciesConv.totalIterations} 次</dd>
           ${speciesConv.maxUpdateNorm != null ? `<dt>最大更新范数</dt><dd>${formatMetric(speciesConv.maxUpdateNorm)}</dd>` : ''}` : ''}
-        </dl>${radialTable(measured?.prediction?.radialDensityProfile)}<p>${escapeHtml(row.knownGap)}</p></details>`;
+        </dl>${boundaryAuditSummary(measured?.prediction?.boundaryAudit)}${radialTable(measured?.prediction?.radialDensityProfile)}<p>${escapeHtml(row.knownGap)}</p></details>`;
     }).join('')}</div>
     ${transferTable(catalog, run)}
     ${references.length ? `<details><summary>补充来源（${references.length}）· 不计分</summary>

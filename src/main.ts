@@ -8,6 +8,8 @@ import {
   DEFAULT,
   LAYOUT_NAMES,
   PROCESS_RECIPES,
+  STP_MOLAR_VOLUME_L,
+  STP_P_KPA,
   validateConfig,
   layerCount,
   loadingHeight,
@@ -20,6 +22,9 @@ import {
   type CalibrationResult,
   type Config,
   type GridResolution,
+  type InletAreaBasis,
+  type InletControlMode,
+  type InletVelocityTemperatureBasis,
   type SensorPoint,
   type Simulation,
   type SpeciesConvergenceMode,
@@ -76,6 +81,7 @@ import { generateEngineeringReportHtml } from './ui/report';
 import { StudiesPanel } from './ui/studies';
 import {
   carbonStatus,
+  inletVelocityOnModeSwitch,
   isSpeciesConvergenceFailed,
   parseSiteModel,
   speciesConvergenceShortStatus,
@@ -338,7 +344,7 @@ function geometryKey(config: Config, arr: ArrangementObject[]): string {
     sensorPositions(config), config.feltMesh, arr]);
 }
 
-const gasUnitFactors: Record<string, number> = { kPa: 1, Pa: 1000, Torr: 760 / 101.325, SLM: 1, sccm: 1000 };
+const gasUnitFactors: Record<string, number> = { kPa: 1, Pa: 1000, Torr: 760 / STP_P_KPA, SLM: 1, sccm: 1000 };
 
 function gasUnitFactor(key: string): number {
   const select = document.querySelector<HTMLSelectElement>('#' + key + '-unit');
@@ -357,6 +363,7 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
   config.sensorPoints = sensorPoints;
   config.mechanismYaml = mechanismYaml;
   for (const key of Object.keys(DEFAULT) as (keyof Config)[]) {
+    if (key === 'flow' || key === 'inletVelocityMs') continue;
     if (typeof DEFAULT[key] === 'boolean') {
       const input = form.elements.namedItem(key) as HTMLInputElement | null;
       if (input && input.type === 'checkbox') {
@@ -381,6 +388,34 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
       (config as unknown as Record<string, unknown>)[key] = Number((value / gasUnitFactor(key)).toPrecision(13));
     }
   }
+  const controlModeSel = form.elements.namedItem('inletControlMode') as HTMLSelectElement | null;
+  const controlMode: InletControlMode = (controlModeSel?.value ?? config.inletControlMode) === 'velocity' ? 'velocity' : 'flow';
+  config.inletControlMode = controlMode;
+  const tempBasisSel = form.elements.namedItem('inletVelocityTemperatureBasis') as HTMLSelectElement | null;
+  if (tempBasisSel?.value) {
+    config.inletVelocityTemperatureBasis = tempBasisSel.value as InletVelocityTemperatureBasis;
+  }
+  const areaBasisSel = form.elements.namedItem('inletAreaBasis') as HTMLSelectElement | null;
+  if (areaBasisSel?.value) {
+    config.inletAreaBasis = areaBasisSel.value as InletAreaBasis;
+  }
+  if (controlMode === 'velocity') {
+    config.flow = null;
+    const velInput = form.elements.namedItem('inletVelocityMs') as HTMLInputElement | null;
+    const velValue = velInput ? velInput.valueAsNumber : config.inletVelocityMs;
+    if (velValue == null || !Number.isFinite(velValue)) {
+      throw new Error('速度控制模式 (velocity) 必须提供 (0, 50] m/s 范围内的入口速度 inletVelocityMs');
+    }
+    config.inletVelocityMs = Number(velValue.toPrecision(13));
+  } else {
+    config.inletVelocityMs = null;
+    const flowInput = form.elements.namedItem('flow') as HTMLInputElement | null;
+    const flowValue = flowInput ? flowInput.valueAsNumber : config.flow;
+    if (flowValue == null || !Number.isFinite(flowValue)) {
+      throw new Error('流量控制模式 (flow) 必须提供 0.1–100 SLM 的标准流量');
+    }
+    config.flow = Number((flowValue / gasUnitFactor('flow')).toPrecision(13));
+  }
   return validateConfig(config);
 }
 
@@ -399,7 +434,11 @@ function setForm(config: Config): void {
     if (input instanceof HTMLInputElement && input.type === 'checkbox') {
       input.checked = Boolean(value);
     } else {
-      input.value = typeof value === 'number' ? String(Number((value * gasUnitFactor(key)).toPrecision(13))) : String(value);
+      input.value = value == null
+        ? ''
+        : typeof value === 'number'
+          ? String(Number((value * gasUnitFactor(key)).toPrecision(13)))
+          : String(value);
     }
   }
   document.querySelectorAll<HTMLButtonElement>('[data-layout]').forEach(btn => {
@@ -420,8 +459,29 @@ function setFieldEnabled(form: HTMLFormElement, name: keyof Config, enabled: boo
   }
 }
 
+function syncInletControlFields(form: HTMLFormElement, controlMode: InletControlMode): void {
+  const isVelocity = controlMode === 'velocity';
+  setFieldEnabled(form, 'flow', !isVelocity, true);
+  setFieldEnabled(form, 'inletVelocityMs', isVelocity, true);
+  setFieldEnabled(form, 'inletVelocityTemperatureBasis', isVelocity, true);
+  setFieldEnabled(form, 'inletAreaBasis', isVelocity, true);
+  const basisFields = document.querySelector<HTMLElement>('#inlet-velocity-basis-fields');
+  if (basisFields) basisFields.hidden = !isVelocity;
+  const flowUnit = document.querySelector<HTMLSelectElement>('#flow-unit');
+  if (flowUnit) flowUnit.disabled = isVelocity;
+  const flowUnitWrap = document.querySelector<HTMLElement>('#flow-unit-wrap');
+  if (flowUnitWrap) flowUnitWrap.classList.toggle('inactive', isVelocity);
+  const hint = document.querySelector<HTMLElement>('#inlet-control-hint');
+  if (hint) {
+    hint.textContent = isVelocity
+      ? '给定入口速度模式（与标准总流量 SLM 互斥，仅支持 Python FVM 双向耦合且不含工艺时间表）；基准 SLM 仍按 273.15 K / 101.325 kPa 折算。'
+      : '标准总流量 SLM（273.15 K / 101.325 kPa）；流量与入口速度互斥，不可同时强制指定。';
+  }
+}
+
 function updateFieldAvailability(config: Config): void {
   const form = element<HTMLFormElement>('#config-form');
+  syncInletControlFields(form, config.inletControlMode);
   const isInd = config.heatingMode === 'induction';
   const isEcvi = config.heatingMode === 'ecvi';
   setFieldEnabled(form, 'coilFrequency', isInd, true);
@@ -587,19 +647,28 @@ function updateLabels(config: Config): void {
   const feltVolumeL = feltVolumeCm3 / 1000;
   const feltMassKg = (feltVolumeCm3 * config.initialDensity) / 1000;
   const carbonAtoms = config.gas === 'propane' ? 3 : config.gas === 'methane' ? 1 : 0;
-  const suppliedCarbonKg = (config.flow * (config.fraction / 100) * 60 * config.hours / 22.414) * carbonAtoms * 12.011 / 1000;
-  const poreCapacityKg = Math.max(0.01, feltVolumeCm3 * Math.max(0.05, 1 - config.initialDensity / config.fiberDensity) * config.pyrocarbonDensity / 1000);
-  const supplyRatio = suppliedCarbonKg / poreCapacityKg;
-  const supplyNote = carbonAtoms > 0 && config.fraction > 0 && config.hours > 0
-    ? supplyRatio < 0.25
+  const supplyNote = (() => {
+    if (config.inletControlMode === 'velocity' || config.flow == null) {
+      return config.inletVelocityMs != null
+        ? ` · 定速 ${config.inletVelocityMs} m/s（供碳按网格入口折算）`
+        : '';
+    }
+    if (carbonAtoms <= 0 || config.fraction <= 0 || config.hours <= 0) return '';
+    const suppliedCarbonKg = (config.flow * (config.fraction / 100) * 60 * config.hours / STP_MOLAR_VOLUME_L) * carbonAtoms * 12.011 / 1000;
+    const poreCapacityKg = Math.max(0.01, feltVolumeCm3 * Math.max(0.05, 1 - config.initialDensity / config.fiberDensity) * config.pyrocarbonDensity / 1000);
+    const supplyRatio = suppliedCarbonKg / poreCapacityKg;
+    return supplyRatio < 0.25
       ? ` · 供碳 ${suppliedCarbonKg.toFixed(1)} kg（偏低，易仅局部增密）`
-      : ` · 供碳 ${suppliedCarbonKg.toFixed(1)} kg`
-    : '';
+      : ` · 供碳 ${suppliedCarbonKg.toFixed(1)} kg`;
+  })();
   element('#loading-summary').textContent = `装填高 ${loadH} mm (${((loadH / config.height) * 100).toFixed(0)}%) · 体积 ${feltVolumeL.toFixed(1)} L · 初重 ${feltMassKg.toFixed(2)} kg${supplyNote}`;
 
   const summaryStrip = document.querySelector<HTMLElement>('#config-summary-strip');
   if (summaryStrip) {
-    summaryStrip.innerHTML = `<span>${escapeHtml(LAYOUT_NAMES[config.layout])} · ${layers}层</span><span>${config.temperature}°C · ${config.pressure}kPa</span><span>${config.flow} SLM · ${config.hours}h</span>`;
+    const inletTag = config.inletControlMode === 'velocity' || config.flow == null
+      ? `${config.inletVelocityMs ?? '—'} m/s`
+      : `${config.flow} SLM`;
+    summaryStrip.innerHTML = `<span>${escapeHtml(LAYOUT_NAMES[config.layout])} · ${layers}层</span><span>${config.temperature}°C · ${config.pressure}kPa</span><span>${escapeHtml(inletTag)} · ${config.hours}h</span>`;
   }
 
   element('#timeline-end').textContent = `${config.hours} h`;
@@ -607,6 +676,7 @@ function updateLabels(config: Config): void {
   const customPhysics = config.feltMesh.length || config.mechanismYaml || config.radiationMode === 'surface'
     || config.couplingMode === 'two-scale' || config.poreDiameterLogStd > 0
     || config.hydrogenSiteSaturation || config.textureDensityCoupling
+    || config.inletControlMode === 'velocity'
     || [config.diffusivityAxial, config.diffusivityRadial, config.permeabilityRadial, config.permeabilityAxial].some(factor => factor !== 1);
   const inWindow = config.schedule.length === 0 && !customPhysics && config.gas === 'methane' && config.heatingMode === 'resistance'
     && config.temperature >= 1070 && config.temperature <= 1100 && config.pressure >= 20 && config.pressure <= 30
@@ -621,7 +691,9 @@ function updateLabels(config: Config): void {
   hoursInput.disabled = config.schedule.length > 0;
   if (hoursInput.disabled) hoursInput.value = String(config.hours);
   else manualHoldHours = config.hours;
-  element<HTMLButtonElement>('#add-process-segment').disabled = config.schedule.length >= 8;
+  const addSegmentBtn = element<HTMLButtonElement>('#add-process-segment');
+  addSegmentBtn.disabled = config.schedule.length >= 8 || config.inletControlMode === 'velocity';
+  addSegmentBtn.title = config.inletControlMode === 'velocity' ? '给定入口速度模式暂不支持工艺时间表' : '';
 }
 
 function updateLegend(): void {
@@ -699,8 +771,11 @@ function updateDiagnosticsStrip(): void {
           : result?.validation
             ? ' · 未标定，定量仅趋势'
             : '';
-      convEl.textContent = `${base}${ecviSuffix}${validationTag}`;
-      if (result?.validation?.accuracyStatement) convEl.title = result.validation.accuracyStatement;
+      const boundaryWarnings = d.boundaryAudit?.warnings ?? [];
+      const boundaryTag = boundaryWarnings.length ? ` · 边界提示 ${boundaryWarnings.length} 项` : '';
+      convEl.textContent = `${base}${ecviSuffix}${boundaryTag}${validationTag}`;
+      const titleParts = [result?.validation?.accuracyStatement, ...boundaryWarnings].filter(Boolean);
+      if (titleParts.length) convEl.title = titleParts.join('\n');
       convEl.classList.toggle('is-ok', !anyFailed);
       convEl.classList.toggle('is-warn', anyFailed);
     } else {
@@ -1148,6 +1223,23 @@ function applyConfigState(
 
 function onFormChanged(ev?: Event): void {
   if (ev?.target instanceof HTMLElement && ev.target.id === 'process-recipe') return;
+  if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'inletControlMode') {
+    const form = element<HTMLFormElement>('#config-form');
+    const nextMode: InletControlMode = ev.target.value === 'velocity' ? 'velocity' : 'flow';
+    syncInletControlFields(form, nextMode);
+    if (nextMode === 'velocity') {
+      const velInput = form.elements.namedItem('inletVelocityMs') as HTMLInputElement | null;
+      if (velInput) {
+        const prefill = inletVelocityOnModeSwitch(nextMode, velInput.valueAsNumber);
+        if (prefill != null) velInput.value = String(prefill);
+      }
+    } else {
+      const flowInput = form.elements.namedItem('flow') as HTMLInputElement | null;
+      if (flowInput && !Number.isFinite(flowInput.valueAsNumber)) {
+        flowInput.value = String(Number((DEFAULT.flow * gasUnitFactor('flow')).toPrecision(13)));
+      }
+    }
+  }
   if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'speciesConvergenceMode') {
     const form = element<HTMLFormElement>('#config-form');
     const nextMode: SpeciesConvergenceMode = ev.target.value === 'adaptive' ? 'adaptive' : 'fixed';
@@ -2138,10 +2230,13 @@ element('#remove-stl').addEventListener('click', () => {
 element('#add-process-segment').addEventListener('click', () => {
   try {
     const config = readConfig();
+    if (config.inletControlMode === 'velocity' || config.flow == null) {
+      return toast('给定入口速度模式暂不支持多段工艺时间表，请先切换为标准流量模式。');
+    }
     const previous = config.schedule.at(-1);
     const hours = config.schedule.length ? Math.min(10, 500 - config.hours) : config.hours || 10;
     if (hours < 0.01) return toast('工艺时间表总时长已达到 500 h。');
-    const { pressure, flow, temperature } = previous ?? config;
+    const { pressure, flow, temperature } = previous ?? { pressure: config.pressure, flow: config.flow, temperature: config.temperature };
     config.schedule.push({ hours, pressure, flow, temperature, ramp: false, flip: false, stripDepthMm: 0 });
     const scheduled = validateConfig(config);
     window.clearTimeout(formInputTimer);
