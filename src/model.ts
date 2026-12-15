@@ -23,6 +23,8 @@ export type FiberOrientation = 'isotropic' | 'planar-xy' | 'axial-y' | 'cylindri
 export type RadiationModel = 'auto' | 'p1' | 'surface' | 'fvDOM';
 export type TurbulenceModel = 'laminar' | 'kOmegaSST';
 export type GridResolution = 'fast' | 'standard' | 'fine';
+// Preserve the saved boolean modes: false = nominal, true = feed hydrogen.
+export type SiteSaturation = boolean | 'local';
 export type KineticScaleSource = 'nominal' | 'manual' | 'calibrated' | 'multi-calibrated';
 export type SpeciesView = 'c1' | 'c2' | 'c3' | 'c4' | 'c5';
 
@@ -129,7 +131,7 @@ export interface Config {
   wallInsulationU: number;
   includeReactionEnthalpy: boolean;
   textureDensityCoupling: boolean;
-  hydrogenSiteSaturation: boolean;
+  hydrogenSiteSaturation: SiteSaturation;
   adaptiveTimeStepping: boolean;
   macroSteps: number;
   gridResolution: GridResolution;
@@ -785,7 +787,7 @@ export function validateConfig(value: unknown): Config {
   }
   if (typeof config.em3dEnabled !== 'boolean' || typeof config.computeMechanics !== 'boolean'
     || typeof config.includeReactionEnthalpy !== 'boolean' || typeof config.textureDensityCoupling !== 'boolean'
-    || typeof config.hydrogenSiteSaturation !== 'boolean'
+    || (typeof config.hydrogenSiteSaturation !== 'boolean' && config.hydrogenSiteSaturation !== 'local')
     || typeof config.adaptiveTimeStepping !== 'boolean') {
     throw new Error('三维电磁、热-力学和 P0 物理开关必须为布尔值');
   }

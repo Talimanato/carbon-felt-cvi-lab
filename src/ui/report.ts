@@ -157,7 +157,9 @@ export function generateEngineeringReportHtml(
       ? '准稳态气相与热流场按耦合步更新，增密按子步积分。导出体素场从求解网格重采样。'
       : '离线核采用降阶模型，密度和流场用于工艺趋势分析。'}</li>
     <li>闭口阈值为体积分数 0.06。表观动力学以当前标定状态和文献覆盖范围解释。</li>
-    ${cfg.hydrogenSiteSaturation ? '<li>氢气双位点饱和试验模型：使用 Li 径向数据开发，未独立验证。入口 H₂/CH₄ 超过 0.5 时位点比例不再增加。</li>' : ''}
+    ${cfg.hydrogenSiteSaturation === 'local'
+      ? '<li>局部温氢饱和试算：含反应生成氢，使用 Li、Tang 等文献数据开发，未独立验证。</li>'
+      : cfg.hydrogenSiteSaturation ? '<li>入口氢双位点试算：使用 Li 径向数据开发，未独立验证。入口 H₂/CH₄ 超过 0.5 时位点比例不再增加。</li>' : ''}
     ${cfg.textureDensityCoupling ? '<li>局部织构决定新增热解碳的体积，历史沉积按各步织构累积。</li>' : ''}
     ${cfg.mechanismYaml ? '<li>气相反应由导入的 Cantera YAML 计算，表面沉积沿用内置模型。</li>' : ''}
     ${cfg.radiationMode === 'surface' ? '<li>面对面辐射采用透明气体、漫灰表面与恒温炉壁。</li>' : ''}

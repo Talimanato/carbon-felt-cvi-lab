@@ -418,7 +418,9 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
         window_issues.append("两尺度模型固定反应器气场，需验证增密反馈及平板厚度方向剖面。")
     if config.poreDiameterLogStd:
         window_issues.append("双孔径扩散需要孔径分布测量和独立增密实验验证。")
-    if config.hydrogenSiteSaturation:
+    if config.hydrogenSiteSaturation == "local":
+        window_issues.append("局部温氢饱和模型以 Li、Tang 等数据开发，含反应生成的氢气。温度修正仅在 1343–1398 K 内变化，未经独立验证。")
+    elif config.hydrogenSiteSaturation:
         window_issues.append("氢气双位点模型使用 Li 径向数据开发，不是独立验证；入口 H₂/CH₄ 超过 0.5 时位点比例不再增加。")
     elif config.textureDensityCoupling:
         window_issues.append("局部织构与热解碳密度的关系需独立测量。")

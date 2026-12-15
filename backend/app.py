@@ -38,6 +38,7 @@ from .cvi_sim.auth import (
     user_max_concurrent_jobs,
 )
 from .cvi_sim.benchmarks import BenchmarkRunRequest, CONTEXTUAL_PAPER_DATA, QUANTITATIVE_BENCHMARKS, run_quantitative_benchmarks
+from .cvi_sim.li2008 import SOURCE as LI2008_SOURCE
 from .cvi_sim.calibration import LITERATURE_ENVELOPES, CalibrationRequest, MultiCalibrationRequest, fit_kinetic_scale, fit_multi_parameters
 from .cvi_sim.config import SimulationRequest, SweepRequest
 from .cvi_sim.digital_twin import PlcParseRequest, TwinReplayRequest, parse_plc_csv, replay_furnace_run
@@ -731,6 +732,7 @@ def literature_benchmarks() -> dict[str, Any]:
         "status": "ok",
         "benchmarks": LITERATURE_ENVELOPES,
         "quantitativeCases": QUANTITATIVE_BENCHMARKS,
+        "li2008Source": LI2008_SOURCE,
         "contextualPapers": CONTEXTUAL_PAPER_DATA,
         "note": "这些是文献包络/趋势基准和端点代理案例，不是完整原始数据复现；严格复现必须提供论文几何、工况和增重曲线并进行标定。",
     }

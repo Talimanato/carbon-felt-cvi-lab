@@ -73,7 +73,7 @@ import { icon, element, escapeHtml } from './ui/dom';
 import { renderApp } from './workbench';
 import { generateEngineeringReportHtml } from './ui/report';
 import { StudiesPanel } from './ui/studies';
-import { carbonStatus } from './ui/acceptance';
+import { carbonStatus, parseSiteModel } from './ui/acceptance';
 import { FurnaceCampaign } from './ui/furnace-campaign';
 import { FieldProbe } from './ui/field-probe';
 import { createVtu } from './field-data';
@@ -342,6 +342,9 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
   const form = element<HTMLFormElement>('#config-form');
   const data = new FormData(form);
   const config = { ...storedConfig, ...Object.fromEntries(data) } as Config;
+  if (data.has('hydrogenSiteSaturation')) {
+    config.hydrogenSiteSaturation = parseSiteModel(String(data.get('hydrogenSiteSaturation')));
+  }
   config.schedule = readSchedule(element('#process-segments'));
   config.feltMesh = storedConfig.feltMesh;
   config.sensorPoints = sensorPoints;
@@ -1130,7 +1133,7 @@ function applyConfigState(
 
 function onFormChanged(ev?: Event): void {
   if (ev?.target instanceof HTMLElement && ev.target.id === 'process-recipe') return;
-  if (ev?.target instanceof HTMLInputElement && ['kineticScale', 'surfaceActivationScale',
+  if ((ev?.target instanceof HTMLInputElement || ev?.target instanceof HTMLSelectElement) && ['kineticScale', 'surfaceActivationScale',
     'hydrogenInhibitionScale', 'diffusivityAxial', 'poreDiameterLogStd', 'pyrocarbonDensity',
     'textureDensityCoupling', 'hydrogenSiteSaturation'].includes(ev.target.name)) {
     const provenance = element<HTMLFormElement>('#config-form').elements.namedItem('kineticScaleSource') as HTMLInputElement | null;

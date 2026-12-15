@@ -1,5 +1,6 @@
 import { LAYOUT_NAMES, PROCESS_RECIPES, type Config, type Layout } from './model';
 import { element, escapeHtml, icon } from './ui/dom';
+import { siteModelOptions } from './ui/acceptance';
 
 function numeric(
   config: Config,
@@ -318,9 +319,11 @@ function solverControls(config: Config): string {
     </div>
     <div class="study-actions">
       <label class="checkbox-inline"><input type="checkbox" name="textureDensityCoupling" ${config.textureDensityCoupling ? 'checked' : ''} /> 热解碳织构-密度耦合</label>
-      <label class="checkbox-inline"><input type="checkbox" name="hydrogenSiteSaturation" ${config.hydrogenSiteSaturation ? 'checked' : ''} /> 氢气双位点饱和（试验）</label>
     </div>
-    <p class="field-hint">以上模型最多选一项。双位点模型仅对甲烷加氢进料生效，使用 Li 径向数据开发，未经独立验证。</p>
+    <label class="field"><span>乙烯表面反应</span>
+      <select name="hydrogenSiteSaturation">${siteModelOptions(config.hydrogenSiteSaturation)}</select>
+    </label>
+    <p class="field-hint">两种试算仅支持内置甲烷机理，不叠加织构耦合。局部模型也计入反应生成的氢气。文献数据参与开发，未经独立验证。</p>
     ${select(config, 'FVM 辐射模式', 'radiationMode', [['default', '随求解维度自动'], ['surface', '面对面辐射 (3D)']])}
     <input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/><input type="hidden" name="kineticScaleModelVersion" value="${config.kineticScaleModelVersion}"/>`;
 

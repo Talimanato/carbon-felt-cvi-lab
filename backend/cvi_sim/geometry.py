@@ -140,9 +140,14 @@ def _3d_dimensions(resolution: str) -> tuple[int, int, int]:
 def build_axisymmetric_grid(
     config: Config,
     arrangement: Optional[list[ArrangementObject]] = None,
+    *,
+    bare_dimensions: tuple[int, int] | None = None,
 ) -> CylindricalGrid:
     objects = arrangement if arrangement is not None else generate_arrangement(config)
-    nr, ny = _rz_dimensions(config.gridResolution)
+    # Reference grids contain only the supplied specimens and seals, not
+    # the furnace heater or distributor defaults. Align faces to the gap.
+    bare = bare_dimensions is not None
+    nr, ny = bare_dimensions or _rz_dimensions(config.gridResolution)
     r_furnace = config.diameter / 2000.0
     height = config.height / 1000.0
     dr = r_furnace / nr
@@ -248,7 +253,7 @@ def build_axisymmetric_grid(
 
     # Mode-specific furnace hardware
     load_h_m = loading_height(config) / 1000.0
-    if config.heatingMode == "resistance":
+    if not bare and config.heatingMode == "resistance":
         heaters = [item for item in objects if item.role == "heater"]
         if heaters:
             centered_annulus = next((h for h in heaters if h.shape == "annulus" and math.hypot(h.x, h.z) <= 1.0), None)
@@ -268,7 +273,7 @@ def build_axisymmetric_grid(
         heater_mask = y_mask[:, None] & (np.arange(nr)[None, :] == ir_h) & (region != POROUS)
         region[heater_mask] = HEATER
         solid_frac[heater_mask] = 1.0
-    elif config.heatingMode == "induction":
+    elif not bare and config.heatingMode == "induction":
         # Graphite susceptor sleeve near inner wall, outside the load
         r_sus_in = max(r_load_m + max(dr, min(0.008, 0.12 * r_furnace)), r_furnace - max(3.0 * dr, min(0.026, 0.32 * r_furnace)))
         r_sus_out = min(r_furnace - dr * 0.4, r_sus_in + max(dr * 1.5, min(0.014, 0.20 * r_furnace)))
@@ -280,7 +285,7 @@ def build_axisymmetric_grid(
         sus_mask = sus_y_mask[:, None] & sus_r_mask[None, :] & (region != POROUS)
         region[sus_mask] = SUSCEPTOR
         solid_frac[sus_mask] = 1.0
-    elif config.heatingMode == "ecvi":
+    elif not bare and config.heatingMode == "ecvi":
         # Top and bottom graphite contact electrodes clamping the felt stack cleanly outside porous rows
         porous_rows = np.where(np.any(region == POROUS, axis=1))[0]
         if len(porous_rows) > 0:
@@ -352,13 +357,13 @@ def build_axisymmetric_grid(
         y_dist = max(-height / 2.0 + 2.5 * dy, -load_h_m / 2.0 - config.thickness / 2000.0 - 0.04 * height)
         iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
         dist_mask = (np.arange(nr) < int(0.86 * nr)) & (region[iy_dist] == GAS)
-        region[iy_dist, dist_mask] = DISTRIBUTOR
     else:  # 'top'
         inlet_mask[-1, inlet_nozzle_r] = True
         outlet_mask[0, outlet_nozzle_r] = True
         y_dist = min(height / 2.0 - 2.5 * dy, load_h_m / 2.0 + config.thickness / 2000.0 + 0.04 * height)
         iy_dist = int(np.clip(np.argmin(np.abs(y_centers - y_dist)), 2, ny - 3))
         dist_mask = (np.arange(nr) < int(0.86 * nr)) & (region[iy_dist] == GAS)
+    if not bare:
         region[iy_dist, dist_mask] = DISTRIBUTOR
 
     inlet_area = float(np.sum(area_y[0 if config.route == "bottom" else -1, inlet_nozzle_r]))
@@ -388,6 +393,93 @@ def build_axisymmetric_grid(
         layer_thickness_m=config.thickness / 1000.0,
         r_load_m=r_load_m,
     )
+
+
+def _matches_generated_layout(config: Config, objects: list[ArrangementObject]) -> bool:
+    # The solver passes even generated arrangements explicitly. Compare the whole
+    # assembly, not IDs alone: an edited piece or fixture makes it a custom case.
+    # Browser-generated post/heater coordinates can differ by a few ulps.
+    expected = generate_arrangement(config)
+    if len(objects) != len(expected):
+        return False
+    by_id = {item.id: item for item in objects}
+    for item in expected:
+        actual = by_id.get(item.id)
+        if actual is None:
+            return False
+        for key, value in item:
+            if key == "label":
+                continue  # Renaming a component must not change its discretization.
+            other = getattr(actual, key)
+            if isinstance(value, float) and isinstance(other, float):
+                if not math.isclose(value, other, rel_tol=0.0, abs_tol=1e-9):
+                    return False
+            elif value != other:
+                return False
+    return True
+
+
+def _interval_overlap(faces: np.ndarray, center: float, size: float) -> np.ndarray:
+    return np.diff(np.clip(faces, center - size / 2, center + size / 2))
+
+
+def _disk_cell_areas(radius: float, x_faces: np.ndarray, z_faces: np.ndarray) -> np.ndarray:
+    """Exact disk/rectangle intersections from signed areas at the cell corners."""
+    x = np.minimum(np.abs(x_faces), radius)
+    z = np.minimum(np.abs(z_faces[:, None]), radius)
+
+    def strip(u: np.ndarray) -> np.ndarray:
+        # Integral of sqrt(radius² - t²) from 0 to u.
+        return 0.5 * (u * np.sqrt((radius - u) * (radius + u)) + radius**2 * np.arcsin(u / radius))
+
+    # If (x,z) is outside the disk, the two strips cover the entire
+    # quadrant. Their intersection is the part inside [0,x] × [0,z].
+    area = np.where(x**2 + z**2 <= radius**2, x * z, strip(x) + strip(z) - math.pi * radius**2 / 4)
+    signed = area * np.sign(x_faces) * np.sign(z_faces[:, None])
+    return np.diff(np.diff(signed, axis=0), axis=1)
+
+
+def _merge_thin_wall_cuts(
+    area: np.ndarray, radius: float, x_faces: np.ndarray, z_faces: np.ndarray,
+) -> np.ndarray:
+    """Keep a sub-cell wall on its mid-surface, not two apparent radial layers."""
+    dx, dz = x_faces[1] - x_faces[0], z_faces[1] - z_faces[0]
+    x = np.abs(x_faces[:-1] + dx / 2)
+    z = np.abs(z_faces[:-1, None] + dz / 2)
+    nearest = np.hypot(np.maximum(x - dx / 2, 0), np.maximum(z - dz / 2, 0))
+    farthest = np.hypot(x + dx / 2, z + dz / 2)
+    wall = (nearest <= radius) & (radius <= farthest)
+
+    def face_sum(field: np.ndarray) -> np.ndarray:
+        p = np.pad(field, 1)
+        return p[1:-1, :-2] + p[1:-1, 2:] + p[:-2, 1:-1] + p[2:, 1:-1]
+
+    # Split each fringe cell evenly among face-adjacent wall cells. Only
+    # transfer shares that fit, leaving rejected area in its original cell.
+    neighbors = face_sum(wall.astype(float))
+    share = np.where(wall, 0.0, np.maximum(area, 0.0) / np.maximum(neighbors, 1))
+    incoming = face_sum(share)
+    accept = wall & (area + incoming <= dx * dz)
+    return area + incoming * accept - share * face_sum(accept.astype(float))
+
+
+def _felt_layer_area(items: list[ArrangementObject], x_faces: np.ndarray, z_faces: np.ndarray) -> np.ndarray:
+    """Sum disjoint built-in pieces before rejecting slivers of a cell."""
+    area = np.zeros((len(z_faces) - 1, len(x_faces) - 1))
+    for item in items:
+        if item.shape == "box":
+            width = _interval_overlap(x_faces, item.x, item.width)
+            depth = _interval_overlap(z_faces, item.z, item.depth)
+            area += depth[:, None] * width
+        else:
+            area += _disk_cell_areas(item.diameter / 2, x_faces, z_faces)
+            if item.innerDiameter:
+                area -= _disk_cell_areas(item.innerDiameter / 2, x_faces, z_faces)
+                thickness = (item.diameter - item.innerDiameter) / 2
+                if len(items) == 1 and thickness < min(x_faces[1] - x_faces[0], z_faces[1] - z_faces[0]):
+                    mid_radius = (item.diameter + item.innerDiameter) / 4
+                    area = _merge_thin_wall_cuts(area, mid_radius, x_faces, z_faces)
+    return area
 
 
 def _horizontal_mask_3d(
@@ -511,8 +603,25 @@ def build_3d_grid(
         porous_frac[p_mask] = occupancy[p_mask]
         region[p_mask] = POROUS
         owner_layer[p_mask] = 0
+    elif arrangement is None or _matches_generated_layout(config, objects):
+        x_faces_mm = (np.arange(nx + 1) - nx / 2) * dx_mm
+        dz_mm = config.diameter / nz
+        z_faces_mm = (np.arange(nz + 1) - nz / 2) * dz_mm
+        for layer_idx, y in enumerate(layer_ys):
+            pieces = [item for item in porous_items if round(item.y, 3) == y]
+            first = pieces[0]  # Built-in pieces at a layer share the same axial extent.
+            depth = _interval_overlap(y_faces_mm, first.y, first.thickness or first.height)
+            area = _felt_layer_area(pieces, x_faces_mm, z_faces_mm)
+            frac = area[:, None, :] * depth[None, :, None] / (dx_mm * dy_mm * dz_mm)
+            # A cut cell gets a single material label. Ignore sub-percent slivers
+            # rather than turning nearly empty gas cells into felt.
+            p_mask = (frac > 0.01) & (region != OUTSIDE)
+            porous_frac[p_mask] = np.minimum(1.0, porous_frac[p_mask] + frac[p_mask])
+            region[p_mask] = POROUS
+            owner_layer[p_mask] = layer_idx
+        objects = [item for item in objects if item.role != "porous"]
 
-    # 2x2 subsampling in xz for smooth porous fractional occupancy
+    # Keep the existing point stencil for custom arrangements and hardware.
     sub_offsets = [-0.25 * dx_mm, 0.25 * dx_mm]
 
     # Solid blockers physically displace porous media when a coarse voxel

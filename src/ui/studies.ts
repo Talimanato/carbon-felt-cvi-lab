@@ -5,7 +5,7 @@ import { calculateBackgroundStudy, requestStudy } from '../simulation-client';
 import { downloadJson, escapeHtml } from './dom';
 import { ProductionPanels } from './production-panels';
 import { runHistory } from './run-history';
-import { auditSummary, validationTable, type Matrix } from './acceptance.ts';
+import { auditSummary, liBoundaries, parseSiteModel, siteModelOptions, validationTable, type Matrix } from './acceptance.ts';
 
 type Quantiles = { p2_5: number; p50: number; p97_5: number };
 type Uncertainty = {
@@ -191,9 +191,26 @@ export class StudiesPanel {
       </div>
       ${auditSummary(sim?.diagnostics?.numericalAudit)}
       <section class="benchmark-panel"><h3>文献基准 · 固定指标</h3>
-        <label class="checkbox-inline"><input type="checkbox" id="matrix-sites"
-          ${this.validation?.hydrogenSiteSaturation ? 'checked' : ''} ${this.validationRunning ? 'disabled' : ''} />
-          改用氢气双位点模型试算（不计入验收）</label>
+        <label class="toolbar-select">表面反应
+          <select id="matrix-sites" ${this.validationRunning ? 'disabled' : ''}>
+            ${siteModelOptions(this.validation?.hydrogenSiteSaturation)}
+          </select>
+        </label>
+        <p class="field-hint">仅名义模型的标准网格结果计入固定验收。</p>
+        <label><input id="matrix-transfer" type="checkbox" ${this.validation?.li2008Transfer ? 'checked' : ''}
+          ${this.validationRunning ? 'disabled' : ''}> 加跑 Li 2008 跨工况复核（另算 2 组，不计分）</label>
+        <div id="matrix-settings" ${this.validation?.li2008Transfer ? '' : 'hidden'}>
+        <label class="toolbar-select">加跑边界
+          <select id="matrix-boundary" ${this.validationRunning ? 'disabled' : ''}>
+            ${Object.entries(liBoundaries).map(([value, label]) => `<option value="${value}" ${value === (this.validation?.li2008Transfer?.boundary ?? 'proxy') ? 'selected' : ''}>${label}</option>`).join('')}
+          </select>
+        </label>
+        <label class="toolbar-select">加跑组分迭代
+          <select id="matrix-iterations" ${this.validationRunning ? 'disabled' : ''}>
+            ${[3, 8, 16].map(n => `<option value="${n}" ${n === (this.validation?.li2008Transfer?.minIterations ?? 3) ? 'selected' : ''}>${n === 3 ? '模型默认（3 或 8 次）' : `统一 ${n} 次`}</option>`).join('')}
+          </select>
+        </label>
+        </div>
         <div class="study-actions">
           <label class="toolbar-select">网格 <select id="validation-grid" ${this.validationRunning ? 'disabled' : ''}>
             ${[['fast', '快速'], ['standard', '标准'], ['fine', '精细']].map(([value, label]) => `<option value="${value}" ${value === (this.validationGrid ?? 'standard') ? 'selected' : ''}>${label}</option>`).join('')}
@@ -304,7 +321,11 @@ export class StudiesPanel {
     currentHost('#matrix-export')?.addEventListener('click', () => {
       if (!this.validation) return;
       const data = { gridResolution: this.validationGrid, macroSteps: 4, ...this.validation };
-      downloadJson(`cvi-benchmark-${data.hydrogenSiteSaturation ? 'experimental-' : ''}${this.validationGrid}-${new Date().toISOString().slice(0, 10)}.json`, data);
+      const variant = data.hydrogenSiteSaturation === 'local' ? 'local-' : data.hydrogenSiteSaturation ? 'feed-' : '';
+      downloadJson(`cvi-benchmark-${variant}${this.validationGrid}-${new Date().toISOString().slice(0, 10)}.json`, data);
+    });
+    currentHost('#matrix-transfer')?.addEventListener('change', event => {
+      currentHost('#matrix-settings')?.toggleAttribute('hidden', !(event.currentTarget as HTMLInputElement).checked);
     });
     currentHost('#matrix-run')?.addEventListener('click', async event => {
       if (this.validationRunning) return;
@@ -312,19 +333,29 @@ export class StudiesPanel {
       const button = event.currentTarget as HTMLButtonElement;
       button.disabled = true;
       const grid = host.querySelector<HTMLSelectElement>('#validation-grid')!.value;
-      const hydrogenSiteSaturation = host.querySelector<HTMLInputElement>('#matrix-sites')!.checked;
+      const hydrogenSiteSaturation = parseSiteModel(host.querySelector<HTMLSelectElement>('#matrix-sites')!.value);
+      const includeLi2008 = host.querySelector<HTMLInputElement>('#matrix-transfer')!.checked;
+      const li2008Boundary = host.querySelector<HTMLSelectElement>('#matrix-boundary')!.value;
+      const li2008MinIterations = Number(host.querySelector<HTMLSelectElement>('#matrix-iterations')!.value);
+      currentHost('#matrix-boundary')?.setAttribute('disabled', '');
+      currentHost('#matrix-iterations')?.setAttribute('disabled', '');
+      currentHost('#matrix-transfer')?.setAttribute('disabled', '');
       currentHost('#matrix-sites')?.setAttribute('disabled', '');
       currentHost('#validation-grid')?.setAttribute('disabled', '');
       const output = currentHost('#matrix-output');
       if (output) output.setAttribute('aria-busy', 'true');
-      showMessage(hydrogenSiteSaturation ? '正在试算氢气双位点模型。' : '正在计算文献基准，系数固定为名义值。');
+      showMessage(hydrogenSiteSaturation ? '正在试算表面反应模型，不计入固定验收。' : '正在计算文献基准，系数固定为名义值。');
       try {
         const catalog = this.catalog ?? await this.loadCatalog();
         if (!catalog) throw new Error('文献验证需要 Python FVM 后端。');
         const result = await requestStudy<Matrix>('/api/validation/run', {
           gridResolution: grid, macroSteps: 4, includeFlowSensitivity: false, hydrogenSiteSaturation,
+          includeLi2008, li2008Boundary, li2008MinIterations,
         });
-        if (hydrogenSiteSaturation && !result.hydrogenSiteSaturation) throw new Error('请更新 Python FVM 后端后再试算双位点模型。');
+        if (hydrogenSiteSaturation !== (result.hydrogenSiteSaturation ?? false)) throw new Error('后端模型不匹配，请更新 Python FVM 服务。');
+        if (includeLi2008 && !result.li2008Transfer) throw new Error('后端未返回 Li 2008 结果，请更新 Python FVM 服务。');
+        if (includeLi2008 && (result.li2008Transfer?.boundary !== li2008Boundary
+          || result.li2008Transfer?.minIterations !== li2008MinIterations)) throw new Error('Li 2008 对照设置不匹配，请更新 Python FVM 服务。');
         this.validation = result;
         this.validationGrid = grid;
         const liveOutput = currentHost('#matrix-output');
@@ -338,6 +369,9 @@ export class StudiesPanel {
         button.disabled = false;
         currentHost('#matrix-run')?.removeAttribute('disabled');
         currentHost('#matrix-sites')?.removeAttribute('disabled');
+        currentHost('#matrix-transfer')?.removeAttribute('disabled');
+        currentHost('#matrix-boundary')?.removeAttribute('disabled');
+        currentHost('#matrix-iterations')?.removeAttribute('disabled');
         currentHost('#validation-grid')?.removeAttribute('disabled');
         output?.removeAttribute('aria-busy');
       }

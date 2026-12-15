@@ -6,6 +6,9 @@ test('experimental site saturation is opt-in, exclusive and needs the coupled me
   const cfg = { ...DEFAULT, hydrogenSiteSaturation: true };
   assert.equal(validateConfig({}).hydrogenSiteSaturation, false);
   assert.equal(validateConfig(cfg).hydrogenSiteSaturation, true);
+  assert.equal(validateConfig({ ...cfg, hydrogenSiteSaturation: 'local' }).hydrogenSiteSaturation, 'local');
+  assert.throws(() => validateConfig({ ...cfg, hydrogenSiteSaturation: 'unsupported' }));
+  assert.throws(() => validateConfig({ ...cfg, hydrogenSiteSaturation: 'local', gas: 'propane' }), /甲烷/);
   assert.throws(() => validateConfig({ ...cfg, textureDensityCoupling: true }), /不能叠加/);
   assert.throws(() => validateConfig({ ...cfg, gas: 'propane' }), /甲烷/);
   assert.throws(() => validateConfig({ ...cfg, couplingMode: 'two-scale' }), /双向耦合/);

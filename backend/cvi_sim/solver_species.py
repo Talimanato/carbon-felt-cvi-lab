@@ -303,7 +303,15 @@ def _reaction_rates(
     else:
         f_ecvi = np.ones_like(T)
 
+    # The local saturation hypothesis reuses the methane activation temperature
+    # scale, not a measured adsorption energy. Freeze outside the study window.
+    saturation_scale = 1.0
+    if config.hydrogenSiteSaturation == "local":
+        saturation_scale = np.exp(
+            METHANE_SURFACE_ACTIVATION_EA / R_GAS * (1 / 1373.15 - 1 / np.clip(T, 1343, 1398))
+        )
     return {
+        "saturation_scale": saturation_scale,
         "k_g1": k_g1,
         "k_g1_surface": k_g1_surface,
         "k_g2": k_g2,
@@ -353,10 +361,38 @@ def _saturating_site_fraction(config: Config) -> float:
     Selected using the Li profiles, not an elementary reaction order.
     Freeze at the upper end of the development range for richer H2 feeds.
     """
-    if not config.hydrogenSiteSaturation or config.carrier != "hydrogen" or config.fraction <= 0:
+    if config.hydrogenSiteSaturation is not True or config.carrier != "hydrogen" or config.fraction <= 0:
         return 0.0
     ratio = min(0.5, (100.0 - config.fraction) / config.fraction)
     return ratio ** 3 / (ratio ** 3 + 0.2 ** 3)
+
+
+def _species_iterations(config: Config, mechanism: GasMechanism | None, requested: int) -> int:
+    if mechanism is not None or config.hydrogenSiteSaturation == "local" or _saturating_site_fraction(config):
+        return max(requested, 8)
+    return requested
+
+
+def _ethylene_factor(
+    config: Config, ethylene: np.ndarray, hydrogen: np.ndarray, temperature_scale: np.ndarray | float,
+) -> np.ndarray:
+    """Common linearization for gas removal, H2 production and solid uptake.
+
+    Experimental coefficients use mol/m³ concentrations and were selected on
+    the development suite, not inferred independently from adsorption data.
+    """
+    ratio = _ratio_inhibition(hydrogen, ethylene, 1.104 * config.hydrogenInhibitionScale)
+    if config.hydrogenSiteSaturation == "local":
+        # Reaction-generated hydrogen competes for the saturable sites even
+        # without feed hydrogen. Recompute both factors on every Picard pass.
+        fraction = 1.0 / (1.0 + 0.085 * hydrogen)
+        affinity = (2.5 + 19.0 * hydrogen) * temperature_scale
+    else:
+        fraction = _saturating_site_fraction(config)
+        if not fraction:
+            return ratio
+        affinity = 29.0
+    return (1.0 - fraction) * ratio + fraction / (1.0 + affinity * ethylene)
 
 
 def _surface_terms(
@@ -386,14 +422,7 @@ def _surface_terms(
         # Propane does not yet have a validated ratio-inhibition constant in this
         # reduced network; retain the former absolute-H2 engineering inhibition.
         i1 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
-    i2 = _ratio_inhibition(c4, c2, 1.104 * h_scale)
-    site_fraction = _saturating_site_fraction(config)
-    if site_fraction:
-        # Exploratory two-site fit to Li, not part of the published constants.
-        # Replace a fraction of the ratio-inhibited sites with saturable
-        # ethylene uptake c/(1+Kc), K in m³/mol. The same sink drives gas
-        # removal, deposition and H2 production in both spatial solvers.
-        i2 = (1.0 - site_fraction) * i2 + site_fraction / (1.0 + 29.0 * c2)
+    i2 = _ethylene_factor(config, c2, c4, kin["saturation_scale"])
     i5 = _ratio_inhibition(c4, c5, 3.269 * h_scale)
     i3 = _ratio_inhibition(c4, c3, 0.5887 * h_scale)
 
@@ -617,7 +646,7 @@ def solve_species_2d(
     def solve_with_mechanism(index, source, sink, inlet, _previous):
         return solve_scalar_2d(index, source, sink, inlet)
 
-    for _ in range(max(picard_iters, 8) if mechanism is not None or _saturating_site_fraction(config) else picard_iters):
+    for _ in range(_species_iterations(config, mechanism, picard_iters)):
         residuals.append({})
         # CRECK's detailed homogeneous methane mechanism does not reproduce the
         # strong added-H2 inhibition assumed by the old lumped gas-phase model.
@@ -885,7 +914,7 @@ def solve_species_3d(
     half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
     effectiveness = np.ones_like(grid.region, dtype=np.float64)
 
-    for _ in range(max(picard_iters, 8) if mechanism is not None or _saturating_site_fraction(config) else picard_iters):
+    for _ in range(_species_iterations(config, mechanism, picard_iters)):
         residuals.append({})
         i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4, c1)
         terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)

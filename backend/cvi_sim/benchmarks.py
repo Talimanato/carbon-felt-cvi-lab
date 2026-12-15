@@ -10,8 +10,10 @@ import os
 
 from pydantic import BaseModel, Field
 
+from . import li2008
 from .acceptance import fixed_scorecard
-from .config import ArrangementObject, Config
+from .config import ArrangementObject, Config, SiteSaturation
+from .geometry import CylindricalGrid, build_axisymmetric_grid
 from .solver_coupled import run_simulation
 
 RHO_PYC = 2.10
@@ -217,17 +219,20 @@ def _li2006_config(case_id: str) -> Config:
         h2_kpa = 4.0
     elif case_id.endswith("-h2-10kpa"):
         h2_kpa = 10.0
-    # The paper wording is "20 kPa CH4 with x kPa H2": methane partial pressure
-    # remains 20 kPa and hydrogen is additional, so total pressure is 20+x kPa.
-    total_pressure = 20.0 + h2_kpa
-    methane_fraction = 100.0 * 20.0 / total_pressure
+    # "20 kPa CH4 with x kPa H2": the hydrogen pressure is additional.
+    return _li_reactor_config(20.0, h2_kpa, 0.071)
+
+
+def _li_reactor_config(methane_kpa: float, h2_kpa: float, fiber_fraction: float) -> Config:
+    total_pressure = methane_kpa + h2_kpa
+    methane_fraction = 100.0 * methane_kpa / total_pressure
     return Config(
         diameter=50.0,
         height=50.0,
         layout="single",
         layers=1,
         thickness=40.0,
-        initialDensity=1.714 * 0.071,
+        initialDensity=1.714 * fiber_fraction,
         fiberDensity=1.714,
         # Zhang/Zhu/Hüttinger report initial A/V=33 mm^-1 for the 7.1% felt.
         # For non-overlapping cylindrical fibers A/V=2 phi/r, giving r≈4.3 μm
@@ -239,11 +244,8 @@ def _li2006_config(case_id: str) -> Config:
         fraction=methane_fraction,
         temperature=1095.0,
         pressure=total_pressure,
-        # Li/Norinaga/Deutschmann report an inlet velocity of 0.45 m/s for the
-        # same annular reactor. For R=25 mm / felt R=20 mm at 1368 K and 20 kPa
-        # this is about 0.752 SLM. Because methane remains 20 kPa and hydrogen is
-        # additional, preserving that hot inlet velocity requires scaling total
-        # standard flow by total pressure in the hydrogen-mixture cases.
+        # Historical CVI-7/1 proxy: convert 0.45 m/s over a nominal 20–25 mm
+        # hot annulus. This is not the area of the discretized inlet port.
         flow=0.752 * total_pressure / 20.0,
         heatingMode="resistance",
         solverMode="axisymmetric",
@@ -270,6 +272,11 @@ def _benchmark_arrangement(case_id: str, config: Config) -> list[ArrangementObje
         return li2006_arrangement(config)
     return benzinger_arrangement()
 
+
+_LI2006_GAP = (
+    "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。"
+    "历史代理按 Ø40 × 40 mm 毡和 5 mm 名义环隙折算供气，非 Fig. 5 实测尺寸，网格入口也非全环。"
+)
 
 QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
     {
@@ -334,7 +341,7 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
             {"radiusMm": 5.0, "densityGcm3": 1.85, "simulationDensityGcm3": 1.855},
             {"radiusMm": 15.0, "densityGcm3": 1.88, "simulationDensityGcm3": 1.885},
         ]},
-        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量按同反应器 0.45 m/s 入口速度换算为约 0.752 SLM；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
+        "knownGap": _LI2006_GAP + "20 kPa 总流量约 0.752 SLM。",
     },
     {
         "id": "li2006-felt-h2-4kpa",
@@ -346,7 +353,7 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
             {"radiusMm": 5.0, "densityGcm3": 1.84, "simulationDensityGcm3": 1.85},
             {"radiusMm": 15.0, "densityGcm3": 1.76, "simulationDensityGcm3": 1.82},
         ]},
-        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量按同反应器 0.45 m/s 入口速度换算为约 0.752 SLM；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
+        "knownGap": _LI2006_GAP + "24 kPa 总流量约 0.902 SLM。",
     },
     {
         "id": "li2006-felt-h2-10kpa",
@@ -358,21 +365,51 @@ QUANTITATIVE_BENCHMARKS: list[dict[str, Any]] = [
             {"radiusMm": 5.0, "densityGcm3": 1.55, "simulationDensityGcm3": 1.74},
             {"radiusMm": 15.0, "densityGcm3": 1.35, "simulationDensityGcm3": 1.60},
         ]},
-        "knownGap": "Fig. 7 只给出 120 h 径向密度分布曲线；目标孔隙率由开放实验点近似体积平均反推，不是论文表格真值。流量按同反应器 0.45 m/s 入口速度换算为约 0.752 SLM；几何按 Fig. 5 的 40 mm 直径×40 mm 高碳毡和外侧窄环隙重建。",
+        "knownGap": _LI2006_GAP + "30 kPa 总流量约 1.128 SLM。",
     },
 ]
 
 CONTEXTUAL_PAPER_DATA: list[dict[str, Any]] = [
     {
+        "id": "coindreau2005-cmt",
+        "paper": "Coindreau & Vignoles, Journal of Materials Research 20 (2005) 2328–2339",
+        "doi": "10.1557/JMR.2005.0311",
+        "manuscript": "https://hal.science/hal-00407500v1",
+        "sourceLocation": "§2.1、§4.1、Table 1",
+        "evidenceLevel": "journal-microstructure-only",
+        "conditions": {"process": "isothermal isobaric CVI", "material": "needled C/C"},
+        "observations": [
+            {"sample": "CC0", "densityKgM3": 470, "densityPlusMinusKgM3": 25,
+             "bulkPorosityPct": 73, "bulkPorosityPlusMinusPct": 1.5, "cmtPorosityPct": 71.0},
+            {"sample": "CC1", "densityKgM3": 770, "densityPlusMinusKgM3": 35,
+             "bulkPorosityPct": 58, "bulkPorosityPlusMinusPct": 2, "cmtPorosityPct": 49.2},
+            {"sample": "CC2", "densityKgM3": 1520, "densityPlusMinusKgM3": 45,
+             "bulkPorosityPct": 20, "bulkPorosityPlusMinusPct": 2.5, "cmtPorosityPct": 22.8,
+             "cmtOpenPorosityPct": 21.6},
+        ],
+        "use": "整体孔隙率由称重换算，局部 CMT 孔隙率来自图像分割。CC1、CC2 取样深度不同，不是同件时间序列。",
+    },
+    {
+        "id": "kim2021-industrial-icvi",
+        "paper": "Kim et al., Carbon 172 (2021) 174–188",
+        "doi": "10.1016/j.carbon.2020.10.001",
+        "sourceLocation": "Abstract",
+        "evidenceLevel": "journal-abstract-geometry-only",
+        "conditions": {"gas": "methane", "material": "non-crimp fabric and felt"},
+        "use": "工业炉的多层织物/毡预制体。摘要对照的是平均密度；空间演化是模拟，不能作为多件逐层实测。",
+    },
+    {
         "id": "zhang2002-cvi-felt-conditions",
         "paper": "Zhang, Hu & Hüttinger, Carbon 40 (2002) 2529–2545",
+        "doi": "10.1016/S0008-6223(02)00206-3",
         "evidenceLevel": "conditions-cross-check-only",
         "conditions": {"temperatureC": [1070.0, 1095.0], "methanePressureKPa": [5.0, 30.0], "fiberVolumeFractionPct": 7.1, "durationHours": [20.0, 120.0]},
         "use": "用于检查模型工况覆盖范围和内外致密化趋势；当前可访问摘要未提供足够端点数值，不能伪造定量真值。",
     },
     {
         "id": "zhang2006-surface-area-ratio",
-        "paper": "Zhang, Zhu & Hüttinger, ASTM 50 (2006) 107–114",
+        "paper": "Zhang, Zhu & Hüttinger, Advances in Science and Technology 50 (2006) 107–114",
+        "doi": "10.4028/www.scientific.net/AST.50.107",
         "evidenceLevel": "microstructure-cross-check-only",
         "conditions": {"temperatureC": 1095.0, "methanePressureKPa": 22.5, "fiberVolumeFractionPct": [7.1, 14.2], "surfaceAreaVolumeMmInv": [33.0, 71.0], "durationHours": [20.0, 120.0]},
         "use": "用于约束纤维半径/比表面积对渗流—沉积耦合的影响；摘要没有给出可审计的密度表，不能作为定量真值。",
@@ -383,9 +420,72 @@ CONTEXTUAL_PAPER_DATA: list[dict[str, Any]] = [
         "doi": "10.3390/coatings14060756",
         "evidenceLevel": "industrial-geometry-cross-check",
         "conditions": {"tubeOuterDiameterMm": 1185.0, "tubeInnerDiameterMm": 1130.0, "tubeHeightMm": 560.0, "reportedAverageDensityImprovementPct": 5.7, "reportedDensificationRateIncreasePct": 26.5},
-        "use": "用于核对工业炉分区、进气稳流和直立圆筒几何差距；不是碳毡端点增重真值。",
+        "use": "工业圆筒优化比例来自模拟。§2.3 图 4 的实验对照引用 Tang 2018，不是新增圆筒实测。",
+    },
+    # Keep these observations outside QUANTITATIVE_BENCHMARKS: the missing
+    # boundary conditions cannot be replaced by the default furnace or gas.
+    {
+        "id": "wang2021-needled-blocks",
+        "paper": "王梦千等，材料科学与工艺 29(4) (2021) 25–32",
+        "doi": "10.11951/j.issn.1005-0299.20200330",
+        "sourceLocation": "§1、§2.1 图 3–5 对应实验正文",
+        "evidenceLevel": "experimental-summary-only",
+        "conditions": {
+            "lengthMm": 150, "widthMm": 15, "initialDensityGcm3": 0.45,
+            "temperatureC": 1075, "durationHours": 120, "gas": "甲烷 92%、乙烷 5%、丙烷 3%（按 §1）",
+        },
+        "observations": [
+            {"figure": 3, "pressureKPa": 10, "residenceTimeS": 1, "thicknessMm": 16,
+             "meanDensityGcm3": 1.06, "openPorosityPct": 43.02, "axialDensityRangeGcm3": [0.81, 1.36]},
+            {"figure": 3, "pressureKPa": 10, "residenceTimeS": 1, "thicknessMm": 26,
+             "meanDensityGcm3": 0.91, "openPorosityPct": 51.61, "axialDensityRangeGcm3": [0.77, 1.08]},
+            {"figure": 4, "pressureKPa": 20, "residenceTimeS": 1, "thicknessMm": 16,
+             "meanDensityGcm3": 1.45, "openPorosityPct": 20.97, "axialDensityRangeGcm3": [1.40, 1.56]},
+            {"figure": 4, "pressureKPa": 20, "residenceTimeS": 1, "thicknessMm": 26,
+             "meanDensityGcm3": 1.43, "openPorosityPct": 22.33, "axialDensityRangeGcm3": [1.34, 1.55]},
+            {"figure": 5, "pressureKPa": 20, "residenceTimeS": 0.1, "thicknessMm": 16,
+             "meanDensityGcm3": 1.74, "openPorosityPct": 9.65, "axialDensityRangeGcm3": [1.71, 1.78]},
+            {"figure": 5, "pressureKPa": 20, "residenceTimeS": 0.1, "thicknessMm": 26,
+             "meanDensityGcm3": 1.72, "openPorosityPct": 10.87, "axialDensityRangeGcm3": [1.68, 1.74]},
+        ],
+        "use": "针刺长条试样，不是多层料架。需复原混合气和流道；开孔率不是总孔隙率，轴向范围不是逐点剖面。",
+    },
+    {
+        "id": "li2015-thermal-gradient",
+        "paper": "李艳等，无机材料学报 30(2) (2015) 153–158",
+        "doi": "10.15541/jim20140291",
+        "sourceLocation": "摘要及图 1 图注",
+        "evidenceLevel": "experimental-abstract-only",
+        "conditions": {"process": "整体毡 TG-CVI"},
+        "observations": [
+            {"sample": "A", "controlledWall": "outer", "densityGcm3": 0.64, "wallProfile": "两边高中间低"},
+            {"sample": "B", "controlledWall": "inner", "densityGcm3": 0.98, "wallProfile": "均匀"},
+        ],
+        "use": "内外壁分别控温的热梯度实验；未复原热边界，不能用默认等温圆筒评分。",
+    },
+    {
+        "id": "goujard2004-channel-stack",
+        "paper": "Goujard 等，专利公开 US20040071877A1",
+        "url": "https://patents.google.com/patent/US20040071877A1/en",
+        "sourceLocation": "[0103]、[0123]–[0133]，试验 1–5",
+        "evidenceLevel": "patent-reported-only",
+        "conditions": {
+            "layers": 23, "outerDiameterMm": 480, "innerDiameterMm": 260, "thicknessMm": 36,
+            "fiberVolumeFractionPct": 23, "gas": "甲烷/丙烷", "approxFlowLMin": 70, "approxExternalPressureMbar": 14,
+        },
+        "observations": [
+            {"test": 1, "mode": "forced", "durationHours": 200, "meanRelativeDensity": 1.44},
+            {"test": 2, "mode": "directed", "durationHours": 250, "meanRelativeDensity": 1.19},
+            {"test": 3, "mode": "spacer", "leakAreaCm2": 11, "durationHours": 250, "meanRelativeDensity": 1.47},
+            {"test": 4, "mode": "spacer", "leakAreaCm2": 3.6, "durationHours": 250, "meanRelativeDensity": 1.47},
+            {"test": 5, "mode": "preheater", "leakAreaCm2": 2.35, "durationHours": 250, "meanRelativeDensity": 1.48},
+        ],
+        "use": "23 层中心通道环片，超过内置 12 层上限；混合气和旁路工装不等价。原文平均相对密度不是逐层绝对密度。",
     },
 ]
+
+
+LiBoundary = Literal["proxy", "isothermal", "sealed-5mm", "sealed-2mm-fixed-flow", "sealed-2mm"]
 
 
 class BenchmarkRunRequest(BaseModel):
@@ -397,9 +497,12 @@ class BenchmarkRunRequest(BaseModel):
     includeHoldoutValidation: bool = True
     includeGridSensitivity: bool = False
     includeFlowSensitivity: bool = True
+    includeLi2008: bool = False
+    li2008Boundary: LiBoundary = "proxy"
+    li2008MinIterations: Literal[3, 8, 16] = 3
     hydrogenInhibitionScale: float = Field(default=1.0, ge=0.1, le=10.0)
     surfaceActivationScale: float = Field(default=1.0, ge=0.5, le=1.5)
-    hydrogenSiteSaturation: bool = False
+    hydrogenSiteSaturation: SiteSaturation = False
 
 
 def _sample_volume_m3(case_id: str) -> float:
@@ -492,7 +595,7 @@ def _evaluate_case_row(
     hydrogen_scale: float = 1.0,
     activation_scale: float = 1.0,
     methane_activation_scale: float = 1.0,
-    hydrogen_site_saturation: bool = False,
+    hydrogen_site_saturation: SiteSaturation = False,
 ) -> dict[str, Any]:
     meta = next(case for case in QUANTITATIVE_BENCHMARKS if case["id"] == case_id)
     config = _benchmark_config(case_id)
@@ -640,8 +743,73 @@ def _evaluate_rows(req: BenchmarkRunRequest, kinetic_scale: float, flow_multipli
     return rows, _mean_abs_error(rows)
 
 
+def _li2008_reactor(
+    config: Config, boundary: LiBoundary,
+) -> tuple[Config, list[ArrangementObject], CylindricalGrid | None]:
+    objects = li2006_arrangement(config)
+    if boundary == "proxy":
+        return config, objects, None
+    if boundary == "isothermal":
+        return config, objects, build_axisymmetric_grid(config, objects)
+    if boundary not in ("sealed-5mm", "sealed-2mm-fixed-flow", "sealed-2mm"):
+        raise ValueError("未知 Li 2008 边界对照")
+
+    # Li 2006 Fig. 5 shows only a narrow free-flow channel at the two
+    # ends. Hold the felt fixed; the gap is a sensitivity assumption.
+    felt, bottom, _ = objects
+    objects = [felt, bottom, bottom.model_copy(update={"id": "top-seal", "y": -bottom.y})]
+    radius_mm = 25 if boundary == "sealed-5mm" else 22
+    config = Config(**{**config.model_dump(), "diameter": 2 * radius_mm,
+                       "inletOpeningMm": radius_mm, "outletOpeningMm": radius_mm})
+    cells_per_mm = {"fast": 1, "standard": 2, "fine": 3}[config.gridResolution]
+    mesh = build_axisymmetric_grid(config, objects, bare_dimensions=(
+        radius_mm * cells_per_mm, round(config.height * cells_per_mm),
+    ))
+    if boundary != "sealed-2mm-fixed-flow":
+        # Convert the hot velocity over the actual open ring to standard L/min.
+        flow = (li2008.SOURCE["conditions"]["inletVelocityMS"] * mesh.inlet_area
+                * 60000 * config.pressure / 101.325 * 273.15 / (config.temperature + 273.15))
+        config = Config(**{**config.model_dump(), "flow": flow})
+    return config, objects, mesh
+
+
+def run_li2008_transfer(
+    grid: str, site_model: SiteSaturation, steps: int = 8, *,
+    boundary: LiBoundary = "proxy", min_iterations: int = 3,
+) -> dict:
+    """Separate forward solves: never feed these errors back into the shared fit."""
+    if steps not in (4, 8, 16):
+        raise ValueError("Li 2008 需要在 30 和 90 h 精确保存截面")
+    if min_iterations not in (3, 8, 16):
+        raise ValueError("Li 2008 组分迭代下限仅支持 3、8 或 16")
+    conditions = li2008.SOURCE["conditions"]
+    cases = []
+    for fiber_pct in li2008.CURVES:
+        base = _li_reactor_config(conditions["methanePressureKPa"], 0, fiber_pct / 100)
+        config = Config(**{
+            **base.model_dump(), "temperature": conditions["temperatureK"] - 273.15,
+            "gridResolution": grid, "macroSteps": steps, "hydrogenSiteSaturation": site_model,
+        })
+        config, objects, mesh = _li2008_reactor(config, boundary)
+        result = run_simulation(config, objects, isothermal_grid=mesh, species_iterations=min_iterations)
+        area = result["diagnostics"]["meshStats"]["inletAreaMm2"]
+        iterations = len(result["diagnostics"]["residualHistory"][-1]["species"])
+        # Compare all ports at the paper's hot reference state, not the
+        # actual cold-face velocity in the coupled furnace proxy.
+        hot_flow = config.flow / 60000 * 101.325 / config.pressure * conditions["temperatureK"] / 273.15
+        cases.append({**li2008.evaluate(result, fiber_pct), "flowSLM": config.flow,
+                      "inletAreaMm2": area, "hotEquivalentVelocityMS": hot_flow / (area * 1e-6),
+                      "speciesIterations": iterations,
+                      "initialDensityGcm3": config.initialDensity, "fiberRadiusUm": config.fiberRadiusUm})
+    return {"source": li2008.SOURCE, "gridResolution": grid, "macroSteps": steps,
+            "boundary": boundary, "minIterations": min_iterations,
+            "hydrogenSiteSaturation": site_model, "cases": cases}
+
 
 def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
+    nominal_scales = req.kineticScale == req.hydrogenInhibitionScale == req.surfaceActivationScale == 1.0
+    if req.includeLi2008 and (req.fitSharedScale or not nominal_scales):
+        raise ValueError("Li 2008 跨工况复核需关闭拟合并保持名义倍率")
     kinetic_scale = req.kineticScale
     scale_trials: list[dict[str, float]] = []
     if req.fitSharedScale and req.caseIds and len(req.caseIds) < 3:
@@ -789,7 +957,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
     scale_trials.sort(key=lambda trial: trial["kineticScale"])
     fixed_suite = (
         not req.fitSharedScale and req.gridResolution == "standard" and req.macroSteps == 4
-        and req.kineticScale == req.hydrogenInhibitionScale == req.surfaceActivationScale == 1.0
+        and nominal_scales
         and {row["id"] for row in rows} == {case["id"] for case in QUANTITATIVE_BENCHMARKS}
     )
     score = fixed_scorecard(rows, mean_abs) if fixed_suite else None
@@ -813,7 +981,13 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         "gridSensitivity": grid_sensitivity,
         "flowSensitivity": flow_sensitivity,
         "contextualPapers": CONTEXTUAL_PAPER_DATA,
+        "li2008Transfer": run_li2008_transfer(
+            req.gridResolution, req.hydrogenSiteSaturation,
+            boundary=req.li2008Boundary, min_iterations=req.li2008MinIterations,
+        ) if req.includeLi2008 else None,
         "interpretation": (
+            "局部温氢饱和模型用 Li 和 Tang 等文献数据开发，属于样本内试算，不计入固定验收或独立验证。"
+            if req.hydrogenSiteSaturation == "local" else
             "氢气双位点候选模型用 Li 径向数据开发，属于样本内试算，不计入固定验收或独立验证。"
             if req.hydrogenSiteSaturation else
             "这是跨论文/跨工况端点代理验证，不是严格原始数据复现；误差大时表示时间尺度、氢气抑制、流动穿透或几何边界仍有物理缺口。"

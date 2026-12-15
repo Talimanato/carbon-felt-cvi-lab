@@ -10,7 +10,7 @@ from backend.cvi_sim.benchmarks import BenchmarkRunRequest, run_quantitative_ben
 from backend.cvi_sim.config import Config
 from backend.cvi_sim.process import process_steps
 from backend.cvi_sim.solver_coupled import run_simulation
-from backend.cvi_sim.solver_species import _byproduct_carbon, _saturating_site_fraction
+from backend.cvi_sim.solver_species import _byproduct_carbon, _ethylene_factor, _saturating_site_fraction
 
 
 def test_missing_metrics_are_not_zero():
@@ -76,6 +76,22 @@ def test_saturating_sites_require_added_hydrogen_and_follow_feed_switch():
             Config(hydrogenSiteSaturation=True, **invalid)
 
 
+def test_local_saturation_uses_generated_hydrogen_and_temperature():
+    cfg = Config(fraction=100, hydrogenSiteSaturation="local")
+    ethylene = np.full(3, 0.2)
+    hydrogen = np.array([0., 1., 1.])
+    scale = np.array([1., 1., 2.])
+    factor = _ethylene_factor(cfg, ethylene, hydrogen, scale)
+    assert 1 > factor[0] > factor[1] > factor[2] > 0
+    # The feed model still reverts to the original ratio law on pure CH4.
+    baseline = _ethylene_factor(Config(fraction=100), ethylene, hydrogen, scale)
+    feed = _ethylene_factor(Config(fraction=100, hydrogenSiteSaturation=True), ethylene, hydrogen, scale)
+    np.testing.assert_array_equal(baseline, feed)
+    assert baseline[0] == 1
+    with pytest.raises(ValueError):
+        BenchmarkRunRequest(hydrogenSiteSaturation="unknown")
+
+
 def test_deposit_volume_survives_texture_change_and_flip(monkeypatch):
     densities = iter([1.7, 2.1])
     monkeypatch.setattr("backend.cvi_sim.solver_coupled.texture_coupled_pyrocarbon_density",
@@ -90,16 +106,19 @@ def test_deposit_volume_survives_texture_change_and_flip(monkeypatch):
     assert end["porosity"] == pytest.approx(start["porosity"] - 100 * filled, abs=1e-8)
 
 
-@pytest.mark.parametrize("experimental", [False, True])
+@pytest.mark.parametrize("experimental", [False, True, "local"])
 def test_seven_case_regression(monkeypatch, experimental):
     monkeypatch.setenv("CVI_BENCHMARK_SERIAL", "1")
     run = run_quantitative_benchmarks(BenchmarkRunRequest(
         includeFlowSensitivity=False, hydrogenSiteSaturation=experimental,
     ))
+    assert run["hydrogenSiteSaturation"] == experimental
     if experimental:
         assert run["scorecard"] is None
         metrics = run["developmentMetrics"]
         assert metrics["worstRadialRMSE"]["value"] <= 0.10
+        if experimental == "local":
+            assert metrics["worstRadialRMSE"]["value"] <= 0.05
     else:
         assert run["scorecard"]["protocol"] == "CVI-7/1"
         assert run["developmentMetrics"] is None
@@ -126,6 +145,8 @@ def test_seven_case_regression(monkeypatch, experimental):
             # Pointwise ceilings supplement (not replace) the 0.10 RMSE target.
             assert max(abs(point["densityErrorGcm3"]) for point in (inner, outer)) < 0.11
             assert abs(inner["densityErrorGcm3"] - outer["densityErrorGcm3"]) < 0.10
+            if experimental == "local":
+                assert abs(inner["densityErrorGcm3"] - outer["densityErrorGcm3"]) < 0.05
             assert abs(error["porosityPointPct"]) < 2
         audit = row["prediction"]["audit"]
         assert abs(audit["solidInventoryDefectG"]) < 1e-6

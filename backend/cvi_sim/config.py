@@ -18,6 +18,8 @@ FiberOrientation = Literal["isotropic", "planar-xy", "axial-y", "cylindrical-rad
 RadiationModel = Literal["auto", "p1", "surface", "fvDOM"]
 TurbulenceModel = Literal["laminar", "kOmegaSST"]
 GridResolution = Literal["fast", "standard", "fine"]
+# Keep saved inputs and API requests reproducible: False = nominal, True = feed model.
+SiteSaturation = bool | Literal["local"]
 KineticScaleSource = Literal["nominal", "manual", "calibrated", "multi-calibrated"]
 
 
@@ -181,7 +183,7 @@ class Config(BaseModel):
     wallInsulationU: float = Field(default=5.5, ge=0.5, le=80.0)
     includeReactionEnthalpy: bool = True
     textureDensityCoupling: bool = False
-    hydrogenSiteSaturation: bool = False
+    hydrogenSiteSaturation: SiteSaturation = False
     adaptiveTimeStepping: bool = False
     macroSteps: int = Field(default=8, ge=2, le=16)
     gridResolution: GridResolution = "standard"

@@ -570,6 +570,9 @@ def run_simulation(
     arrangement: Optional[list[ArrangementObject]] = None,
     progress_cb: Optional[Callable[[dict[str, Any]], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    *,
+    isothermal_grid: CylindricalGrid | None = None,
+    species_iterations: int = 3,
 ) -> dict[str, Any]:
     def _check_cancel() -> None:
         if cancel_event is not None and cancel_event.is_set():
@@ -589,10 +592,18 @@ def run_simulation(
         ):
             raise ValueError("两尺度求解每个层位需要一块与工艺厚度一致的平板预制体")
     use_rz = config.radiationMode != "surface" and is_axisymmetric_case(config, objects)
+    if isothermal_grid is not None and (
+        not use_rz or config.heatingMode != "resistance" or config.schedule
+        or not math.isclose(isothermal_grid.r_furnace * 2000, config.diameter)
+        or not math.isclose(isothermal_grid.height * 1000, config.height)
+    ):
+        raise ValueError("等温对照需要尺寸匹配的轴对称网格及恒定电阻炉工况")
     if config.solverMode == "axisymmetric" and not use_rz:
         raise ValueError("轴对称求解只适用于居中圆柱/环形碳毡；分块料架或偏心碳毡请使用三维求解")
 
     solver_warnings: list[str] = []
+    if isothermal_grid is not None:
+        solver_warnings.append("等温对照：全域含入口指定温度，未求解能量方程或加热功率")
     solver_reductions: list[dict[str, str]] = []
     if config.solverMode == "axisymmetric" and use_rz:
         reduced_objects = [
@@ -624,7 +635,7 @@ def run_simulation(
     n_macro = len(stages) - 1
 
     if use_rz:
-        grid = build_axisymmetric_grid(config, objects)
+        grid = isothermal_grid if isothermal_grid is not None else build_axisymmetric_grid(config, objects)
         shape = (grid.ny, grid.nr)
         vol = grid.vol
         porous_mask = grid.region == POROUS
@@ -1000,10 +1011,20 @@ def run_simulation(
                     active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
                     max_iters=4 if flow_prev is None else 2,
                 )
-                therm_res = solve_thermal_2d(
-                    active, grid, gas_props, micro.k_eff, flow_res.ur, flow_res.uy,
-                    q_em=em_res.q_em, initial_T_k=T_k,
-                )
+                if isothermal_grid is not None:
+                    # Fixed hot inlet as well as hot zone. Flow, species and
+                    # surface kinetics all see the same absolute temperature.
+                    t = active.temperature
+                    therm_res = ThermalResult(
+                        temperature_k=T_k, radiation_g=np.zeros_like(T_k),
+                        mean_c=t, min_c=t, max_c=t, felt_mean_c=t, felt_delta_c=0.0,
+                        thermal_power_w=0.0, iterations=0,
+                    )
+                else:
+                    therm_res = solve_thermal_2d(
+                        active, grid, gas_props, micro.k_eff, flow_res.ur, flow_res.uy,
+                        q_em=em_res.q_em, initial_T_k=T_k,
+                    )
             else:
                 em_res = solve_em_3d(active, grid, micro.sigma)
                 flow_res = solve_flow_3d(
@@ -1027,12 +1048,12 @@ def run_simulation(
             if use_rz:
                 spec_res = solve_species_2d(
                     active, grid, gas_props, micro, T_k, flow_prev.ur_face, flow_prev.uy_face, em_res.j_mag,
-                    picard_iters=3, mechanism=mechanism,
+                    picard_iters=species_iterations, mechanism=mechanism,
                 )
             else:
                 spec_res = solve_species_3d(
                     active, grid, gas_props, micro, T_k, flow_prev.ux_face, flow_prev.uy_face, flow_prev.uz_face, em_res.j_mag,
-                    picard_iters=3, mechanism=mechanism,
+                    picard_iters=species_iterations, mechanism=mechanism,
                 )
             residual_history.append({
                 "timeHours": stage.start,
@@ -1307,7 +1328,9 @@ def run_simulation(
         "byproductOutletG": byproduct_outlet_g,
         "carbonImbalancePct": 100 * abs(carbon_defect) / cumulative_supplied_g if cumulative_supplied_g else None,
         "solidInventoryDefectG": final_gain + cumulative_removed_g - cumulative_deposited_g,
-        "maxAbsEnergyEquationDefectW": max(abs(step["energyEquationDefectW"]) for step in residual_history),
+        "maxAbsEnergyEquationDefectW": None if isothermal_grid is not None else max(
+            abs(step["energyEquationDefectW"]) for step in residual_history
+        ),
         "maxFinalResiduals": {
             group: max((value for step in residual_history if step[group]
                         for value in step[group][-1].values()), default=None)
@@ -1459,6 +1482,7 @@ def run_simulation(
             "gridShape": grid_shape,
             "meshStats": {
                 "cells": math.prod(grid_shape),
+                "inletAreaMm2": grid.inlet_area * 1e6,
                 "domainCells": int(np.count_nonzero(grid.region != OUTSIDE)),
                 "porousCells": int(np.count_nonzero(porous_mask)),
                 "spacingMm": [grid.dr * 1000, grid.dy * 1000] if use_rz else [grid.dx * 1000, grid.dy * 1000, grid.dz * 1000],

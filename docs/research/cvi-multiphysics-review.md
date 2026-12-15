@@ -16,10 +16,11 @@
 | 文献 | 证据级别 | 与本项目相关的可用结论 |
 |---|---|---|
 | Zhou, Zhan, Liang 等，*Coatings* 2024, “Modeling for the Fabrication Process of a ϕ1185 mm C/C Composite Thermal Insulation Tube in an Isothermal CVI Reactor”, DOI 10.3390/coatings14060756 | 已读全文 | 工业炉五区结构；自由流 N–S、多孔区 Brinkman、热传导/对流、组分输运、孔隙演化耦合；验证用毛毡和碳布预制体，平均密度误差 0.0158/0.0357 g·cm⁻³；温度、压力、流量是敏感因素。 |
-| Tang, Li, Hatakeyama 等，*Chemical Engineering Science* 2018, 176:107–115 | Zhou 引文；题名核对 | 碳纤维预制体甲烷 CVI 的三维瞬态致密化模拟，是 Zhou 模型的实验验证目标之一。 |
-| Kim 等，*Carbon* 2021, 172:174–188 | Zhou 引文；题名核对 | 全尺寸等温 CVI 多物理场数值分析，说明工业尺度三维求解已有先例。 |
-| Li & Deutschmann, *Chemical Engineering Science* 2007, 62:4976–4982 | Zhou 引文；题名核对 | 甲烷 CVI 的多步反应和沉积瞬态模型，是简化化学模型的主要来源。 |
-| Li, Norinaga, Zhang & Deutschmann, *Computers, Materials & Continua* 2008, 68:1097–1104 | Zhou 引文；题名核对 | 热解碳 CVD/CVI 的多步机理建模。 |
+| [Tang, Li, Hatakeyama 等，*Chemical Engineering Science* 2018, 176:107–115](https://doi.org/10.1016/j.ces.2017.10.029) | 图 8 读图代理 | Zhou 图 4 引用该工作，不能重复计数。 |
+| [Kim 等，*Carbon* 2021, 172:174–188](https://doi.org/10.1016/j.carbon.2020.10.001) | 摘要 | 工业炉三维求解；平均密度有实验对照，不代表逐层实测。 |
+| [Li & Deutschmann, *Chemical Engineering Science* 2007, 62:4976–4982](https://doi.org/10.1016/j.ces.2007.01.069) | 书目核对 | 甲烷 CVI 的多步反应和沉积瞬态模型。 |
+| [Li, Norinaga, Zhang & Deutschmann, *Composites Science and Technology* 2008, 68:1097–1104](https://doi.org/10.1016/j.compscitech.2007.07.007) | [接收稿](https://hal.science/hal-00498992v1) | 表 1 为机理参数；图 4 实验符号、图 7 左栏实验符号用于跨工况复核，非独立标定来源。 |
+| [Coindreau & Vignoles, *Journal of Materials Research* 2005, 20:2328–2339](https://doi.org/10.1557/JMR.2005.0311) | [作者稿](https://hal.science/hal-00407500v1) 表 1 | 区分整件称重换算孔隙率与局部断层图像分割；不同深度取样不能视为增密时间序列。 |
 | Reuge, Vignoles, Le Poche & Langlais 2002, “Modelling of pyrocarbon chemical vapor infiltration” | 已读开放全文 | 把丙烷热解分为轻组分（生成光滑层状热解碳）和重组分/PAH（生成粗糙层状热解碳）；用于低 S/V CVD 和高 S/V CVI；温度约 900–1200 °C、压力 0.5–5 kPa、停留时间 0.1–10 s。 |
 | Reuge & Vignoles, *Journal of Materials Processing Technology* 2005, 166:15–29 | 文摘/引文核对 | 等压等温 CVI 中反应器控制参数对致密化的影响；强调传输与沉积参数耦合。 |
 | Benzinger & Hüttinger, *Carbon* 1999, 37:941–946 | 文摘核对 | 20 mm 厚、初始孔隙率 88% 的碳纤维毡；1100 °C、20 kPa 下纯甲烷或甲烷/氢气；4–6 天后总孔隙率约 14.5–19.9%。氢气可抑制孔口过早封闭。 |
