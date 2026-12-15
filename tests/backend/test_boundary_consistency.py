@@ -39,6 +39,7 @@ from backend.cvi_sim.boundary_audit import (
     velocity_to_slm,
 )
 from backend.cvi_sim.config import ArrangementObject, Config, SweepRequest
+from backend.cvi_sim.digital_twin import TwinReplayRequest, replay_furnace_run
 from backend.cvi_sim.geometry import (
     GRATE,
     POROUS,
@@ -49,6 +50,7 @@ from backend.cvi_sim.geometry import (
 from backend.cvi_sim.materials import SPECIES_DB, felt_microstructure, mixture_gas_properties
 from backend.cvi_sim.mechanism import HAS_CANTERA, GasMechanism
 from backend.cvi_sim.openfoam_engine import generate_openfoam_case
+from backend.cvi_sim.optimizer import OptimizationRequest, OptimizationVariable
 from backend.cvi_sim.runtime import SimulationRuntime, make_cache_key
 from backend.cvi_sim.solver_coupled import run_simulation
 from backend.cvi_sim.solver_flow import solve_flow_2d
@@ -176,6 +178,59 @@ def test_inlet_control_mutual_exclusivity_validation_and_roundtrip():
 
     with pytest.raises(ValidationError, match="速度控制模式"):
         UncertaintyRequest(config=vel_cfg, bounds={"flow": {"low": 1.0, "high": 5.0}})
+
+    # OptimizationRequest rejects "flow" variable in velocity mode (at validation & API boundary)
+    with pytest.raises(ValidationError, match="速度控制模式"):
+        OptimizationRequest(
+            config=vel_cfg,
+            variables=[
+                OptimizationVariable(name="temperature", minValue=950.0, maxValue=1150.0),
+                OptimizationVariable(name="flow", minValue=2.0, maxValue=20.0),
+            ],
+        )
+    opt_resp = client.post(
+        "/api/optimize",
+        json={
+            "config": {"inletControlMode": "velocity", "inletVelocityMs": 0.45},
+            "variables": [
+                {"name": "temperature", "minValue": 950.0, "maxValue": 1150.0},
+                {"name": "flow", "minValue": 2.0, "maxValue": 20.0},
+            ],
+        },
+    )
+    assert opt_resp.status_code == 422
+    assert opt_resp.json()["code"] == "VALIDATION_ERROR"
+    # Non-flow optimization variables remain allowed in velocity mode
+    ok_opt = OptimizationRequest(
+        config=vel_cfg,
+        variables=[
+            OptimizationVariable(name="temperature", minValue=950.0, maxValue=1150.0),
+            OptimizationVariable(name="pressure", minValue=5.0, maxValue=30.0),
+        ],
+    )
+    assert ok_opt.config.flow is None
+
+    # Digital twin PLC replay normalizes velocity-mode base config into validated flow-mode schedule
+    plc_csv = "time_h,temp_C,pressure_kPa,flow_SLM\n0,1000,15,6.0\n2,1050,20,9.5\n"
+    seen_replay_cfgs: list[Config] = []
+
+    def _capture_runner(cfg: Config, _arr, _cancel):
+        seen_replay_cfgs.append(cfg)
+        return {
+            "frames": [{"time": cfg.hours, "mean": 0.5, "layerStats": [{"mean": 0.5}]}],
+            "diagnostics": {},
+        }
+
+    replay_furnace_run(
+        TwinReplayRequest(config=vel_cfg, plcCsv=plc_csv, saveToArchive=False),
+        _capture_runner,
+    )
+    assert len(seen_replay_cfgs) == 1
+    rcfg = seen_replay_cfgs[0]
+    assert rcfg.inletControlMode == "flow"
+    assert rcfg.inletVelocityMs is None
+    assert rcfg.flow == pytest.approx(rcfg.schedule[0].flow)
+    assert Config(**rcfg.model_dump()) == rcfg
 
 
 def test_velocity_mode_cache_isolation_provenance_and_cvi7_exclusion():

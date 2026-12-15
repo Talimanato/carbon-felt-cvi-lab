@@ -173,9 +173,12 @@ def replay_furnace_run(
     segments = [ProcessSegment(**s) for s in parsed["segments"]]
     qc_rows = parse_qc_csv(req.qcCsv)
 
-    replay_cfg = req.config.model_copy(
-        update={
-            "schedule": segments,
+    replay_cfg = Config(
+        **{
+            **req.config.model_dump(),
+            "inletControlMode": "flow",
+            "inletVelocityMs": None,
+            "schedule": [s.model_dump() for s in segments],
             "hours": round(sum(s.hours for s in segments), 3),
             "temperature": segments[0].temperature,
             "pressure": segments[0].pressure,

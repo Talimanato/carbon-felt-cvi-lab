@@ -44,6 +44,12 @@ class OptimizationRequest(BaseModel):
     targetDensity: float = Field(default=1.40, ge=0.25, le=2.0)
     seed: int = Field(default=42, ge=0, le=2**31 - 1)
 
+    @model_validator(mode="after")
+    def validate_inlet_control_variables(self) -> "OptimizationRequest":
+        if self.config.inletControlMode == "velocity" and any(v.name == "flow" for v in self.variables):
+            raise ValueError("速度控制模式 (velocity) 下不能将标准流量 (flow) 设为优化变量，请切换到 flow 模式或移除 flow 变量")
+        return self
+
 
 def _lhs_unit(n_samples: int, dim: int, rng: np.random.Generator) -> np.ndarray:
     """Pure-NumPy stratified Latin Hypercube samples in [0, 1]^dim."""
