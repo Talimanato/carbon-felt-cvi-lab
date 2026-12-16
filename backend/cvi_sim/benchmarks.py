@@ -530,6 +530,7 @@ class BenchmarkRunRequest(BaseModel):
     textureDensityCoupling: bool = False
     textureDensityModel: TextureDensityModel = "legacy"
     molarExpansionFlow: bool = False
+    locale: Optional[Literal["en", "zh-CN"]] = None
 
     @model_validator(mode="after")
     def validate_species_convergence(self) -> "BenchmarkRunRequest":
@@ -1155,6 +1156,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         or is_m4_trial
     )
     score = fixed_scorecard(rows, mean_abs) if fixed_suite else None
+    interpretation_params: dict[str, Any] = {}
     if is_m4_trial:
         m4_parts: list[str] = []
         if req.thermalBoundaryMode != "legacy":
@@ -1173,6 +1175,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             m4_parts.append(f"动力学={req.kineticsModel}")
         if req.fiberOrientation != "isotropic":
             m4_parts.append(f"纤维取向={req.fiberOrientation}")
+        interpretation_code = "BENCHMARK_INTERP_M4_TRIAL"
         interpretation = (
             f"M4 物理候选试算（{'，'.join(m4_parts)}），不计入固定 CVI-7/1 验收；"
             "仅在 developmentMetrics 中汇报对照指标。"
@@ -1185,24 +1188,32 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             m3_parts.append(f"动力学={req.kineticsModel}")
         if req.fiberOrientation != "isotropic":
             m3_parts.append(f"纤维取向={req.fiberOrientation}")
+        interpretation_code = "BENCHMARK_INTERP_M3_TRIAL"
         interpretation = (
             f"M3 物理候选试算（{'，'.join(m3_parts)}），不计入固定 CVI-7/1 验收；"
             "仅在 developmentMetrics 中汇报对照指标。"
         )
     elif req.inletControlMode != "flow" or any_velocity_row:
+        interpretation_code = "BENCHMARK_INTERP_VELOCITY_TRIAL"
         interpretation = "入口速度控制模式试算，不计入固定 CVI-7/1 验收；请结合边界一致性审计表核查名义面积、通流面积与有效流量。"
     elif req.speciesConvergenceMode == "adaptive":
         if req.hydrogenSiteSaturation == "local":
+            interpretation_code = "BENCHMARK_INTERP_ADAPTIVE_LOCAL_SAT"
             interpretation = "局部温氢饱和模型叠加非线性自适应组分收敛试算，属于样本内与数值收敛试算，不计入固定 CVI-7/1 验收或独立验证。"
         elif req.hydrogenSiteSaturation:
+            interpretation_code = "BENCHMARK_INTERP_ADAPTIVE_FEED_SAT"
             interpretation = "氢气双位点候选模型叠加非线性自适应组分收敛试算，属于样本内与数值收敛试算，不计入固定 CVI-7/1 验收或独立验证。"
         else:
+            interpretation_code = "BENCHMARK_INTERP_ADAPTIVE"
             interpretation = "非线性自适应组分收敛试算，不计入固定 CVI-7/1 验收；请结合每步收敛诊断与高迭代参考解核查数值稳定性。"
     elif req.hydrogenSiteSaturation == "local":
+        interpretation_code = "BENCHMARK_INTERP_LOCAL_SAT"
         interpretation = "局部温氢饱和模型用 Li 和 Tang 等文献数据开发，属于样本内试算，不计入固定验收或独立验证。"
     elif req.hydrogenSiteSaturation:
+        interpretation_code = "BENCHMARK_INTERP_FEED_SAT"
         interpretation = "氢气双位点候选模型用 Li 径向数据开发，属于样本内试算，不计入固定验收或独立验证。"
     else:
+        interpretation_code = "BENCHMARK_INTERP_NOMINAL"
         interpretation = "这是跨论文/跨工况端点代理验证，不是严格原始数据复现；误差大时表示时间尺度、氢气抑制、流动穿透或几何边界仍有物理缺口。"
     return {
         "status": "ok",
@@ -1254,6 +1265,8 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             molar_expansion_flow=req.molarExpansionFlow,
         ) if req.includeLi2008 else None,
         "interpretation": interpretation,
+        "interpretationCode": interpretation_code,
+        "interpretationParams": interpretation_params,
     }
 
 

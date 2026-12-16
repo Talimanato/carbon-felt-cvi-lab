@@ -641,8 +641,29 @@ def run_simulation(
         raise ValueError("轴对称求解只适用于居中圆柱/环形碳毡；分块料架或偏心碳毡请使用三维求解")
 
     solver_warnings: list[str] = []
+    solver_warning_codes: list[str] = []
+    solver_warning_entries: list[dict[str, Any]] = []
+
+    def _add_solver_warning(code: str, msg: str, params: Optional[dict[str, Any]] = None) -> None:
+        solver_warnings.append(msg)
+        solver_warning_codes.append(code)
+        solver_warning_entries.append({"code": code, "params": params or {}})
+
     if isothermal_grid is not None:
-        solver_warnings.append("等温对照：全域含入口指定温度，未求解能量方程或加热功率")
+        _add_solver_warning(
+            "SOLVER_ISOTHERMAL_CONTROL",
+            "等温对照：全域含入口指定温度，未求解能量方程或加热功率",
+        )
+    if (
+        (not use_rz)
+        and config.heatingMode == "resistance"
+        and arrangement is not None
+        and not any(item.role == "heater" for item in objects)
+    ):
+        _add_solver_warning(
+            "SOLVER_3D_RESISTANCE_NO_HEATER",
+            '三维电阻加热自定义装配未包含 role="heater" 加热体，碳毡将维持低温且几乎无反应沉积；请添加加热管/发热体构件',
+        )
     solver_reductions: list[dict[str, str]] = []
     if config.solverMode == "axisymmetric" and use_rz:
         reduced_objects = [
@@ -658,10 +679,15 @@ def run_simulation(
                 {"id": item.id, "kind": item.kind, "role": item.role, "shape": item.shape}
                 for item in dropped_items
             ]
-            dropped_names = ", ".join(item.id for item in dropped_items[:4])
+            dropped_id_list = [item.id for item in dropped_items[:4]]
+            dropped_names = ", ".join(dropped_id_list)
             if len(dropped_items) > 4:
                 dropped_names += f" 等 {len(dropped_items)} 件"
-            solver_warnings.append(f"轴对称降阶模型省略非轴对称离散工装/加热管：{dropped_names}；自动模式不会进行这种近似")
+            _add_solver_warning(
+                "SOLVER_AXISYMMETRIC_REDUCTION",
+                f"轴对称降阶模型省略非轴对称离散工装/加热管：{dropped_names}；自动模式不会进行这种近似",
+                {"ids": dropped_id_list, "totalCount": len(dropped_items)},
+            )
             objects = reduced_objects
 
     nx_exp, ny_exp, nz_exp = 24, 36, 24
@@ -973,7 +999,7 @@ def run_simulation(
     stage_operations = []
     effective_flow_slm = 0.0
     last_boundary_audit: Optional[dict[str, Any]] = None
-    step_boundary_warnings: list[str] = []
+    step_boundary_warnings: list[tuple[str, dict[str, Any]]] = []
     step_expansion_ratios: list[float] = []
     step_felt_c_sum_ratios: list[float] = []
     for step_idx, stage in enumerate(stages):
@@ -1018,8 +1044,10 @@ def run_simulation(
                         rho_felt_kg[surface] -= delta_rho
                         eps[surface] += frac * (eps0 - eps[surface])
                         cumulative_removed_g += removed_g
-                        solver_warnings.append(
-                            f"表层去积碳深度 {stage.strip_depth_mm:g} mm 小于网格分辨尺度，已按表层单元体积比例等效剥离"
+                        _add_solver_warning(
+                            "SOLVER_SUBCELL_STRIP",
+                            f"表层去积碳深度 {stage.strip_depth_mm:g} mm 小于网格分辨尺度，已按表层单元体积比例等效剥离",
+                            {"depthMm": float(stage.strip_depth_mm)},
                         )
                     else:
                         raise ValueError("去积碳深度小于当前网格能分辨的范围，请细化网格或增大深度")
@@ -1207,8 +1235,14 @@ def run_simulation(
             step_vol_diff = step_audit["fluxConservation"]["flowVsSpeciesInletVolRelDiffPct"]
             if step_vol_diff is not None and abs(step_vol_diff) > B6A_VOL_DIFF_WARN_PCT:
                 msg = format_b6a_warning(step_vol_diff, step_index=step_idx)
-                if msg not in step_boundary_warnings:
-                    step_boundary_warnings.append(msg)
+                if not any(existing_msg == msg for existing_msg, _ in step_boundary_warnings):
+                    step_boundary_warnings.append((
+                        msg,
+                        {
+                            "code": "BOUNDARY_B6A_VOL_RELAX",
+                            "params": {"stepIndex": int(step_idx), "diffPct": round(float(step_vol_diff), 3)},
+                        },
+                    ))
             last_boundary_audit = step_audit
             step_conv = (
                 dict(spec_res.convergence)
@@ -1627,10 +1661,16 @@ def run_simulation(
 
     if last_boundary_audit is not None and step_boundary_warnings:
         existing_w = list(last_boundary_audit.get("warnings") or [])
-        for msg in step_boundary_warnings:
+        existing_codes = list(last_boundary_audit.get("warningCodes") or [])
+        existing_entries = list(last_boundary_audit.get("warningEntries") or [])
+        for msg, entry in step_boundary_warnings:
             if msg not in existing_w:
                 existing_w.append(msg)
+                existing_codes.append(str(entry["code"]))
+                existing_entries.append(entry)
         last_boundary_audit["warnings"] = existing_w
+        last_boundary_audit["warningCodes"] = existing_codes
+        last_boundary_audit["warningEntries"] = existing_entries
 
     return {
         "engine": "python-fvm-coupled",
@@ -1639,6 +1679,8 @@ def run_simulation(
         "mechanics": mechanics_report,
         "solverModeUsed": "axisymmetric" if use_rz else "3d",
         "solverWarnings": solver_warnings,
+        "solverWarningCodes": solver_warning_codes,
+        "solverWarningEntries": solver_warning_entries,
         "solverReductions": solver_reductions,
         "elapsedMs": round(elapsed_ms, 1),
         "config": config.model_dump(),
@@ -1696,7 +1738,12 @@ def run_simulation(
         "streamlinesStages": streamlines_stages,
         "thicknessProfiles": thickness_profiles,
         "sensors": last_sensors,
-        "validation": simulation_validation_metadata(config, final_por),
+        "validation": simulation_validation_metadata(
+            config,
+            final_por,
+            arrangement=arrangement,
+            solver_mode_used="axisymmetric" if use_rz else "3d",
+        ),
         "diagnostics": {
             "pressureDropPa": round(flow_prev.pressure_drop_pa, 3),
             "massImbalancePct": round(flow_prev.mass_imbalance * 100.0, 3),

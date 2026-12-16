@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import threading
 import time
@@ -8,7 +10,8 @@ from typing import Any, Callable, Literal, Optional
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .config import ArrangementObject, Config, KINETIC_MODEL_VERSION, generate_arrangement
+from .acceptance import CARBON_LIMIT_PCT
+from .config import ArrangementObject, Config, KINETIC_MODEL_VERSION, generate_arrangement, layer_count
 from .p0_physics import multi_param_regularized_calibration
 from .geometry import build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 from .materials import EPS_CLOSED
@@ -68,6 +71,7 @@ class CalibrationRequest(Observations):
     maxScale: float = Field(default=10.0, ge=0.02, le=50.0)
     maxEvaluations: int = Field(default=6, ge=3, le=8)
     useFastSurrogate: bool = True
+    locale: Optional[Literal["en", "zh-CN"]] = None
 
     @model_validator(mode="after")
     def validate_request(self) -> "CalibrationRequest":
@@ -390,7 +394,13 @@ def fit_kinetic_scale(
     }
 
 
-def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[float] = None) -> dict[str, Any]:
+def simulation_validation_metadata(
+    config: Config,
+    final_porosity_pct: Optional[float] = None,
+    *,
+    arrangement: Optional[list[ArrangementObject]] = None,
+    solver_mode_used: Optional[str] = None,
+) -> dict[str, Any]:
     source = getattr(config, "kineticScaleSource", "nominal")
     scale_changed = abs(config.kineticScale - 1.0) > 1.0e-9
     if source == "multi-calibrated":
@@ -407,60 +417,83 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
         accuracy_statement = "当前结果使用名义动力学系数；可用于趋势、均匀性和敏感性分析，不应直接作为实验绝对增重/密度真值。"
     literature_checks: list[dict[str, Any]] = []
     initial_porosity_pct = 100.0 * (1.0 - config.initialDensity / config.fiberDensity)
-    window_issues = []
+    window_issues: list[str] = []
+    window_issue_codes: list[str] = []
+    window_issue_entries: list[dict[str, Any]] = []
+
+    def _add_issue(code: str, msg: str, params: Optional[dict[str, Any]] = None) -> None:
+        window_issues.append(msg)
+        window_issue_codes.append(code)
+        window_issue_entries.append({"code": code, "params": params or {}})
+
     if config.schedule:
-        window_issues.append("内置文献验证采用恒定工况，分段时间表需独立验证。")
+        _add_issue("WINDOW_SCHEDULE", "内置文献验证采用恒定工况，分段时间表需独立验证。")
     if config.feltMesh:
-        window_issues.append("导入几何需独立进行网格和实验验证。")
+        _add_issue("WINDOW_IMPORTED_MESH", "导入几何需独立进行网格和实验验证。")
     if config.radiationMode == "surface":
-        window_issues.append("面对面辐射采用透明气体和等温炉壁，需要独立热场验证。")
+        _add_issue("WINDOW_SURFACE_RADIATION", "面对面辐射采用透明气体和等温炉壁，需要独立热场验证。")
     if config.couplingMode == "two-scale":
-        window_issues.append("两尺度模型固定反应器气场，需验证增密反馈及平板厚度方向剖面。")
+        _add_issue("WINDOW_TWO_SCALE", "两尺度模型固定反应器气场，需验证增密反馈及平板厚度方向剖面。")
     if config.poreDiameterLogStd:
-        window_issues.append("双孔径扩散需要孔径分布测量和独立增密实验验证。")
+        _add_issue("WINDOW_BIMODAL_PORE", "双孔径扩散需要孔径分布测量和独立增密实验验证。")
     if config.hydrogenSiteSaturation == "local":
-        window_issues.append("局部温氢饱和模型以 Li、Tang 等数据开发，含反应生成的氢气。温度修正仅在 1343–1398 K 内变化，未经独立验证。")
+        _add_issue("WINDOW_SITE_SAT_LOCAL", "局部温氢饱和模型以 Li、Tang 等数据开发，含反应生成的氢气。温度修正仅在 1343–1398 K 内变化，未经独立验证。")
     elif config.hydrogenSiteSaturation:
-        window_issues.append("氢气双位点模型使用 Li 径向数据开发，不是独立验证；入口 H₂/CH₄ 超过 0.5 时位点比例不再增加。")
+        _add_issue("WINDOW_SITE_SAT_FEED", "氢气双位点模型使用 Li 径向数据开发，不是独立验证；入口 H₂/CH₄ 超过 0.5 时位点比例不再增加。")
     elif config.textureDensityCoupling:
-        window_issues.append("局部织构与热解碳密度的关系需独立测量。")
+        _add_issue("WINDOW_TEXTURE_LEGACY", "局部织构与热解碳密度的关系需独立测量。")
     if config.microstructureModel == "ts-bosanquet":
-        window_issues.append("已启用 M3 试算微结构模型 (ts-bosanquet)：采用 Tomadakis–Sotirchos (1993) / Vignoles (2007) Table I 分离 (τ_b, τ_K) Bosanquet 扩散与 Tomadakis–Robertson (2005) 渗透率，不计入固定 CVI-7/1 验收。")
+        _add_issue("WINDOW_M3_TS_BOSANQUET", "已启用 M3 试算微结构模型 (ts-bosanquet)：采用 Tomadakis–Sotirchos (1993) / Vignoles (2007) Table I 分离 (τ_b, τ_K) Bosanquet 扩散与 Tomadakis–Robertson (2005) 渗透率，不计入固定 CVI-7/1 验收。")
     elif config.microstructureModel == "rikvold-stell-ts":
-        window_issues.append("已启用实验性 M3/M4 微结构模型 (rikvold-stell-ts)：采用 Rikvold–Stell (1985) / Coindreau–Vignoles (2005) 解析比表面积、TS/TR 输运与 M4-P2 逾渗一致光滑闭孔（band=0.04）；4 宏步等粗时间步建议配合 substepConservationMode 消除子步碳漂移，不计入固定 CVI-7/1 验收。")
+        _add_issue("WINDOW_M3_RIKVOLD_STELL", "已启用实验性 M3/M4 微结构模型 (rikvold-stell-ts)：采用 Rikvold–Stell (1985) / Coindreau–Vignoles (2005) 解析比表面积、TS/TR 输运与 M4-P2 逾渗一致光滑闭孔（band=0.04）；4 宏步等粗时间步建议配合 substepConservationMode 消除子步碳漂移，不计入固定 CVI-7/1 验收。")
     if config.microstructureModel != "legacy" and config.fiberOrientation != "isotropic":
-        window_issues.append(f"M3 微结构已启用定向纤维取向张量 ({config.fiberOrientation})，需结合预制体铺层/缠绕结构独立校核。")
+        _add_issue(
+            "WINDOW_M3_FIBER_ORIENTATION",
+            f"M3 微结构已启用定向纤维取向张量 ({config.fiberOrientation})，需结合预制体铺层/缠绕结构独立校核。",
+            {"orientation": config.fiberOrientation},
+        )
     if config.kineticsModel == "m3-lh-saturated":
-        window_issues.append("已启用 M3 试算动力学模型 (m3-lh-saturated / F1)：采用单活性位点 Langmuir–Hinshelwood 氢抑制 (K_H2=4.0 m³/mol) 与壁面饱和 CH₄ 活化 (S_sat=2.5×10⁴ m⁻¹)，不计入固定 CVI-7/1 验收。")
+        _add_issue("WINDOW_M3_LH_SATURATED", "已启用 M3 试算动力学模型 (m3-lh-saturated / F1)：采用单活性位点 Langmuir–Hinshelwood 氢抑制 (K_H2=4.0 m³/mol) 与壁面饱和 CH₄ 活化 (S_sat=2.5×10⁴ m⁻¹)，不计入固定 CVI-7/1 验收。")
     elif config.kineticsModel == "m3-lh-pathway":
-        window_issues.append("已启用 M3 试算动力学模型 (m3-lh-pathway / F4)：采用竞争单活性位点 LH 抑制 (K_H2=3.8, K_HC=2.5 m³/mol)、壁面饱和 CH₄ 活化 (S_sat=1.8×10⁴ m⁻¹) 与 Cantera GRI-3.0 1% C₂H₄ (0.2 s, y_C2H2=1.0) 碳氢守恒路径，不计入固定 CVI-7/1 验收。")
+        _add_issue("WINDOW_M3_LH_PATHWAY", "已启用 M3 试算动力学模型 (m3-lh-pathway / F4)：采用竞争单活性位点 LH 抑制 (K_H2=3.8, K_HC=2.5 m³/mol)、壁面饱和 CH₄ 活化 (S_sat=1.8×10⁴ m⁻¹) 与 Cantera GRI-3.0 1% C₂H₄ (0.2 s, y_C2H2=1.0) 碳氢守恒路径，不计入固定 CVI-7/1 验收。")
     if config.thermalBoundaryMode != "legacy":
-        window_issues.append("已启用 M4 热边界模式 (danckwerts-pid)：采用 Danckwerts 入口对流焓边界、不透明界面基体导热及热区控温 PID（并将薄壁圆筒 subgrid 阈值对齐至 wall < dx），不计入固定 CVI-7/1 验收。")
+        _add_issue("WINDOW_M4_THERMAL_DANCKWERTS", "已启用 M4 热边界模式 (danckwerts-pid)：采用 Danckwerts 入口对流焓边界、不透明界面基体导热及热区控温 PID（并将薄壁圆筒 subgrid 阈值对齐至 wall < dx），不计入固定 CVI-7/1 验收。")
     if config.substepConservationMode != "legacy-frozen":
-        window_issues.append(f"已启用 M4 子步守恒模式 ({config.substepConservationMode})：在宏步子步积分中按实际固相沉积增量修正出口碳通量并保留瞬时物种 PDE 残差，不计入固定 CVI-7/1 验收。")
+        _add_issue(
+            "WINDOW_M4_SUBSTEP_CONSERVATION",
+            f"已启用 M4 子步守恒模式 ({config.substepConservationMode})：在宏步子步积分中按实际固相沉积增量修正出口碳通量并保留瞬时物种 PDE 残差，不计入固定 CVI-7/1 验收。",
+            {"mode": config.substepConservationMode},
+        )
     if config.textureDensityModel != "legacy":
-        window_issues.append("已启用 M4 Zhang (2002) 织构-密度耦合模型 (zhang2002-h2-ch4)：仅验证适用于 ~1050–1120 °C、15–35 kPa 的中温中压甲烷 ICVI 窗口（Jeong 2019 盲测在 1200 °C / 1.33 kPa 低压高温下存在 HT/LT 织构反转），不计入固定 CVI-7/1 验收。")
+        _add_issue("WINDOW_M4_TEXTURE_ZHANG2002", "已启用 M4 Zhang (2002) 织构-密度耦合模型 (zhang2002-h2-ch4)：仅验证适用于 ~1050–1120 °C、15–35 kPa 的中温中压甲烷 ICVI 窗口（Jeong 2019 盲测在 1200 °C / 1.33 kPa 低压高温下存在 HT/LT 织构反转），不计入固定 CVI-7/1 验收。")
     if config.molarExpansionFlow:
-        window_issues.append("已启用实验性 M4 化学摩尔膨胀 / Stefan 流 (molarExpansionFlow)：在连续性方程注入 Darcy-逾渗门控的净摩尔源项并执行外层流场-组分 Picard 耦合（耗时约增加 3.5×，且停留时间缩短可能改变 7.1% Vf 轴向拟合），不计入固定 CVI-7/1 验收。")
+        _add_issue("WINDOW_M4_MOLAR_EXPANSION", "已启用实验性 M4 化学摩尔膨胀 / Stefan 流 (molarExpansionFlow)：在连续性方程注入 Darcy-逾渗门控的净摩尔源项并执行外层流场-组分 Picard 耦合（耗时约增加 3.5×，且停留时间缩短可能改变 7.1% Vf 轴向拟合），不计入固定 CVI-7/1 验收。")
     if config.kineticsModel != "legacy" and config.textureDensityCoupling:
         if config.textureDensityModel == "zhang2002-h2-ch4":
-            window_issues.append("已显式叠加 M3 动力学与 M4 Zhang (2002) 织构-密度耦合（探索性试算，仅限 ~1050–1120 °C, 15–35 kPa 甲烷 ICVI 窗口）。")
+            _add_issue("WINDOW_M3_KINETICS_PLUS_M4_TEXTURE", "已显式叠加 M3 动力学与 M4 Zhang (2002) 织构-密度耦合（探索性试算，仅限 ~1050–1120 °C, 15–35 kPa 甲烷 ICVI 窗口）。")
         else:
-            window_issues.append("已显式叠加 M3 动力学与织构-密度耦合（非默认组合，仅用于探索性试算；现有织构关系在纯 CH₄ 工况下会低估热解碳密度）。")
+            _add_issue("WINDOW_M3_KINETICS_PLUS_LEGACY_TEXTURE", "已显式叠加 M3 动力学与织构-密度耦合（非默认组合，仅用于探索性试算；现有织构关系在纯 CH₄ 工况下会低估热解碳密度）。")
     if config.mechanismYaml:
-        window_issues.append("导入机理改变了均相反应，现有文献标定窗口需要重新验证。")
+        _add_issue("WINDOW_CUSTOM_MECHANISM", "导入机理改变了均相反应，现有文献标定窗口需要重新验证。")
     if any(factor != 1.0 for factor in (config.permeabilityRadial, config.permeabilityAxial, config.diffusivityRadial, config.diffusivityAxial)):
-        window_issues.append("定向渗透率和扩散倍率需要独立材料试验校验。")
+        _add_issue("WINDOW_ANISOTROPIC_TRANSPORT", "定向渗透率和扩散倍率需要独立材料试验校验。")
     if config.gas != "methane" or config.heatingMode != "resistance":
-        window_issues.append("定量案例覆盖电阻加热下的甲烷 CVI。")
+        _add_issue("WINDOW_NON_METHANE_OR_NON_RESISTANCE", "定量案例覆盖电阻加热下的甲烷 CVI。")
     if not 1070 <= config.temperature <= 1100:
-        window_issues.append("炉温超出文献案例 1070–1100 °C。")
+        _add_issue("WINDOW_TEMP_RANGE", "炉温超出文献案例 1070–1100 °C。")
     if not 20 <= config.pressure <= 30:
-        window_issues.append("总压超出文献案例 20–30 kPa。")
+        _add_issue("WINDOW_PRESSURE_RANGE", "总压超出文献案例 20–30 kPa。")
     if not 88 <= initial_porosity_pct <= 93:
-        window_issues.append("初始孔隙率超出文献案例 88–93%。")
+        _add_issue("WINDOW_POROSITY_RANGE", "初始孔隙率超出文献案例 88–93%。")
     if config.hours > 144:
-        window_issues.append("运行时长超出文献案例最长 144 h。")
+        _add_issue("WINDOW_DURATION_RANGE", "运行时长超出文献案例最长 144 h。")
+    if (
+        (solver_mode_used == "3d" or config.solverMode == "3d")
+        and config.heatingMode == "resistance"
+        and arrangement is not None
+        and not any(item.role == "heater" for item in arrangement)
+    ):
+        _add_issue("WINDOW_3D_RESISTANCE_NO_HEATER", '三维电阻加热自定义装配缺少 role="heater" 加热体，温场未达到工艺设定温度。')
     if window_issues:
         accuracy_statement += " 工况超出内置文献案例覆盖范围，文献外推仅供趋势分析。"
     benzinger_applicable = (
@@ -488,6 +521,8 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
         "kineticScaleSource": source,
         "accuracyStatement": accuracy_statement,
         "windowIssues": window_issues,
+        "windowIssueCodes": window_issue_codes,
+        "windowIssueEntries": window_issue_entries,
         "literatureConfidence": "trend-only" if window_issues else "within-case-envelope",
         "literatureChecks": literature_checks,
         "requiredForPaperReproduction": [
@@ -499,8 +534,26 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
     }
 
 
+class CampaignProvenance(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    facility: Optional[str] = Field(default=None, max_length=120)
+    furnaceModel: Optional[str] = Field(default=None, max_length=120)
+    gasFlowBasis: Optional[str] = Field(default=None, max_length=80)
+    units: Optional[str] = Field(default=None, max_length=160)
+    measurementMethod: Optional[str] = Field(default=None, max_length=160)
+    operatorOrCitation: Optional[str] = Field(default=None, max_length=160)
+    missingItems: list[str] = Field(default_factory=list, max_length=32)
+    duplicateCheck: Optional[str] = Field(default=None, max_length=200)
+
+
 class LayerObservations(Observations):
     finalLayerDensities: list[float] = Field(default_factory=list, max_length=128)
+    specimenIds: list[str] = Field(default_factory=list, max_length=64)
+    batchId: Optional[str] = Field(default=None, max_length=80)
+    furnaceId: Optional[str] = Field(default=None, max_length=64)
+    measurementMethod: Optional[str] = Field(default=None, max_length=160)
+    uncertaintyNotes: Optional[str] = Field(default=None, max_length=240)
 
     @model_validator(mode="after")
     def check_measurements(self) -> "LayerObservations":
@@ -510,6 +563,26 @@ class LayerObservations(Observations):
             raise ValueError("标定需要确定的炉次时长，不能启用目标密度提前停机")
         if any(not 0 < density <= 3 for density in self.finalLayerDensities):
             raise ValueError("分层密度应在 (0, 3] g/cm³ 内")
+        if self.finalLayerDensities:
+            initial_porosity = max(0.0, 1.0 - self.config.initialDensity / max(self.config.fiberDensity, 1.0e-9))
+            max_bulk_density = self.config.initialDensity + self.config.pyrocarbonDensity * max(initial_porosity - EPS_CLOSED, 0.0)
+            if any(density < self.config.initialDensity - 1.0e-9 for density in self.finalLayerDensities):
+                raise ValueError("分层密度低于初始密度，物理上不可用于增密标定")
+            if any(density > max_bulk_density + 1.0e-9 for density in self.finalLayerDensities):
+                raise ValueError("分层密度超过求解器在 6% 闭口残余孔隙率下可达到的致密化上限")
+            if not self.config.feltMesh and self.arrangement is None:
+                expected_layers = layer_count(self.config)
+                explicit_layers = (
+                    "layout" in self.config.model_fields_set
+                    or "layers" in self.config.model_fields_set
+                )
+                if len(self.finalLayerDensities) > expected_layers or (
+                    (explicit_layers or len(self.finalLayerDensities) != 1)
+                    and len(self.finalLayerDensities) != expected_layers
+                ):
+                    raise ValueError(
+                        f"分层密度数量 ({len(self.finalLayerDensities)}) 与装填配置层数 ({expected_layers}) 不匹配"
+                    )
         return self
 
 
@@ -517,10 +590,24 @@ class FurnaceRun(LayerObservations):
     runId: str = Field(min_length=1, max_length=80, pattern=r"^\S+$")
 
 
+def _canonical_run_fingerprint(run: LayerObservations) -> str:
+    payload = {
+        "config": run.config.model_dump(),
+        "points": [p.model_dump() for p in run.points],
+        "finalLayerDensities": [round(float(x), 8) for x in run.finalLayerDensities],
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 class MultiCalibrationRequest(CalibrationRequest, LayerObservations):
+    schemaVersion: Optional[str] = Field(default=None, max_length=32)
+    campaignId: Optional[str] = Field(default=None, max_length=80)
+    isSynthetic: bool = False
+    provenance: Optional[CampaignProvenance] = None
     runId: str = Field(default="primary", min_length=1, max_length=80, pattern=r"^\S+$")
-    trainingRuns: list[FurnaceRun] = Field(default_factory=list, max_length=3)
-    holdoutRuns: list[FurnaceRun] = Field(default_factory=list, max_length=4)
+    trainingRuns: list[FurnaceRun] = Field(default_factory=list, max_length=12)
+    holdoutRuns: list[FurnaceRun] = Field(default_factory=list, max_length=16)
     fitActivationScale: bool = True
     fitPyrocarbonDensity: bool = True
     fitHydrogenInhibition: bool = False
@@ -529,9 +616,42 @@ class MultiCalibrationRequest(CalibrationRequest, LayerObservations):
 
     @model_validator(mode="after")
     def check_split(self) -> "MultiCalibrationRequest":
-        ids = [self.runId, *(r.runId for r in self.trainingRuns + self.holdoutRuns)]
-        if len(set(ids)) != len(ids):
-            raise ValueError("训练与盲测炉次编号不能重复")
+        train_runs: list[LayerObservations] = [self, *self.trainingRuns]
+        holdout_runs: list[LayerObservations] = list(self.holdoutRuns)
+        all_runs = train_runs + holdout_runs
+
+        # 1. Case- and whitespace-insensitive runId uniqueness
+        norm_ids = [r.runId.strip().lower() for r in all_runs]  # type: ignore[attr-defined]
+        if len(set(norm_ids)) != len(norm_ids):
+            raise ValueError("训练与盲测炉次编号不能重复（忽略大小写与空白）")
+
+        # 2. Cross-split specimenIds leakage check
+        train_specs = {s.strip().lower() for r in train_runs for s in r.specimenIds if s.strip()}
+        holdout_specs = {s.strip().lower() for r in holdout_runs for s in r.specimenIds if s.strip()}
+        overlap_specs = sorted(train_specs & holdout_specs)
+        if overlap_specs:
+            raise ValueError("训练与盲测炉次存在重复试样编号（数据泄漏）: " + ", ".join(overlap_specs))
+
+        # 3. Cross-split batchId leakage check
+        train_batches = {r.batchId.strip().lower() for r in train_runs if r.batchId and r.batchId.strip()}
+        holdout_batches = {r.batchId.strip().lower() for r in holdout_runs if r.batchId and r.batchId.strip()}
+        overlap_batches = sorted(train_batches & holdout_batches)
+        if overlap_batches:
+            raise ValueError("训练与盲测炉次存在重复炉批号（数据泄漏）: " + ", ".join(overlap_batches))
+
+        # 4. Identical (config, points, finalLayerDensities) fingerprint across splits
+        train_fps = {_canonical_run_fingerprint(r) for r in train_runs}
+        for r in holdout_runs:
+            if _canonical_run_fingerprint(r) in train_fps:
+                raise ValueError(f"训练与盲测炉次存在完全相同的工况与观测指纹（数据泄漏）: {r.runId}")  # type: ignore[attr-defined]
+
+        # 5. Cross-split physics consistency (gas, microstructureModel, kineticsModel)
+        base_sig = (self.config.gas, self.config.microstructureModel, self.config.kineticsModel)
+        for r in all_runs[1:]:
+            sig = (r.config.gas, r.config.microstructureModel, r.config.kineticsModel)
+            if sig != base_sig:
+                raise ValueError("多炉次标定的训练与盲测炉次必须使用一致的气源、微结构模型与动力学模型")
+
         return self
 
 
@@ -539,8 +659,11 @@ def fit_multi_parameters(
     request: MultiCalibrationRequest,
     sim_runner: Optional[SimRunner] = None,
     cancel_event: Optional[threading.Event] = None,
+    raw_payload: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Share material parameters across training runs; score held-out runs only after fitting."""
+    from .intake_audit import audit_campaign_intake
+
     if sim_runner is None:
         from .solver_coupled import run_simulation
 
@@ -572,6 +695,19 @@ def fit_multi_parameters(
 
     training = [request, *request.trainingRuns]
 
+    # Cache safe surrogate resolution per training run so thin preforms never lose porous volume on fast grid
+    surrogate_res_cache: dict[str, str] = {}
+
+    def _safe_surrogate_resolution(run: FurnaceRun | MultiCalibrationRequest, raw_cfg: dict[str, Any]) -> str:
+        if run.runId in surrogate_res_cache:
+            return surrogate_res_cache[run.runId]
+        for candidate in ("fast", "standard", "fine"):
+            trial = Config(**{**raw_cfg, "gridResolution": candidate})
+            if _resolved_porous_volume_m3(trial, run.arrangement) > 1.0e-12:
+                surrogate_res_cache[run.runId] = candidate
+                return candidate
+        raise ValueError(f"{run.runId} 即使 fine 网格也无法解析有效碳毡体积，请检查装填几何或样品尺寸")
+
     def evaluate(run: FurnaceRun | MultiCalibrationRequest, patch: dict[str, float], *, inverse=False):
         if cancel_event is not None and cancel_event.is_set():
             raise SimulationCancelledError("多参数标定已中止")
@@ -579,7 +715,10 @@ def fit_multi_parameters(
         if not run.config.schedule and not run.finalLayerDensities:
             raw["hours"] = max(p.timeHours for p in run.points)
         if inverse and request.useFastSurrogate:
-            raw.update(gridResolution="fast", macroSteps=min(4, run.config.macroSteps))
+            res_choice = _safe_surrogate_resolution(run, raw)
+            raw["gridResolution"] = res_choice
+            if res_choice == "fast":
+                raw["macroSteps"] = min(4, run.config.macroSteps)
         cfg = Config(**{**raw, **patch})
         arr = run.arrangement if run.arrangement is not None else generate_arrangement(cfg)
         sim = sim_runner(cfg, arr, cancel_event)
@@ -592,12 +731,31 @@ def fit_multi_parameters(
         diag = sim.get("diagnostics", {})
         audit = diag.get("numericalAudit")
         flow_passed = audit["maxFlowImbalancePct"] < 5 if audit else diag.get("converged")
+        sc = (audit or {}).get("speciesConvergence") or {}
+        species_failed = int(sc.get("failedSteps", 0)) if sc else 0
+        species_converged = sc.get("speciesConverged") if sc else None
+        species_ok = (species_failed == 0 and species_converged is not False) if audit is not None else diag.get("converged")
+        carbon_imb = (audit or {}).get("carbonImbalancePct")
+        carbon_limit = float((audit or {}).get("carbonLimitPct", CARBON_LIMIT_PCT))
+        carbon_ok = (
+            (carbon_imb is None or abs(float(carbon_imb)) <= carbon_limit)
+            if audit is not None
+            else diag.get("converged")
+        )
         if inverse and flow_passed is False:
             raise ValueError(f"{run.runId} 训练炉次流量平衡未达标")
         result = {
-            "runId": run.runId, "points": rows, "gridResolution": cfg.gridResolution,
+            "runId": run.runId,
+            "points": rows,
+            "gridResolution": cfg.gridResolution,
             "meanAbsGainErrorPct": float(np.mean(np.abs(errors))) * 100,
-            "flowBalancePassed": flow_passed, "audit": audit,
+            "flowBalancePassed": flow_passed,
+            "speciesConverged": species_converged,
+            "speciesFailedSteps": species_failed,
+            "carbonImbalancePct": carbon_imb,
+            "speciesOk": species_ok,
+            "carbonOk": carbon_ok,
+            "audit": audit,
         }
         observed = run.finalLayerDensities
         if observed and not inverse:
@@ -623,7 +781,14 @@ def fit_multi_parameters(
     identifiable = fitted["jacobianRank"] == len(names) and fitted["observations"] > len(names)
     train_results = [evaluate(run, param_map)[1] for run in training]
     holdout_results = [evaluate(run, param_map)[1] for run in request.holdoutRuns]
-    usable = identifiable and fitted["converged"] and all(r["flowBalancePassed"] for r in train_results)
+    usable = (
+        identifiable
+        and fitted["converged"]
+        and all(
+            bool(r["flowBalancePassed"]) and bool(r["speciesOk"]) and bool(r["carbonOk"])
+            for r in train_results
+        )
+    )
     ci_map = dict(zip(names, fitted["ci95"])) if usable else None
     source = "multi-calibrated" if len(names) > 1 else "calibrated"
     calibrated_cfg = Config(**{
@@ -631,6 +796,7 @@ def fit_multi_parameters(
         "kineticScaleSource": source if usable else "manual",
         "kineticScaleModelVersion": KINETIC_MODEL_VERSION,
     })
+    intake_audit = audit_campaign_intake(request, raw_dict=raw_payload, locale="zh-CN")
     return {
         "status": "ok",
         "parameters": param_map,
@@ -644,6 +810,7 @@ def fit_multi_parameters(
         "iterations": fitted["iterations"],
         "converged": fitted["converged"],
         "calibratedConfig": calibrated_cfg.model_dump(),
+        "intakeAudit": intake_audit,
     }
 
 

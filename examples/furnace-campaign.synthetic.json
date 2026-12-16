@@ -1,8 +1,46 @@
 {
+  "schemaVersion": "cvi-campaign-v1",
+  "campaignId": "synthetic-demo-01",
+  "isSynthetic": true,
+  "provenance": {
+    "facility": "Synthetic Demonstration Template (NOT real industrial furnace data)",
+    "furnaceModel": "Axisymmetric Hot-Wall Resistance CVI Demo Reactor (D=600 mm x H=900 mm)",
+    "gasFlowBasis": "STP-273.15K-101.325kPa",
+    "units": "mm, C, kPa, SLM (STP), h, g/cm3",
+    "measurementMethod": "Synthetic forward-model density template for intake verification",
+    "operatorOrCitation": "carbon-felt-cvi-lab M5 synthetic template",
+    "missingItems": [
+      "Replace with real measured industrial furnace runs before publishing holdout metrics"
+    ],
+    "duplicateCheck": "Synthetic demo only; distinct specimenIds and batchIds across training and holdout splits"
+  },
   "runId": "synthetic-A",
+  "specimenIds": ["SYN-A-01"],
+  "batchId": "SYN-BATCH-1",
+  "furnaceId": "DEMO-CVI-01",
+  "measurementMethod": "Synthetic Archimedes bulk density",
+  "uncertaintyNotes": "Synthetic demo values (+/- 0.005 g/cm3 nominal)",
   "config": {
-    "hours": 2, "temperature": 1050, "initialDensity": 0.2,
-    "layout": "single", "solverMode": "axisymmetric", "gridResolution": "fast", "macroSteps": 2
+    "diameter": 600.0,
+    "height": 900.0,
+    "layout": "single",
+    "layers": 1,
+    "thickness": 25.0,
+    "gap": 45.0,
+    "initialDensity": 0.2,
+    "fiberDensity": 1.8,
+    "pyrocarbonDensity": 2.1,
+    "gas": "methane",
+    "carrier": "nitrogen",
+    "fraction": 45.0,
+    "flow": 15.0,
+    "pressure": 10.0,
+    "temperature": 1050.0,
+    "hours": 2.0,
+    "heatingMode": "resistance",
+    "solverMode": "axisymmetric",
+    "gridResolution": "fast",
+    "macroSteps": 2
   },
   "points": [
     {"timeHours": 1, "meanDensity": 0.204},
@@ -13,9 +51,32 @@
   "holdoutRuns": [
     {
       "runId": "synthetic-B",
+      "specimenIds": ["SYN-B-01"],
+      "batchId": "SYN-BATCH-2",
+      "furnaceId": "DEMO-CVI-01",
+      "measurementMethod": "Synthetic Archimedes bulk density",
+      "uncertaintyNotes": "Synthetic holdout values (+/- 0.005 g/cm3 nominal)",
       "config": {
-        "hours": 2, "temperature": 1060, "initialDensity": 0.2,
-        "layout": "single", "solverMode": "axisymmetric", "gridResolution": "fast", "macroSteps": 2
+        "diameter": 600.0,
+        "height": 900.0,
+        "layout": "single",
+        "layers": 1,
+        "thickness": 25.0,
+        "gap": 45.0,
+        "initialDensity": 0.2,
+        "fiberDensity": 1.8,
+        "pyrocarbonDensity": 2.1,
+        "gas": "methane",
+        "carrier": "nitrogen",
+        "fraction": 45.0,
+        "flow": 15.0,
+        "pressure": 10.0,
+        "temperature": 1060.0,
+        "hours": 2.0,
+        "heatingMode": "resistance",
+        "solverMode": "axisymmetric",
+        "gridResolution": "fast",
+        "macroSteps": 2
       },
       "points": [{"timeHours": 2, "meanDensity": 0.21}],
       "finalLayerDensities": [0.21]

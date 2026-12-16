@@ -411,6 +411,7 @@ class ArrangementObject(BaseModel):
 class SimulationRequest(BaseModel):
     config: Config
     arrangement: Optional[list[ArrangementObject]] = Field(default=None, max_length=128)
+    locale: Optional[Literal["en", "zh-CN"]] = None
 
 
 SWEEPABLE_PARAMETERS = Literal[
@@ -453,6 +454,7 @@ class SweepRequest(BaseModel):
     minValue: float
     maxValue: float
     steps: int = Field(default=6, ge=3, le=11)
+    locale: Optional[Literal["en", "zh-CN"]] = None
 
     @model_validator(mode="after")
     def validate_sweep_bounds(self) -> "SweepRequest":

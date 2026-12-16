@@ -1,15 +1,18 @@
-"""Phase M4-B Independent International-Journal Blind Validation Suite (read-only, frozen models, zero fitting).
+"""Phase M4-B / M5-A Independent International-Journal Blind Validation Suite (read-only, frozen models, zero fitting).
 
 Strict separation from CVI-7/1 scoring and any calibration loop:
   - split == "blind" on every dataset card
   - zero overlap with QUANTITATIVE_BENCHMARKS, Li 2008 transfer, or CONTEXTUAL_PAPER_DATA
   - frozen nominal model parameters (kineticScale=1.0, zero fitting, scorecard=None)
   - complete gemini-handoff.md Section 5 provenance metadata cards
+  - 6 verified blind datasets: 45 reproducible cases (35 independent-lab / 33 fibrous),
+    125 spatial readings (80 fibrous + 45 axial wall), 15 quantitative propane cases.
 """
 from __future__ import annotations
 
 import base64
 import math
+import threading
 import time
 from typing import Any, Literal, Optional
 
@@ -18,10 +21,23 @@ from pydantic import BaseModel, Field, model_validator
 
 from .config import ArrangementObject, Config
 from .geometry import build_axisymmetric_grid
-from .materials import P_STD_PA, RHO_PYC, SLM_TO_STD_M3_S, T_STD_K, felt_surface_area
+from .materials import (
+    P_STD_PA,
+    RHO_PYC,
+    SLM_TO_STD_M3_S,
+    T_STD_K,
+    felt_microstructure,
+    felt_surface_area,
+    mixture_gas_properties,
+)
+from .runtime import SimulationCancelledError
 from .solver_coupled import run_simulation
+from .solver_flow import solve_flow_2d
+from .solver_species import M_CARBON, _reaction_rates, _surface_terms, solve_species_2d
 
 BlindGridResolution = Literal["fast", "standard", "fine"]
+BlindProtocolVersion = "m4-blind-validation-v1"
+BlindCatalogVersion = "m5-blind-catalog-v2"
 
 FROZEN_BLIND_MODEL_PRESETS: dict[str, dict[str, Any]] = {
     "legacy": {
@@ -29,26 +45,44 @@ FROZEN_BLIND_MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Frozen Legacy (M1 adaptive)",
         "microstructureModel": "legacy",
         "kineticsModel": "legacy",
+        "supportedGases": ["methane", "propane"],
     },
     "ts-bosanquet": {
         "id": "ts-bosanquet",
         "label": "Frozen TS-Bosanquet + Legacy Kinetics (M1 adaptive)",
         "microstructureModel": "ts-bosanquet",
         "kineticsModel": "legacy",
+        "supportedGases": ["methane", "propane"],
+    },
+    "rikvold-stell-ts": {
+        "id": "rikvold-stell-ts",
+        "label": "Frozen Rikvold-Stell-TS + Legacy Kinetics (M1 adaptive)",
+        "microstructureModel": "rikvold-stell-ts",
+        "kineticsModel": "legacy",
+        "supportedGases": ["methane", "propane"],
     },
     "m3-lh-saturated": {
         "id": "m3-lh-saturated",
         "label": "Frozen TS-Bosanquet + M3 LH-Saturated F1 (M1 adaptive)",
         "microstructureModel": "ts-bosanquet",
         "kineticsModel": "m3-lh-saturated",
+        "supportedGases": ["methane"],
     },
     "m3-lh-pathway": {
         "id": "m3-lh-pathway",
         "label": "Frozen TS-Bosanquet + M3 LH-Pathway F4 (M1 adaptive)",
         "microstructureModel": "ts-bosanquet",
         "kineticsModel": "m3-lh-pathway",
+        "supportedGases": ["methane"],
     },
 }
+
+_METHANE_SUPPORTED_PRESETS: list[str] = [
+    pid for pid, p in FROZEN_BLIND_MODEL_PRESETS.items() if "methane" in p["supportedGases"]
+]
+_PROPANE_SUPPORTED_PRESETS: list[str] = [
+    pid for pid, p in FROZEN_BLIND_MODEL_PRESETS.items() if "propane" in p["supportedGases"]
+]
 
 _M1_FROZEN_KWARGS: dict[str, Any] = {
     "speciesConvergenceMode": "adaptive",
@@ -217,17 +251,87 @@ _BENZINGER_PART23_SPECS: list[dict[str, Any]] = [
     {"id": "B3-akhareP100-10kPa", "series": "Part-III-P100-check", "curveKey": "B3-pure-10kPa", "p_ch4_pa": 10000, "p_tot_kpa": 100.0, "carrier": "argon"},
 ]
 
+# Phase M5-A Dataset 1: Vignoles et al. (2012) — CNRS / LCTS Bordeaux (pure C3H8, direct tabular)
+_VIGNOLES2012_RUNS: list[dict[str, Any]] = [
+    {"id": "P5-1", "type": "2.5d-preform", "T_K": 1323.0, "T_C": 1050.0, "P_kPa": 5.0, "tau_s": 0.1, "hours": 28.5, "cvdRateUgCm2Min": 2.1, "borderThicknessUm": 12.0, "centerThicknessUm": 7.0, "textureExp": "SL-RL"},
+    {"id": "P5-2", "type": "2.5d-preform", "T_K": 1323.0, "T_C": 1050.0, "P_kPa": 5.0, "tau_s": 0.35, "hours": 18.0, "cvdRateUgCm2Min": 1.7, "borderThicknessUm": 6.0, "centerThicknessUm": 3.0, "textureExp": "SL"},
+    {"id": "P5-3", "type": "2.5d-preform", "T_K": 1323.0, "T_C": 1050.0, "P_kPa": 5.0, "tau_s": 3.0, "hours": 15.0, "cvdRateUgCm2Min": 1.4, "borderThicknessUm": 13.0, "centerThicknessUm": 3.0, "textureExp": "ReL-SL"},
+    {"id": "P2-3", "type": "2.5d-preform", "T_K": 1323.0, "T_C": 1050.0, "P_kPa": 2.0, "tau_s": 3.0, "hours": 14.5, "cvdRateUgCm2Min": 3.8, "borderThicknessUm": 4.0, "centerThicknessUm": 1.0, "textureExp": "ReL-SL"},
+    {"id": "P0.5-1", "type": "2.5d-preform", "T_K": 1323.0, "T_C": 1050.0, "P_kPa": 0.5, "tau_s": 0.065, "hours": 22.0, "cvdRateUgCm2Min": 0.9, "borderThicknessUm": 4.0, "centerThicknessUm": 1.0, "textureExp": "RL"},
+    {"id": "F1", "type": "carbon-foam-60ppi", "T_K": 1223.0, "T_C": 950.0, "P_kPa": 5.0, "tau_s": 0.2, "hours": 19.0, "cvdRateUgCm2Min": 4.9, "borderThicknessUm": 25.0, "centerThicknessUm": 25.0, "textureExp": "SL"},
+    {"id": "F2", "type": "carbon-foam-60ppi", "T_K": 1223.0, "T_C": 950.0, "P_kPa": 5.0, "tau_s": 3.0, "hours": 11.916666666666666, "cvdRateUgCm2Min": 22.3, "borderThicknessUm": 37.0, "centerThicknessUm": 37.0, "textureExp": "ReL"},
+]
+
+# Phase M5-A Dataset 2: Park et al. (1994) — KRICT/KAIST/ADD South Korea (C3H8/N2 L8 matrix + 64 slices)
+_PARK1994_SLICE_POS_MM: list[int] = [0, 2, 4, 6, 8, 10, 12, 14]
+_PARK1994_RUNS: list[dict[str, Any]] = [
+    {"id": "No.1", "T_C": 900.0, "c3h8Pct": 100.0, "flowSccm": 100.0, "P_torr": 50.0, "P_kPa": 6.6661, "bulkDensityExp": 1.39, "apparentPorosityExpPct": 17.2, "crustBottomUm": 2.0, "crustTopUm": 0.5, "surfaceDepositPct": 1.0, "sliceDensityExp": [1.483, 1.452, 1.445, 1.434, 1.441, 1.453, 1.429, 1.495]},
+    {"id": "No.2", "T_C": 900.0, "c3h8Pct": 100.0, "flowSccm": 10.0, "P_torr": 5.0, "P_kPa": 0.6666, "bulkDensityExp": 1.36, "apparentPorosityExpPct": 19.3, "crustBottomUm": 1.0, "crustTopUm": None, "surfaceDepositPct": 1.0, "sliceDensityExp": [1.442, 1.419, 1.409, 1.412, 1.419, 1.418, 1.432, 1.458]},
+    {"id": "No.3", "T_C": 900.0, "c3h8Pct": 5.0, "flowSccm": 100.0, "P_torr": 5.0, "P_kPa": 0.6666, "bulkDensityExp": 1.35, "apparentPorosityExpPct": 20.8, "crustBottomUm": None, "crustTopUm": None, "surfaceDepositPct": None, "sliceDensityExp": [1.434, 1.423, 1.412, 1.416, 1.411, 1.411, 1.408, 1.443]},
+    {"id": "No.4", "T_C": 900.0, "c3h8Pct": 5.0, "flowSccm": 10.0, "P_torr": 50.0, "P_kPa": 6.6661, "bulkDensityExp": 1.34, "apparentPorosityExpPct": 21.0, "crustBottomUm": None, "crustTopUm": None, "surfaceDepositPct": None, "sliceDensityExp": [1.406, 1.38, 1.404, 1.397, 1.411, 1.395, 1.398, 1.433]},
+    {"id": "No.5", "T_C": 1100.0, "c3h8Pct": 100.0, "flowSccm": 100.0, "P_torr": 5.0, "P_kPa": 0.6666, "bulkDensityExp": 1.46, "apparentPorosityExpPct": 13.4, "crustBottomUm": 15.0, "crustTopUm": 2.0, "surfaceDepositPct": 5.8, "sliceDensityExp": [1.53, 1.481, 1.476, 1.457, 1.459, 1.457, 1.448, 1.503]},
+    {"id": "No.6", "T_C": 1100.0, "c3h8Pct": 100.0, "flowSccm": 10.0, "P_torr": 50.0, "P_kPa": 6.6661, "bulkDensityExp": 1.4, "apparentPorosityExpPct": 17.0, "crustBottomUm": 2.0, "crustTopUm": 1.0, "surfaceDepositPct": 2.5, "sliceDensityExp": [1.473, 1.432, 1.441, 1.431, 1.447, 1.443, 1.433, 1.5]},
+    {"id": "No.7", "T_C": 1100.0, "c3h8Pct": 5.0, "flowSccm": 100.0, "P_torr": 50.0, "P_kPa": 6.6661, "bulkDensityExp": 1.39, "apparentPorosityExpPct": 17.2, "crustBottomUm": 2.0, "crustTopUm": 1.0, "surfaceDepositPct": 2.8, "sliceDensityExp": [1.473, 1.444, 1.445, 1.449, 1.448, 1.446, 1.449, 1.505]},
+    {"id": "No.8", "T_C": 1100.0, "c3h8Pct": 5.0, "flowSccm": 10.0, "P_torr": 5.0, "P_kPa": 0.6666, "bulkDensityExp": 1.36, "apparentPorosityExpPct": 19.2, "crustBottomUm": 0.8, "crustTopUm": 0.4, "surfaceDepositPct": 1.5, "sliceDensityExp": [1.466, 1.444, 1.441, 1.448, 1.442, 1.447, 1.451, 1.52]},
+]
+
+# Phase M5-A Dataset 3: Sohda & Diefendorf (1997) — Nippon Oil / Clemson (pure CH4, 45 axial pts + 3 felt + 4 MS)
+_SOHDA1997_FELT_CASES: list[dict[str, Any]] = [
+    {"id": "Felt-1100C-100h", "T_C": 1100.0, "hours": 100.0, "rhoExpGcm3": 1.075, "surfaceDepositUm": 16.0, "outOfWindow": False},
+    {"id": "Felt-1300C-18h", "T_C": 1300.0, "hours": 18.0, "rhoExpGcm3": 1.245, "surfaceDepositUm": 100.0, "outOfWindow": False},
+    {"id": "Felt-1400C-15h", "T_C": 1400.0, "hours": 15.0, "rhoExpGcm3": 0.972, "surfaceDepositUm": 95.5, "outOfWindow": True},
+]
+
+_SOHDA1997_AXIAL_PROFILES: dict[str, dict[str, Any]] = {
+    "T1100-P20Torr": {
+        "T_C": 1100.0, "P_torr": 20.0, "P_kPa": 2.6664, "outOfWindow": False,
+        "pts": [(12.0, 0.22), (34.0, 0.2), (50.0, 0.17), (80.0, 0.16), (112.0, 0.14), (143.0, 0.13), (160.0, 0.12), (190.0, 0.08)],
+    },
+    "T1300-P2Torr": {
+        "T_C": 1300.0, "P_torr": 2.0, "P_kPa": 0.2666, "outOfWindow": False,
+        "pts": [(12.0, 0.88), (34.0, 1.13), (50.0, 1.27), (80.0, 1.44), (112.0, 1.48), (143.0, 1.45), (160.0, 1.4), (190.0, 1.02)],
+    },
+    "T1300-P10Torr": {
+        "T_C": 1300.0, "P_torr": 10.0, "P_kPa": 1.3332, "outOfWindow": False,
+        "pts": [(12.0, 1.54), (34.0, 2.7), (50.0, 3.45), (80.0, 3.82), (112.0, 3.63), (143.0, 3.05), (160.0, 3.05), (190.0, 1.65)],
+    },
+    "T1300-P20Torr": {
+        "T_C": 1300.0, "P_torr": 20.0, "P_kPa": 2.6664, "outOfWindow": False,
+        "pts": [(12.0, 5.42), (50.0, 6.4), (80.0, 5.6), (112.0, 5.4), (143.0, 5.48), (160.0, 5.38), (190.0, 4.1)],
+    },
+    "T1300-P50Torr": {
+        "T_C": 1300.0, "P_torr": 50.0, "P_kPa": 6.6661, "outOfWindow": False,
+        "pts": [(12.0, 7.18), (34.0, 9.32), (50.0, 8.54), (80.0, 6.57), (112.0, 3.85), (143.0, 3.08), (160.0, 2.58), (190.0, 1.02)],
+    },
+    "T1400-P20Torr": {
+        "T_C": 1400.0, "P_torr": 20.0, "P_kPa": 2.6664, "outOfWindow": True,
+        "pts": [(12.0, 3.32), (34.0, 5.45), (50.0, 6.12), (112.0, 6.38), (143.0, 5.58), (190.0, 2.48)],
+    },
+}
+
+_SOHDA1997_SPECIATION_PTS: list[dict[str, float]] = [
+    {"tau_s": 0.12, "CH4": 0.42, "C2H2": 0.17, "C6H6": 0.00053, "C6H6_over_C2H2": 0.003},
+    {"tau_s": 0.17, "CH4": 0.51, "C2H2": 0.091, "C6H6": 0.00035, "C6H6_over_C2H2": 0.0036},
+    {"tau_s": 0.26, "CH4": 0.25, "C2H2": 0.044, "C6H6": 0.000135, "C6H6_over_C2H2": 0.003},
+    {"tau_s": 0.43, "CH4": 0.096, "C2H2": 0.016, "C6H6": 3.0e-6, "C6H6_over_C2H2": 0.00018},
+]
+
 BLIND_DATASETS: dict[str, dict[str, Any]] = {
     "jeong2019-kicet": {
         "sourceId": "jeong2019-kicet",
         "title": "Jeong, Choi & Yoon (2019) — KICET 2.5D PAN Carbon Felt Vacuum ICVI",
         "paper": "Jeong, Choi & Yoon, J. Korean Ceram. Soc. 56(3) (2019) 291–297",
+        "citation": "Jeong, Choi & Yoon, J. Korean Ceram. Soc. 56(3) (2019) 291–297",
         "doi": "10.4191/kcers.2019.56.3.09",
         "lab": "Korea Institute of Ceramic Engineering and Technology (KICET), Icheon, South Korea",
+        "labLineage": "independent-lab",
         "furnace": "Vertical hot-wall tubular ICVI furnace (reconstructed isothermal zone D=120 mm, H=240 mm matching tau=1.3 s)",
         "specimens": ["P5 (5% CH4 / 95% H2)", "P100 (100% CH4)"],
         "material": "2.5D needle-punched PAN carbon felt disc, D=50 mm x 10 mm, rho0=0.45 g/cm3 (PAN rho_f=1.76 -> eps0=0.7443, nominal r_f=3.5 um)",
         "substrate": "2.5d-pan-carbon-felt",
+        "precursor": "CH4 / H2",
+        "precursorGas": "methane",
+        "supportedPresets": list(_METHANE_SUPPORTED_PRESETS),
         "fixture": "Horizontal disc in vertical tubular hot zone; spatial FE-SEM sampling at Top (inlet-facing), Center, and Bottom (outlet-facing) across 10 mm thickness",
         "gasBasis": "Total flow 300 sccm (0.30 SLM at STP 273.15 K / 101.325 kPa), P_tot=10 Torr (1.3332 kPa), tau=1.3 s; P5: p_CH4=0.0667 kPa + p_H2=1.2666 kPa; P100: p_CH4=1.3332 kPa",
         "tpHistory": "Isothermal 1200 C (1473.15 K), isobaric 1.3332 kPa; thin-film growth regime (5 h steady-rate proxy)",
@@ -242,6 +346,7 @@ BLIND_DATASETS: dict[str, dict[str, Any]] = {
         "duplicateCheck": "Confirmed absent from CVI-7/1, Li 2008 transfer, and CONTEXTUAL_PAPER_DATA; 100% independent Korean lab",
         "split": "blind",
         "caseCount": 2,
+        "spatialReadingCount": 6,
         "referenceSummary": {
             "P5TargetMeanNmH": 18.0,
             "P100TargetMeanNmH": 179.7,
@@ -258,12 +363,17 @@ BLIND_DATASETS: dict[str, dict[str, Any]] = {
         "sourceId": "nam2020-vast",
         "title": "Nam et al. (2020) — VAST Hanoi Pressure & Temperature Sweep (9 Runs)",
         "paper": "Nam, Thu, Hong, Dung, Thanh & Huong, Chem. Eng. Trans. 78 (2020) 211–216",
+        "citation": "Nam, Thu, Hong, Dung, Thanh & Huong, Chem. Eng. Trans. 78 (2020) 211–216",
         "doi": "10.3303/CET2078036",
         "lab": "Vietnam Academy of Science and Technology (VAST), Hanoi, Vietnam",
+        "labLineage": "independent-lab",
         "furnace": "Nabertherm tubular furnace (L=1000 mm; modeled isothermal hot zone D=45 mm, H=200 mm consistent with Eq. 5 residence time)",
         "specimens": [c["id"] for c in _NAM2020_CASES],
         "material": "Pre-carbonized carbon cloth + nanographite + coal-tar pitch C/C cube 1x1x1 cm3 (equiv cylinder D=11.284 mm, H=10 mm), rho0=1.604-1.616 g/cm3, open porosity 14.64-15.39%, closed porosity 13.71-14.12%",
         "substrate": "pre-carbonized-cc-cloth-pitch",
+        "precursor": "CH4 / H2 (1:2)",
+        "precursorGas": "methane",
+        "supportedPresets": list(_METHANE_SUPPORTED_PRESETS),
         "fixture": "Single 1 cm3 preform centered in the isothermal zone of the tubular furnace",
         "gasBasis": "CH4:H2 = 1:2 (33.33% CH4 / 66.67% H2), 90 mL/min CH4 + 180 mL/min H2 = 0.27 SLM (STP); P_tot in {6.6, 15, 16, 30, 60, 93.3} kPa",
         "tpHistory": "Isothermal 10 h per run; Table 1: 1100 C at 6.6-93.3 kPa; Table 2: 16 kPa at 1000-1150 C",
@@ -278,6 +388,7 @@ BLIND_DATASETS: dict[str, dict[str, Any]] = {
         "duplicateCheck": "Confirmed absent from CVI-7/1, Li 2008 transfer, and CONTEXTUAL_PAPER_DATA; 100% independent Vietnamese lab",
         "split": "blind",
         "caseCount": len(_NAM2020_CASES),
+        "spatialReadingCount": 0,
         "referenceSummary": {
             "pressureSweepKPa": [6.6, 15.0, 30.0, 60.0, 93.3],
             "temperatureSweepC": [1000.0, 1050.0, 1100.0, 1150.0],
@@ -294,12 +405,17 @@ BLIND_DATASETS: dict[str, dict[str, Any]] = {
         "sourceId": "benzinger1998-1999-part23",
         "title": "Benzinger & Hüttinger Parts II & III (1998–1999) — Sintered Al2O3 Domain-Boundary Stress Test",
         "paper": "Benzinger & Hüttinger, Carbon 36 (1998) 1033–1042 (Part II) & Carbon 37 (1999) 181–193 (Part III); digitized in Akhare et al., npj Comput. Mater. 10:120 (2024)",
+        "citation": "Benzinger & Hüttinger, Carbon 36 (1998) 1033–1042 & Carbon 37 (1999) 181–193",
         "doi": "10.1016/S0008-6223(97)00238-8; 10.1016/S0008-6223(97)00239-X",
         "lab": "Universität Karlsruhe (TH), Germany (same PI lineage as CVI-7/1 Part V felt, separate Parts II & III on sintered Al2O3 ceramic)",
+        "labLineage": "same-lab-karlsruhe-ceramic",
         "furnace": "Vertical thermobalance tubular reactor (D=22 mm, H=80 mm hot zone proxy, tau=1.0 s)",
         "specimens": [s["id"] for s in _BENZINGER_PART23_SPECS],
         "material": "Porous sintered alpha-Al2O3 cylinder (NON-FELT ceramic substrate), D=16 mm x H=20 mm, rho0=1.40 g/cm3, eps0=0.23, mean pore diameter d_p=30 um (r_f_eq=15 um)",
         "substrate": "sintered-al2o3-domain-boundary",
+        "precursor": "CH4 / Ar",
+        "precursorGas": "methane",
+        "supportedPresets": list(_METHANE_SUPPORTED_PRESETS),
         "fixture": "Vertical microbalance-suspended cylinder in 22 mm tubular reactor (suspension wire omitted)",
         "gasBasis": "Constant tau=1.0 s at 1100 C (0.01554-0.31085 SLM); Part II: P_tot=20 kPa CH4/Ar (p_CH4=2.5, 5, 10, 20 kPa); Part III: pure CH4 at P_tot=5, 10, 30, 50, 100 kPa + Akhare P_tot=100 kPa check",
         "tpHistory": "Isothermal 1100 C (1373.15 K), isobaric per curve, 8–80 h continuous thermobalance curves (69 digitized points)",
@@ -313,16 +429,209 @@ BLIND_DATASETS: dict[str, dict[str, Any]] = {
         "duplicateCheck": "Confirmed absent from CVI-7/1 (Part V carbon felt), Li 2008 transfer, and CONTEXTUAL_PAPER_DATA",
         "split": "blind",
         "caseCount": len(_BENZINGER_PART23_SPECS),
+        "spatialReadingCount": 0,
         "referenceSummary": {
             "totalCurves": len(_BENZINGER_PART23_SPECS),
             "totalTimePoints": sum(len(_BENZINGER_PART23_CURVES[s["curveKey"]]) for s in _BENZINGER_PART23_SPECS[:9]),
             "frozenAuditHighlights": {
                 "experimentalAsymptoteDmOverM0": [0.145, 0.155],
                 "feltSolverCeilingDmOverM0": 0.255,
-                "honestGap": "All 4 carbon-felt models overshoot (+86%..+101%) because sintered Al2O3 closes at eps_res~12.7% vs felt EPS_CLOSED=6.0% and felt Sv is ~3.4x higher than ceramic capillary 4*eps/d_p.",
+                "honestGap": "All carbon-felt models overshoot (+86%..+101%) because sintered Al2O3 closes at eps_res~12.7% vs felt EPS_CLOSED=6.0% and felt Sv is ~3.4x higher than ceramic capillary 4*eps/d_p.",
             },
         },
     },
+    "vignoles2012-lcts-propane": {
+        "sourceId": "vignoles2012-lcts-propane",
+        "title": "Vignoles et al. (2012) — CNRS/LCTS Bordeaux Pure Propane ICVI (5 Fibrous 2.5D + 2 Foam)",
+        "paper": "Vignoles et al., Ceram. Eng. Sci. Proc. 33(8) (2012) 153–165; CNRS PYROMAN Carbon 2012 #133 OA companion",
+        "citation": "Vignoles et al., Ceram. Eng. Sci. Proc. 33(8) (2012) 153–165",
+        "doi": "10.1002/9781118217528.ch16",
+        "lab": "CNRS / LCTS (UMR 5801), Université de Bordeaux, Pessac, France",
+        "labLineage": "independent-lab",
+        "furnace": "Vertical hot-wall tubular ICVI reactor: inner diameter D=34 mm, isothermal hot-zone length H=30 mm (+/-10 K)",
+        "specimens": [r["id"] for r in _VIGNOLES2012_RUNS],
+        "material": "5 fibrous 2.5D needle-punched carbon preforms (D=10x10 mm, eps0=0.82, rho0=0.3168 g/cm3, r_f=3.5 um) + 2 vitreous 60-ppi carbon foam stress tests (D=10x10 mm, eps0=0.98, rho0=0.030 g/cm3)",
+        "substrate": "2.5d-carbon-preform-and-foam-domain-boundary",
+        "precursor": "100% C3H8",
+        "precursorGas": "propane",
+        "supportedPresets": list(_PROPANE_SUPPORTED_PRESETS),
+        "fixture": "Single D=10x10 mm cylinder coaxially suspended at center of 30 mm hot zone inside D=34 mm tube",
+        "gasBasis": "100% pure propane (C3H8); residence time tau=0.065–3.0 s in 27.238 cm3 hot zone -> Q_STP in [0.00216, 0.1617] SLM",
+        "tpHistory": "Isothermal, isobaric: P-series 1050 C (1323 K), P in {0.5, 2.0, 5.0} kPa, 14.5–28.5 h; F-series 950 C (1223 K), 5.0 kPa, 11.9–19.0 h",
+        "measurementMethod": "Table 1 flat-substrate gravimetric CVD rate [ug/(cm2*min)]; Table 2 PLOM/SEM Border & Center PyC thickness [um] (10 fibrous + 2 foam direct tabular readings)",
+        "uncertainty": "Temperature +/-10 K; Table 2 optical PyC thicknesses rounded to nearest 1 um (+/-0.5 to +/-1.0 um)",
+        "digitizedFlag": False,
+        "missingItems": [
+            "Upstream preheat length beyond the 30 mm +/-10 K zone (audited via H=60 mm sensitivity)",
+            "Exact fiber radius & bimodal tow/inter-tow pore split (r_f=3.5 vs 4.5 um sensitivity)",
+            "Exact 60 ppi foam strut diameter and final bulk preform density",
+        ],
+        "duplicateCheck": "Confirmed absent from CVI-7/1, Li 2008 transfer, CONTEXTUAL_PAPER_DATA, and M4 blind datasets; 100% independent French lab",
+        "split": "blind",
+        "caseCount": len(_VIGNOLES2012_RUNS),
+        "spatialReadingCount": 10,
+        "referenceSummary": {
+            "fibrousPreformCases": 5,
+            "foamStressTestCases": 2,
+            "fibrousSpatialReadings": 10,
+            "frozenAuditHighlights": {
+                "legacyFibrousBorderMapeCylPct": 65.94,
+                "legacyFibrousCenterMapeCylPct": 38.22,
+                "rikvoldFibrousBorderMapeCylPct": 62.80,
+                "foamUnderpredictionPct": -88.5,
+                "honestGap": "Built-in frozen propane kinetics retains legacy H-stoichiometry (C3H8 -> 1.5 C2H4 + 2.5 H2) and omits C2H2 (c5_s=0), causing ~88% foam thickness underprediction at 950 C and near-zero Border-Center gradients; single-scale felt closure also caps delta_cyl <= 4.5 um vs 12-13 um bimodal inter-tow coatings.",
+            },
+        },
+    },
+    "park1994-krict-propane": {
+        "sourceId": "park1994-krict-propane",
+        "title": "Park et al. (1994) — KRICT/KAIST C3H8/N2 L8 Orthogonal Matrix & 64 Spatial Density Slices",
+        "paper": "Park et al., Korean J. Mater. Res. 4(3) (1994) 259–267 (KoreaScience JAKO199411920332295)",
+        "citation": "Park et al., Korean J. Mater. Res. 4(3) (1994) 259–267",
+        "doi": "KoreaScience:JAKO199411920332295",
+        "persistentId": "KoreaScience:JAKO199411920332295",
+        "lab": "Korea Research Institute of Chemical Technology (KRICT), KAIST, ADD & Daewoo Heavy Industries, South Korea",
+        "labLineage": "independent-lab",
+        "furnace": "Vertical cylindrical hot-wall graphite furnace: ID=150 mm, hot-zone height H=200 mm, upward bottom-to-top gas flow",
+        "specimens": [r["id"] for r in _PARK1994_RUNS],
+        "material": "8-harness satin PAN cloth / phenolic 1st-carbonized C/C block 50x40x15 mm (area-equiv cylinder D_eq=50.46 mm x 15 mm), rho0=1.34 g/cm3, open porosity 27.4% (rho_skel=1.8457 g/cm3)",
+        "substrate": "1st-carbonized-pan-cloth-phenolic-block",
+        "precursor": "C3H8 / N2 (5% & 100%)",
+        "precursorGas": "propane",
+        "supportedPresets": list(_PROPANE_SUPPORTED_PRESETS),
+        "fixture": "Horizontal 50x40x15 mm block centered in D=150x200 mm hot zone; bottom surface faces upward gas inlet (thicker bottom crust in Table 4)",
+        "gasBasis": "C3H8 + N2 at 5% or 100% C3H8; total MFC flow 10 or 100 SCCM (0.010 or 0.100 SLM STP); P_tot = 5 Torr (0.6666 kPa) or 50 Torr (6.6661 kPa)",
+        "tpHistory": "Isothermal, isobaric: 900 C (No.1–4) or 1100 C (No.5–8), fixed 100 h across all 8 L8 runs",
+        "measurementMethod": "Table 3 (direct tabular): ASTM C20-87 bulk density & open porosity; Table 4: Bottom/Top crust thickness; Fig. 2 (crosshair-verified digitized): 8x8=64 through-thickness 2 mm slice densities",
+        "uncertainty": "Table 3 +/-0.01 g/cm3, +/-0.1% porosity; Fig. 2 digitization +/-0.004 g/cm3 (wafer slicing opens closed voids +0.04..0.06 g/cm3, so bulk rho and surface-core contrast dSC are scored separately)",
+        "digitizedFlag": True,
+        "digitizedFlagTables": False,
+        "digitizedFlagProfiles": True,
+        "missingItems": [
+            "Pre-DOI 1994 publication (persistent KoreaScience ID verified)",
+            "Exact pore-size distribution / specific surface area Sv of 1st-carbonized phenolic-cloth laminate (r_f=3.5 vs 7.0 um audited)",
+            "Exact specimen holder geometry (2D equivalent cylinder vs 3D heated rectangular box cross-checked)",
+        ],
+        "duplicateCheck": "Confirmed absent from CVI-7/1, Li 2008 transfer, CONTEXTUAL_PAPER_DATA, and Jeong 2019 (distinct institution, 25 years earlier)",
+        "split": "blind",
+        "caseCount": len(_PARK1994_RUNS),
+        "spatialReadingCount": 64,
+        "referenceSummary": {
+            "bulkTabularReadings": 16,
+            "spatialSliceReadings": 64,
+            "frozenAuditHighlights": {
+                "legacyAll8RhoRmseGcm3": 0.1800,
+                "tsBosanquetAll8RhoRmseGcm3": 0.1373,
+                "rikvoldAll8RhoMaeGcm3": 0.1117,
+                "tsBosanquetSpearmanRankR": 0.5422,
+                "no6LegacyFrozenCarbonImbalancePct": 4.4626,
+                "no6ReconcileOutletCarbonImbalancePct": 2.92e-10,
+                "honestGap": "All frozen propane models overpredict phenolic-cloth laminate bulk density (clean-fiber Sv exceeds laminate Sv) and invert No.1 vs No.5 rank; at 10 SCCM (No.6), legacy-frozen shows 4.46-6.33% carbon leakage (reconcile-outlet reduces it to 2.92e-10%).",
+            },
+        },
+    },
+    "sohda1997-tanso-methane": {
+        "sourceId": "sohda1997-tanso-methane",
+        "title": "Sohda & Diefendorf (1997) — Nippon Oil/Clemson Pure CH4 Axial Profiles, Rayon Felt & Exhaust MS",
+        "paper": "Sohda & Diefendorf, TANSO 1997, No. 179, pp. 153–158 (J-STAGE Gold OA)",
+        "citation": "Sohda & Diefendorf, TANSO 1997, No. 179, pp. 153–158",
+        "doi": "10.7209/tanso.1997.153",
+        "lab": "Central Technical Research Laboratory, Nippon Oil Co., Ltd. (Yokohama, Japan) & Clemson University (SC, USA)",
+        "labLineage": "independent-lab",
+        "furnace": "Vertical hot-wall graphite tube ID=74 mm with concentric D=56x220 mm graphite block leaving exact 9 mm annular gap (bottom-to-top flow; computed tau=0.410 s matches printed 0.42 s)",
+        "specimens": [
+            "3A: 6 axial wall deposition profiles (45 spatial pts, 1100–1400 C, 2–50 Torr)",
+            "3B: 3 rayon carbon-felt runs (1100 C x 100 h, 1300 C x 18 h, 1400 C x 15 h OOW)",
+            "3C: 4 exhaust MS speciation pts (1300 C, 20 Torr, tau=0.12–0.43 s)",
+        ],
+        "material": "3A: dense graphite coupons along 9 mm annulus; 3B: rayon-based carbon felt (rho0=0.080 g/cm3, rho_f=1.50 g/cm3 -> eps0=0.9467, nominal r_f=5.0 um)",
+        "substrate": "rayon-carbon-felt-and-graphite-annulus",
+        "precursor": "100% CH4",
+        "precursorGas": "methane",
+        "supportedPresets": list(_METHANE_SUPPORTED_PRESETS),
+        "fixture": "Concentric solid graphite block D=56x220 mm inside ID=74 mm tube; 3B felt seated in mid-height 10 mm annular pocket preserving 9 mm flow gap",
+        "gasBasis": "100% pure CH4, upward bottom-to-top flow 270 sccm (0.270 SLM STP) for 3A/3B; 0.258–0.924 SLM for 3C residence-time sweep",
+        "tpHistory": "1100 / 1300 / 1400 C (1400 C explicitly tagged outOfWindow > 1300 C nominal ceiling), P in {2, 10, 20, 50} Torr (0.267–6.666 kPa)",
+        "measurementMethod": "Figs. 4 & 10: optical axial PyC deposition rate [um/h] (45 pts); Fig. 7: rayon felt bulk density [g/cm3]; Fig. 6: quadrupole MS exhaust mole fractions (CH4, C2H2, C6H6)",
+        "uncertainty": "400 DPI crosshair-verified digitization: +/-0.05 um/h (Figs. 4/10), +/-0.015 g/cm3 (Fig. 7), +/-10% rel. (log-scale Fig. 6)",
+        "digitizedFlag": True,
+        "missingItems": [
+            "Exact machined pocket geometry for Fig. 7 rayon felt (10 mm annular pocket vs 20 mm free cylinder audited)",
+            "Exact rayon fiber radius & skeletal density (r_f=5.0 vs 3.5 um audited)",
+            "Upstream preheater length below y=0 mm (Fig. 2 shows 1245 C already at y=10 mm)",
+            "1400 C sits 100 C above Config.temperature nominal ceiling (1300 C) and is tagged outOfWindow=True",
+        ],
+        "duplicateCheck": "Confirmed absent from CVI-7/1, Li 2008 transfer, CONTEXTUAL_PAPER_DATA, and all M4/M5 datasets; 100% independent Japan/USA lab",
+        "split": "blind",
+        "caseCount": len(_SOHDA1997_AXIAL_PROFILES) + len(_SOHDA1997_FELT_CASES),
+        "spatialReadingCount": sum(len(v["pts"]) for v in _SOHDA1997_AXIAL_PROFILES.values()),
+        "referenceSummary": {
+            "axialProfileCases": len(_SOHDA1997_AXIAL_PROFILES),
+            "axialSpatialReadings": sum(len(v["pts"]) for v in _SOHDA1997_AXIAL_PROFILES.values()),
+            "feltCases": len(_SOHDA1997_FELT_CASES),
+            "speciationPoints": len(_SOHDA1997_SPECIATION_PTS),
+            "frozenAuditHighlights": {
+                "felt1300CLegacyGcm3": 0.4742,
+                "felt1300CM3PathwayGcm3": 0.9889,
+                "felt1300CGtGcm3": 1.245,
+                "axialAll45M3PathwayRmseUmH": 3.860,
+                "honestGap": "GRI/Norinaga tables clamp at 1250 C and 6 kPa, non-porous graphite walls lack surface radical initiation (2-7% vs 50-90% MS CH4 conversion), and M3 lacks a homogeneous PAH-to-soot turnover sink above 1300 C (overshooting 1400 C OOW felt).",
+            },
+        },
+    },
+}
+
+INDEPENDENT_GT_GAP_LEDGER: dict[str, Any] = {
+    "cumulativeCases": 45,
+    "independentLabCases": 35,
+    "fibrousIndependentCases": 33,
+    "cumulativeSpatialReadings": 125,
+    "fibrousSpatialReadings": 80,
+    "propaneCases": 15,
+    "targets": [
+        {
+            "id": "blind_cases",
+            "required": 30,
+            "achieved": 45,
+            "status": "met",
+            "detail": "45 reproducible blind cases (35 strictly independent-lab across 5 labs; 33 fibrous excluding Al2O3/foam stress tests).",
+        },
+        {
+            "id": "spatial_readings",
+            "required": 100,
+            "achieved": 125,
+            "status": "met",
+            "detail": "125 spatial readings (80 inside fibrous preforms + 45 Sohda annular-wall axial profile readings).",
+        },
+        {
+            "id": "propane_cases",
+            "required": 10,
+            "achieved": 15,
+            "status": "met",
+            "detail": "Closed 0 -> 15 quantitative propane (C3H8) blind cases across 2 independent labs (CNRS/LCTS France + KRICT/KAIST Korea).",
+        },
+        {
+            "id": "multilayer_furnace",
+            "required": 3,
+            "achieved": 0,
+            "status": "open",
+            "detail": "Open gap: no open-access peer-reviewed primary experimental multi-layer rack dataset provides full furnace geometry and per-layer measured densities.",
+        },
+        {
+            "id": "large_tube_experimental",
+            "required": 3,
+            "achieved": 0,
+            "status": "open",
+            "detail": "Open gap: published large-tube studies (Zhou 2024 D=1185 mm, Lyu 2025) are numerical simulations reusing Tang 2018 data.",
+        },
+        {
+            "id": "industrial_blind",
+            "required": 10,
+            "achieved": 0,
+            "status": "open",
+            "detail": "Open gap: all 6 public blind datasets are lab-scale (D=22–150 mm); closing this requires partner industrial campaigns via /api/calibrate/multi holdout split.",
+        },
+    ],
 }
 
 EXCLUDED_BLIND_CANDIDATES: list[dict[str, str]] = [
@@ -351,13 +660,39 @@ EXCLUDED_BLIND_CANDIDATES: list[dict[str, str]] = [
         "doi": "10.2174/1874088x01105010061",
         "reason": "Cold-wall magnetic-field-assisted CVI (MFCVI) with LPG; outside hot-wall CH4/C3H8 ICVI scope.",
     },
+    {
+        "paper": "Ramanuj et al., J. Am. Ceram. Soc. (2021, 2022, 2024)",
+        "doi": "10.1111/jace.18207; 10.1111/jace.18407; 10.1111/jace.19986",
+        "reason": "MTS/SiC CVI or pore-resolved/numerical simulation without reproducible hydrocarbon felt PyC CVI experimental table.",
+    },
+    {
+        "paper": "Chen & Xiong, Carbon Letters 8(1) (2007) 25–29",
+        "doi": "pre-DOI",
+        "reason": "Propene PG-CVI brake disc omitting flow rate, pressure-drop boundary, and initial porosity.",
+    },
+    {
+        "paper": "Kim et al., Composites Research 32(1) (2019) 56–64",
+        "doi": "10.7234/composres.2019.32.1.056",
+        "reason": "COMSOL multi-step CH4 CVI numerical simulation with zero new experimental furnace runs.",
+    },
+    {
+        "paper": "Closed-access Carbon/JMR classics (Becker 1998, Féron 1999, Lavenac 2001, Zhang 2002, Coindreau 2005, Kim 2021)",
+        "doi": "10.1016/S0008-6223(97)00175-9; 10.1016/j.carbon.2020.10.036",
+        "reason": "Verified paywalled (Unpaywall is_oa=False); strictly excluded per zero-fabrication & sanctioned-access policy.",
+    },
+    {
+        "paper": "CNRS HAL preprints (hal.science, Vignoles / Coindreau / Descamps)",
+        "doi": "hal-00353831; hal-00465196; hal-00501325",
+        "reason": "Anti-bot Anubis PoW challenge on hal.science not bypassed; LCTS propane GT sourced cleanly from un-gated pyroman.cnrs.fr.",
+    },
 ]
 
 
 class BlindValidationRequest(BaseModel):
-    datasetIds: Optional[list[str]] = Field(default=None, max_length=6)
-    modelPresets: Optional[list[str]] = Field(default=None, max_length=6)
+    datasetIds: Optional[list[str]] = Field(default=None, max_length=24)
+    modelPresets: Optional[list[str]] = Field(default=None, max_length=12)
     grid: BlindGridResolution = "standard"
+    locale: Optional[Literal["en", "zh-CN"]] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -367,6 +702,11 @@ class BlindValidationRequest(BaseModel):
             updated["grid"] = updated["gridResolution"]
             return updated
         return data
+
+
+def _check_blind_cancel(cancel_event: Optional[threading.Event]) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise SimulationCancelledError("独立盲测验证已中止")
 
 
 def _slm_for_residence_time(vol_free_m3: float, tau_s: float, p_pa: float, t_k: float) -> float:
@@ -394,7 +734,91 @@ def _bare_dims(grid: BlindGridResolution, std_dims: tuple[int, int]) -> tuple[in
     return nr, ny
 
 
-def _eval_jeong2019(presets: list[dict[str, Any]], grid: BlindGridResolution) -> dict[str, Any]:
+def _rho_to_cyl_thickness_um(
+    rho: float, rho0: float, eps0: float, rf_um: float, rho_pyc_gcm3: float = 2.10
+) -> float:
+    """Cylindrical fiber coating thickness delta [um] for non-overlapping radial growth."""
+    phi0 = max(1.0 - eps0, 1.0e-6)
+    dv = max(rho - rho0, 0.0) / rho_pyc_gcm3
+    return rf_um * (math.sqrt(1.0 + dv / phi0) - 1.0)
+
+
+def _rho_to_sv_thickness_um(
+    rho: float, rho0: float, eps0: float, rf_um: float, micro_model: str, orientation: str
+) -> float:
+    """Specific-surface-area integrated coating thickness delta = delta_V / S_v_avg [um]."""
+    drho_kg = max(rho - rho0, 0.0) * 1000.0
+    eps_end = max(0.06, eps0 - drho_kg / RHO_PYC)
+    _, sv0 = felt_surface_area(
+        np.array([eps0]), eps0, fiber_radius_m=rf_um * 1.0e-6, model=micro_model, fiber_orientation=orientation
+    )
+    _, sv1 = felt_surface_area(
+        np.array([eps_end]), eps0, fiber_radius_m=rf_um * 1.0e-6, model=micro_model, fiber_orientation=orientation
+    )
+    sv_avg = 0.5 * (float(sv0[0]) + float(sv1[0]))
+    return (drho_kg / (RHO_PYC * max(sv_avg, 1.0))) * 1.0e6
+
+
+def _spearman_rank_corr(x: np.ndarray, y: np.ndarray) -> float | None:
+    """Pure-NumPy tie-aware Spearman rank correlation."""
+    n = x.size
+    if n < 2:
+        return None
+
+    def _avg_ranks(arr: np.ndarray) -> np.ndarray:
+        order = np.argsort(arr, kind="mergesort")
+        ranks = np.empty(n, dtype=np.float64)
+        sorted_arr = arr[order]
+        i = 0
+        while i < n:
+            j = i + 1
+            while j < n and sorted_arr[j] == sorted_arr[i]:
+                j += 1
+            avg_rank = 0.5 * (i + j - 1) + 1.0
+            ranks[order[i:j]] = avg_rank
+            i = j
+        return ranks
+
+    rx = _avg_ranks(x)
+    ry = _avg_ranks(y)
+    dx = rx - float(np.mean(rx))
+    dy = ry - float(np.mean(ry))
+    denom = math.sqrt(float(np.sum(dx * dx)) * float(np.sum(dy * dy)))
+    if denom <= 1.0e-18:
+        return None
+    val = float(np.sum(dx * dy)) / denom
+    return round(val, 4) if math.isfinite(val) else None
+
+
+def _max_finite(values: list[float | None]) -> float | None:
+    finite = [float(v) for v in values if v is not None and math.isfinite(float(v))]
+    return round(max(finite), 6) if finite else None
+
+
+def _make_skipped_preset_row(preset: dict[str, Any], dataset_gas: str) -> dict[str, Any]:
+    return {
+        "modelPreset": preset["id"],
+        "microstructureModel": preset["microstructureModel"],
+        "kineticsModel": preset["kineticsModel"],
+        "skipped": True,
+        "skipCode": "PRESET_METHANE_ONLY",
+        "skipReason": (
+            f"M3 kinetics preset '{preset['id']}' ({preset['kineticsModel']}) supports methane (CH4) only; "
+            f"skipped automatically on {dataset_gas} dataset."
+        ),
+        "failedSteps": 0,
+        "elapsedSec": 0.0,
+        "cases": [],
+        "displaySummary": None,
+        "displayCases": [],
+    }
+
+
+def _eval_jeong2019(
+    presets: list[dict[str, Any]],
+    grid: BlindGridResolution,
+    cancel_event: Optional[threading.Event] = None,
+) -> dict[str, Any]:
     p_kpa = 10.0 * 101.325 / 760.0
     t_c = 1200.0
     hours = 5.0
@@ -422,8 +846,11 @@ def _eval_jeong2019(presets: list[dict[str, Any]], grid: BlindGridResolution) ->
 
     rows: list[dict[str, Any]] = []
     for preset in presets:
+        _check_blind_cancel(cancel_event)
         pair: dict[str, Any] = {}
+        display_cases: list[dict[str, Any]] = []
         for case_id, ch4_pct, carrier in (("P5", 5.0, "hydrogen"), ("P100", 100.0, "nitrogen")):
+            _check_blind_cancel(cancel_event)
             t0 = time.perf_counter()
             cfg = Config(
                 diameter=d_tube,
@@ -457,7 +884,7 @@ def _eval_jeong2019(presets: list[dict[str, Any]], grid: BlindGridResolution) ->
                 **_M1_FROZEN_KWARGS,
             )
             mesh = build_axisymmetric_grid(cfg, objs, bare_dimensions=dims)
-            res = run_simulation(cfg, objs, isothermal_grid=mesh)
+            res = run_simulation(cfg, objs, cancel_event=cancel_event, isothermal_grid=mesh)
             elapsed = time.perf_counter() - t0
 
             _, sv0_arr = felt_surface_area(
@@ -492,25 +919,62 @@ def _eval_jeong2019(presets: list[dict[str, Any]], grid: BlindGridResolution) ->
             b_top = (y_mm > 5.0 / 3.0) & (y_mm <= 5.0)
             na = res["diagnostics"]["numericalAudit"]
             target_mean = float(_JEONG2019_GT[case_id]["meanNmH"])
+            rel_err = round((mean_growth_nm_h - target_mean) / target_mean * 100.0, 2)
+            failed_steps = int((na.get("speciesConvergence") or {}).get("failedSteps", 0))
+            c_imb = na.get("carbonImbalancePct")
             pair[case_id] = {
+                "caseId": case_id,
                 "meanGrowthNmH": round(mean_growth_nm_h, 2),
                 "inletSideNmH": _band_growth(b_bot),
                 "centerNmH": _band_growth(b_mid),
                 "outletSideNmH": _band_growth(b_top),
                 "targetMeanNmH": target_mean,
-                "relErrorPct": round((mean_growth_nm_h - target_mean) / target_mean * 100.0, 2),
+                "relErrorPct": rel_err,
                 "finalMeanDensityGcm3": round(mean_rho, 5),
-                "failedSteps": int((na.get("speciesConvergence") or {}).get("failedSteps", 0)),
-                "carbonImbalancePct": na.get("carbonImbalancePct"),
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
             }
+            cond_str = "1200 °C, 1.33 kPa, 5% CH4/95% H2" if case_id == "P5" else "1200 °C, 1.33 kPa, 100% CH4"
+            display_cases.append({
+                "caseId": case_id,
+                "condition": cond_str,
+                "metricLabel": "Mean PyC growth rate",
+                "observed": f"{target_mean:.1f} nm/h",
+                "predicted": f"{mean_growth_nm_h:.2f} nm/h",
+                "error": f"{rel_err:+.1f}%",
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
+                "elapsedSec": round(elapsed, 3),
+                "outOfWindow": False,
+            })
         ratio = pair["P100"]["meanGrowthNmH"] / max(pair["P5"]["meanGrowthNmH"], 1.0e-6)
+        total_failed = pair["P5"]["failedSteps"] + pair["P100"]["failedSteps"]
+        total_elapsed = round(pair["P5"]["elapsedSec"] + pair["P100"]["elapsedSec"], 3)
+        max_c = _max_finite([pair["P5"]["carbonImbalancePct"], pair["P100"]["carbonImbalancePct"]])
         rows.append({
             "modelPreset": preset["id"],
+            "microstructureModel": preset["microstructureModel"],
+            "kineticsModel": preset["kineticsModel"],
+            "skipped": False,
+            "failedSteps": total_failed,
+            "elapsedSec": total_elapsed,
             "P5": pair["P5"],
             "P100": pair["P100"],
             "predictedRatioP100OverP5": round(ratio, 2),
             "targetRatioP100OverP5": round(float(_JEONG2019_GT["ratioP100OverP5"]), 2),
+            "cases": [pair["P5"], pair["P100"]],
+            "displaySummary": {
+                "primaryMetrics": [
+                    {"key": "p5NmH", "label": "P5 Mean Rate (Exp 18.0)", "value": pair["P5"]["meanGrowthNmH"], "unit": "nm/h"},
+                    {"key": "p100NmH", "label": "P100 Mean Rate (Exp 179.7)", "value": pair["P100"]["meanGrowthNmH"], "unit": "nm/h"},
+                    {"key": "ratioP100P5", "label": "P100/P5 Ratio (Exp 10.0x)", "value": round(ratio, 2), "unit": "x"},
+                ],
+                "failedSteps": total_failed,
+                "maxCarbonImbalancePct": max_c,
+                "elapsedSec": total_elapsed,
+            },
+            "displayCases": display_cases,
         })
     return {
         "sourceId": "jeong2019-kicet",
@@ -518,10 +982,15 @@ def _eval_jeong2019(presets: list[dict[str, Any]], grid: BlindGridResolution) ->
         "metadata": BLIND_DATASETS["jeong2019-kicet"],
         "groundTruth": _JEONG2019_GT,
         "results": rows,
+        "presets": rows,
     }
 
 
-def _eval_nam2020(presets: list[dict[str, Any]], grid: BlindGridResolution) -> dict[str, Any]:
+def _eval_nam2020(
+    presets: list[dict[str, Any]],
+    grid: BlindGridResolution,
+    cancel_event: Optional[threading.Event] = None,
+) -> dict[str, Any]:
     d_eq = math.sqrt(4.0 / math.pi) * 10.0
     dims = _bare_dims(grid, (36, 80))
     macro_steps = 2 if grid == "fast" else 4
@@ -542,12 +1011,16 @@ def _eval_nam2020(presets: list[dict[str, Any]], grid: BlindGridResolution) -> d
 
     model_summaries: list[dict[str, Any]] = []
     for preset in presets:
+        _check_blind_cancel(cancel_event)
         case_rows: list[dict[str, Any]] = []
+        display_cases: list[dict[str, Any]] = []
         rho_errs: list[float] = []
         drho_abs_rel: list[float] = []
         open_rho_errs: list[float] = []
         open_drho_abs_rel: list[float] = []
+        c_imbs: list[float | None] = []
         for c in _NAM2020_CASES:
+            _check_blind_cancel(cancel_event)
             t0 = time.perf_counter()
             rho_skel = c["rho0"] / (1.0 - c["epsOpen0"])
             base_cfg = Config(
@@ -583,7 +1056,7 @@ def _eval_nam2020(presets: list[dict[str, Any]], grid: BlindGridResolution) -> d
             )
             cfg = base_cfg.model_copy(update={"initialDensity": c["rho0"], "fiberDensity": rho_skel})
             mesh = build_axisymmetric_grid(cfg, objs, bare_dimensions=dims)
-            res = run_simulation(cfg, objs, isothermal_grid=mesh)
+            res = run_simulation(cfg, objs, cancel_event=cancel_event, isothermal_grid=mesh)
             elapsed = time.perf_counter() - t0
 
             final_frame = res["frames"][-1]
@@ -598,6 +1071,9 @@ def _eval_nam2020(presets: list[dict[str, Any]], grid: BlindGridResolution) -> d
                 open_rho_errs.append(rho_pred - c["rhoExp"])
                 open_drho_abs_rel.append(abs(rel_drho_err))
             na = res["diagnostics"]["numericalAudit"]
+            failed_steps = int((na.get("speciesConvergence") or {}).get("failedSteps", 0))
+            c_imb = na.get("carbonImbalancePct")
+            c_imbs.append(c_imb)
             case_rows.append({
                 "caseId": c["id"],
                 "sweep": c["sweep"],
@@ -611,27 +1087,69 @@ def _eval_nam2020(presets: list[dict[str, Any]], grid: BlindGridResolution) -> d
                 "deltaRhoRelErrPct": round(rel_drho_err, 2),
                 "epsOpenExpPct": round(c["epsOpenExp"] * 100.0, 2),
                 "epsOpenPredPct": round(eps_pred_pct, 2),
-                "failedSteps": int((na.get("speciesConvergence") or {}).get("failedSteps", 0)),
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
             })
+            display_cases.append({
+                "caseId": c["id"],
+                "condition": f"{c['T_C']:.0f} °C, {c['P_kPa']:g} kPa, 33% CH4/H2, 10 h",
+                "metricLabel": "Bulk density",
+                "observed": f"{c['rhoExp']:.3f} g/cm³",
+                "predicted": f"{rho_pred:.4f} g/cm³",
+                "error": f"{rho_pred - c['rhoExp']:+.4f} g/cm³ ({rel_drho_err:+.1f}% Δρ)",
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
+                "elapsedSec": round(elapsed, 3),
+                "outOfWindow": False,
+            })
+        all_rmse = round(float(np.sqrt(np.mean(np.square(rho_errs)))), 4)
+        all_mae = round(float(np.mean(np.abs(rho_errs))), 4)
+        all_mape = round(float(np.mean(drho_abs_rel)), 2)
+        open_rmse = round(float(np.sqrt(np.mean(np.square(open_rho_errs)))), 4)
+        open_mape = round(float(np.mean(open_drho_abs_rel)), 2)
+        total_failed = sum(r["failedSteps"] for r in case_rows)
+        total_elapsed = round(sum(r["elapsedSec"] for r in case_rows), 3)
         model_summaries.append({
             "modelPreset": preset["id"],
-            "allCasesRhoRmseGcm3": round(float(np.sqrt(np.mean(np.square(rho_errs)))), 4),
-            "allCasesRhoMaeGcm3": round(float(np.mean(np.abs(rho_errs))), 4),
-            "allCasesDeltaRhoMapePct": round(float(np.mean(drho_abs_rel)), 2),
-            "openPoreRhoRmseGcm3": round(float(np.sqrt(np.mean(np.square(open_rho_errs)))), 4),
-            "openPoreDeltaRhoMapePct": round(float(np.mean(open_drho_abs_rel)), 2),
+            "microstructureModel": preset["microstructureModel"],
+            "kineticsModel": preset["kineticsModel"],
+            "skipped": False,
+            "failedSteps": total_failed,
+            "elapsedSec": total_elapsed,
+            "allCasesRhoRmseGcm3": all_rmse,
+            "allCasesRhoMaeGcm3": all_mae,
+            "allCasesDeltaRhoMapePct": all_mape,
+            "openPoreRhoRmseGcm3": open_rmse,
+            "openPoreDeltaRhoMapePct": open_mape,
             "cases": case_rows,
+            "displaySummary": {
+                "primaryMetrics": [
+                    {"key": "allRhoRmse", "label": "All-9 ρ RMSE", "value": all_rmse, "unit": "g/cm³"},
+                    {"key": "allDeltaRhoMape", "label": "All-9 Δρ MAPE", "value": all_mape, "unit": "%"},
+                    {"key": "openRhoRmse", "label": "Open-Pore ρ RMSE", "value": open_rmse, "unit": "g/cm³"},
+                    {"key": "openDeltaRhoMape", "label": "Open-Pore Δρ MAPE", "value": open_mape, "unit": "%"},
+                ],
+                "failedSteps": total_failed,
+                "maxCarbonImbalancePct": _max_finite(c_imbs),
+                "elapsedSec": total_elapsed,
+            },
+            "displayCases": display_cases,
         })
     return {
         "sourceId": "nam2020-vast",
         "split": "blind",
         "metadata": BLIND_DATASETS["nam2020-vast"],
         "results": model_summaries,
+        "presets": model_summaries,
     }
 
 
-def _eval_benzinger_part23(presets: list[dict[str, Any]], grid: BlindGridResolution) -> dict[str, Any]:
+def _eval_benzinger_part23(
+    presets: list[dict[str, Any]],
+    grid: BlindGridResolution,
+    cancel_event: Optional[threading.Event] = None,
+) -> dict[str, Any]:
     rho0 = 1.40
     eps0 = 0.23
     rho_skel = rho0 / (1.0 - eps0)
@@ -659,12 +1177,16 @@ def _eval_benzinger_part23(presets: list[dict[str, Any]], grid: BlindGridResolut
 
     model_summaries: list[dict[str, Any]] = []
     for preset in presets:
+        _check_blind_cancel(cancel_event)
         case_rows: list[dict[str, Any]] = []
+        display_cases: list[dict[str, Any]] = []
         b2_end: list[float] = []
         b2_tr: list[float] = []
         b3_end: list[float] = []
         b3_tr: list[float] = []
+        c_imbs: list[float | None] = []
         for s in _BENZINGER_PART23_SPECS:
+            _check_blind_cancel(cancel_event)
             pts = _BENZINGER_PART23_CURVES[s["curveKey"]]
             t_max = math.ceil(pts[-1][0])
             p_tot_kpa = float(s["p_tot_kpa"])
@@ -712,7 +1234,7 @@ def _eval_benzinger_part23(presets: list[dict[str, Any]], grid: BlindGridResolut
                 }
             )
             mesh = build_axisymmetric_grid(cfg, objs, bare_dimensions=dims)
-            res = run_simulation(cfg, objs, isothermal_grid=mesh)
+            res = run_simulation(cfg, objs, cancel_event=cancel_event, isothermal_grid=mesh)
             elapsed = time.perf_counter() - t0
 
             t_sim = np.array([float(fr["time"]) for fr in res["frames"]], dtype=np.float64)
@@ -725,6 +1247,9 @@ def _eval_benzinger_part23(presets: list[dict[str, Any]], grid: BlindGridResolut
             end_exp = float(dm_exp[-1])
             end_rel_err = (end_pred - end_exp) / max(end_exp, 1.0e-6) * 100.0
             na = res["diagnostics"]["numericalAudit"]
+            failed_steps = int((na.get("speciesConvergence") or {}).get("failedSteps", 0))
+            c_imb = na.get("carbonImbalancePct")
+            c_imbs.append(c_imb)
 
             if s["series"] == "Part-II":
                 b2_end.append(abs(end_rel_err))
@@ -744,22 +1269,814 @@ def _eval_benzinger_part23(presets: list[dict[str, Any]], grid: BlindGridResolut
                 "endRelErrPct": round(end_rel_err, 2),
                 "transientDmRmse": round(tr_rmse, 4),
                 "finalPorosityPct": round(float(res["frames"][-1]["porosity"]), 2),
-                "failedSteps": int((na.get("speciesConvergence") or {}).get("failedSteps", 0)),
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
             })
+            display_cases.append({
+                "caseId": s["id"],
+                "condition": f"1100 °C, pCH4={p_ch4_kpa:g}/P={p_tot_kpa:g} kPa, {t_max} h",
+                "metricLabel": "End dm/m0",
+                "observed": f"{end_exp:.4f}",
+                "predicted": f"{end_pred:.4f}",
+                "error": f"{end_rel_err:+.1f}% (RMSE {tr_rmse:.4f})",
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
+                "elapsedSec": round(elapsed, 3),
+                "outOfWindow": False,
+            })
+        p2_end_m = round(float(np.mean(b2_end)), 2) if b2_end else None
+        p2_tr_m = round(float(np.mean(b2_tr)), 4) if b2_tr else None
+        p3_end_m = round(float(np.mean(b3_end)), 2) if b3_end else None
+        p3_tr_m = round(float(np.mean(b3_tr)), 4) if b3_tr else None
+        total_failed = sum(r["failedSteps"] for r in case_rows)
+        total_elapsed = round(sum(r["elapsedSec"] for r in case_rows), 3)
         model_summaries.append({
             "modelPreset": preset["id"],
-            "part2MeanAbsEndErrPct": round(float(np.mean(b2_end)), 2) if b2_end else None,
-            "part2MeanTransientDmRmse": round(float(np.mean(b2_tr)), 4) if b2_tr else None,
-            "part3PureMeanAbsEndErrPct": round(float(np.mean(b3_end)), 2) if b3_end else None,
-            "part3PureMeanTransientDmRmse": round(float(np.mean(b3_tr)), 4) if b3_tr else None,
+            "microstructureModel": preset["microstructureModel"],
+            "kineticsModel": preset["kineticsModel"],
+            "skipped": False,
+            "failedSteps": total_failed,
+            "elapsedSec": total_elapsed,
+            "part2MeanAbsEndErrPct": p2_end_m,
+            "part2MeanTransientDmRmse": p2_tr_m,
+            "part3PureMeanAbsEndErrPct": p3_end_m,
+            "part3PureMeanTransientDmRmse": p3_tr_m,
             "cases": case_rows,
+            "displaySummary": {
+                "primaryMetrics": [
+                    {"key": "part2EndErr", "label": "Part II End Err", "value": p2_end_m if p2_end_m is not None else "—", "unit": "%"},
+                    {"key": "part2TrRmse", "label": "Part II Tr. RMSE", "value": p2_tr_m if p2_tr_m is not None else "—", "unit": "dm/m0"},
+                    {"key": "part3EndErr", "label": "Part III End Err", "value": p3_end_m if p3_end_m is not None else "—", "unit": "%"},
+                    {"key": "part3TrRmse", "label": "Part III Tr. RMSE", "value": p3_tr_m if p3_tr_m is not None else "—", "unit": "dm/m0"},
+                ],
+                "failedSteps": total_failed,
+                "maxCarbonImbalancePct": _max_finite(c_imbs),
+                "elapsedSec": total_elapsed,
+            },
+            "displayCases": display_cases,
         })
     return {
         "sourceId": "benzinger1998-1999-part23",
         "split": "blind",
         "metadata": BLIND_DATASETS["benzinger1998-1999-part23"],
         "results": model_summaries,
+        "presets": model_summaries,
+    }
+
+
+def _eval_vignoles2012(
+    presets: list[dict[str, Any]],
+    grid: BlindGridResolution,
+    cancel_event: Optional[threading.Event] = None,
+) -> dict[str, Any]:
+    d_tube = 34.0
+    h_tube = 30.0
+    v_hot_free = math.pi * ((0.017 ** 2) * 0.030 - (0.005 ** 2) * 0.010)
+    dims = _bare_dims(grid, (34, 60))
+    macro_steps = 4 if grid == "fast" else 8
+
+    felt = ArrangementObject(
+        id="lcts-sample",
+        kind="felt",
+        shape="cylinder",
+        role="porous",
+        material="carbon-felt",
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        diameter=10.0,
+        thickness=10.0,
+    )
+    objs = [felt]
+
+    model_summaries: list[dict[str, Any]] = []
+    for preset in presets:
+        _check_blind_cancel(cancel_event)
+        if "propane" not in preset.get("supportedGases", []):
+            model_summaries.append(_make_skipped_preset_row(preset, "propane"))
+            continue
+
+        micro_model = preset["microstructureModel"]
+        case_rows: list[dict[str, Any]] = []
+        display_cases: list[dict[str, Any]] = []
+        border_errs_cyl: list[float] = []
+        center_errs_cyl: list[float] = []
+        border_errs_sv: list[float] = []
+        center_errs_sv: list[float] = []
+        foam_errs_cyl: list[float] = []
+        c_imbs: list[float | None] = []
+
+        for r in _VIGNOLES2012_RUNS:
+            _check_blind_cancel(cancel_event)
+            is_foam = r["type"] == "carbon-foam-60ppi"
+            eps0 = 0.98 if is_foam else 0.82
+            rho_f = 1.50 if is_foam else 1.76
+            rho0 = rho_f * (1.0 - eps0)
+            rf_um = 25.0 if is_foam else 3.5
+            run_orient = "isotropic" if is_foam else "planar-xy"
+            flow_slm = _slm_for_residence_time(v_hot_free, r["tau_s"], r["P_kPa"] * 1000.0, r["T_K"])
+
+            t0 = time.perf_counter()
+            base_cfg = Config(
+                diameter=d_tube,
+                height=50.0,
+                layout="single",
+                layers=1,
+                thickness=10.0,
+                gap=5.0,
+                initialDensity=0.30,
+                fiberDensity=rho_f,
+                fiberRadiusUm=min(rf_um, 15.0),
+                route="bottom",
+                gas="propane",
+                carrier="nitrogen",
+                fraction=100.0,
+                flow=max(flow_slm, 0.1),
+                temperature=r["T_C"],
+                pressure=max(r["P_kPa"], 1.0),
+                hours=r["hours"],
+                heatingMode="resistance",
+                solverMode="axisymmetric",
+                gridResolution=grid,
+                macroSteps=macro_steps,
+                inletOpeningMm=d_tube / 2.0,
+                outletOpeningMm=d_tube / 2.0,
+                inletRadiusMm=0.0,
+                outletRadiusMm=0.0,
+                fiberOrientation=run_orient,
+                microstructureModel=micro_model,
+                kineticsModel="legacy",
+                **_M1_FROZEN_KWARGS,
+            )
+            cfg = base_cfg.model_copy(update={
+                "height": h_tube,
+                "initialDensity": rho0,
+                "fiberRadiusUm": rf_um,
+                "flow": flow_slm,
+                "pressure": r["P_kPa"],
+            })
+            mesh = build_axisymmetric_grid(cfg, objs, bare_dimensions=dims)
+            res = run_simulation(cfg, objs, cancel_event=cancel_event, isothermal_grid=mesh)
+            elapsed = time.perf_counter() - t0
+
+            rho_grid, x_mm, y_mm = _extract_stage_density_grid(res, -1)
+            m_felt = (np.abs(x_mm)[None, :] <= 5.0) & (np.abs(y_mm)[:, None] <= 5.0)
+            m_center = (np.abs(x_mm)[None, :] <= 1.5) & (np.abs(y_mm)[:, None] <= 1.5)
+            m_all_border = m_felt & ((np.abs(x_mm)[None, :] >= 4.0) | (np.abs(y_mm)[:, None] >= 4.0))
+
+            rho_mean = float(res["frames"][-1]["mean"])
+            rho_center = float(np.mean(rho_grid[m_center])) if np.any(m_center) else rho_mean
+            rho_border = float(np.mean(rho_grid[m_all_border])) if np.any(m_all_border) else rho_mean
+
+            d_border_cyl = _rho_to_cyl_thickness_um(rho_border, rho0, eps0, rf_um)
+            d_center_cyl = _rho_to_cyl_thickness_um(rho_center, rho0, eps0, rf_um)
+            d_border_sv = _rho_to_sv_thickness_um(rho_border, rho0, eps0, rf_um, micro_model, run_orient)
+            d_center_sv = _rho_to_sv_thickness_um(rho_center, rho0, eps0, rf_um, micro_model, run_orient)
+
+            b_exp = float(r["borderThicknessUm"])
+            c_exp = float(r["centerThicknessUm"])
+            b_err = (d_border_cyl - b_exp) / b_exp * 100.0
+            c_err = (d_center_cyl - c_exp) / c_exp * 100.0
+            if is_foam:
+                foam_errs_cyl.append(abs(b_err))
+            else:
+                border_errs_cyl.append(abs(b_err))
+                center_errs_cyl.append(abs(c_err))
+                border_errs_sv.append(abs((d_border_sv - b_exp) / b_exp * 100.0))
+                center_errs_sv.append(abs((d_center_sv - c_exp) / c_exp * 100.0))
+
+            na = res["diagnostics"]["numericalAudit"]
+            sc = na.get("speciesConvergence") or {}
+            failed_steps = int(sc.get("failedSteps", 0))
+            c_imb = na.get("carbonImbalancePct")
+            c_imbs.append(c_imb)
+            case_rows.append({
+                "caseId": r["id"],
+                "type": r["type"],
+                "T_C": r["T_C"],
+                "P_kPa": r["P_kPa"],
+                "tau_s": r["tau_s"],
+                "flowSlm": round(flow_slm, 5),
+                "hours": round(r["hours"], 3),
+                "rho0": round(rho0, 4),
+                "rhoMeanPred": round(rho_mean, 4),
+                "finalPorosityPct": round(float(res["frames"][-1]["porosity"]), 2),
+                "borderExpUm": b_exp,
+                "centerExpUm": c_exp,
+                "borderPredCylUm": round(d_border_cyl, 3),
+                "centerPredCylUm": round(d_center_cyl, 3),
+                "borderPredSvUm": round(d_border_sv, 3),
+                "centerPredSvUm": round(d_center_sv, 3),
+                "borderRelErrCylPct": round(b_err, 2),
+                "centerRelErrCylPct": round(c_err, 2),
+                "predGradUm": round(d_border_cyl - d_center_cyl, 3),
+                "expGradUm": round(b_exp - c_exp, 3),
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
+                "elapsedSec": round(elapsed, 3),
+            })
+            display_cases.append({
+                "caseId": r["id"],
+                "condition": f"{r['T_C']:.0f} °C, {r['P_kPa']:g} kPa, τ={r['tau_s']:g} s, {r['hours']:.1f} h ({'Foam' if is_foam else '2.5D'})",
+                "metricLabel": "Border / Center PyC",
+                "observed": f"{b_exp:.1f} / {c_exp:.1f} µm",
+                "predicted": f"{d_border_cyl:.2f} / {d_center_cyl:.2f} µm (Sv {d_border_sv:.2f}/{d_center_sv:.2f})",
+                "error": f"{b_err:+.1f}% / {c_err:+.1f}%",
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
+                "elapsedSec": round(elapsed, 3),
+                "outOfWindow": False,
+            })
+
+        b_mape_cyl = round(float(np.mean(border_errs_cyl)), 2)
+        c_mape_cyl = round(float(np.mean(center_errs_cyl)), 2)
+        b_mape_sv = round(float(np.mean(border_errs_sv)), 2)
+        c_mape_sv = round(float(np.mean(center_errs_sv)), 2)
+        foam_mape = round(float(np.mean(foam_errs_cyl)), 2) if foam_errs_cyl else None
+        total_failed = sum(r["failedSteps"] for r in case_rows)
+        total_elapsed = round(sum(r["elapsedSec"] for r in case_rows), 3)
+        model_summaries.append({
+            "modelPreset": preset["id"],
+            "microstructureModel": micro_model,
+            "kineticsModel": preset["kineticsModel"],
+            "skipped": False,
+            "failedSteps": total_failed,
+            "elapsedSec": total_elapsed,
+            "fibrous5BorderMapeCylPct": b_mape_cyl,
+            "fibrous5CenterMapeCylPct": c_mape_cyl,
+            "fibrous5BorderMapeSvPct": b_mape_sv,
+            "fibrous5CenterMapeSvPct": c_mape_sv,
+            "foam2MapeCylPct": foam_mape,
+            "cases": case_rows,
+            "displaySummary": {
+                "primaryMetrics": [
+                    {"key": "borderMapeCyl", "label": "5-Preform Border MAPE (δ_cyl)", "value": b_mape_cyl, "unit": "%"},
+                    {"key": "centerMapeCyl", "label": "5-Preform Center MAPE (δ_cyl)", "value": c_mape_cyl, "unit": "%"},
+                    {"key": "borderMapeSv", "label": "5-Preform Border MAPE (δ_Sv)", "value": b_mape_sv, "unit": "%"},
+                    {"key": "foamMapeCyl", "label": "2-Foam Stress MAPE (δ_cyl)", "value": foam_mape if foam_mape is not None else "—", "unit": "%"},
+                ],
+                "failedSteps": total_failed,
+                "maxCarbonImbalancePct": _max_finite(c_imbs),
+                "elapsedSec": total_elapsed,
+            },
+            "displayCases": display_cases,
+        })
+    return {
+        "sourceId": "vignoles2012-lcts-propane",
+        "split": "blind",
+        "metadata": BLIND_DATASETS["vignoles2012-lcts-propane"],
+        "results": model_summaries,
+        "presets": model_summaries,
+    }
+
+
+def _eval_park1994(
+    presets: list[dict[str, Any]],
+    grid: BlindGridResolution,
+    cancel_event: Optional[threading.Event] = None,
+) -> dict[str, Any]:
+    d_tube = 150.0
+    h_tube = 200.0
+    d_eq = math.sqrt(4.0 * 50.0 * 40.0 / math.pi)
+    rho0 = 1.34
+    eps_open0 = 0.274
+    rho_skel = rho0 / (1.0 - eps_open0)
+    dims = _bare_dims(grid, (40, 160))
+    macro_steps = 4 if grid == "fast" else 8
+
+    felt_ax = ArrangementObject(
+        id="park1994-block-eq",
+        kind="felt",
+        shape="cylinder",
+        role="porous",
+        material="carbon-felt",
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        diameter=d_eq,
+        thickness=15.0,
+    )
+    objs = [felt_ax]
+
+    model_summaries: list[dict[str, Any]] = []
+    for preset in presets:
+        _check_blind_cancel(cancel_event)
+        if "propane" not in preset.get("supportedGases", []):
+            model_summaries.append(_make_skipped_preset_row(preset, "propane"))
+            continue
+
+        micro_model = preset["microstructureModel"]
+        case_rows: list[dict[str, Any]] = []
+        display_cases: list[dict[str, Any]] = []
+        rho_errs: list[float] = []
+        drho_abs_rel: list[float] = []
+        grad_errs: list[float] = []
+        c_imbs: list[float | None] = []
+
+        for r in _PARK1994_RUNS:
+            _check_blind_cancel(cancel_event)
+            flow_slm = r["flowSccm"] / 1000.0
+            p_kpa = float(r["P_kPa"])
+            t0 = time.perf_counter()
+            base_cfg = Config(
+                diameter=d_tube,
+                height=h_tube,
+                layout="single",
+                layers=1,
+                thickness=15.0,
+                gap=5.0,
+                initialDensity=0.45,
+                fiberDensity=rho_skel,
+                fiberRadiusUm=3.5,
+                route="bottom",
+                gas="propane",
+                carrier="nitrogen",
+                fraction=r["c3h8Pct"],
+                flow=max(flow_slm, 0.1),
+                temperature=r["T_C"],
+                pressure=max(p_kpa, 1.0),
+                hours=100.0,
+                heatingMode="resistance",
+                solverMode="axisymmetric",
+                gridResolution=grid,
+                macroSteps=macro_steps,
+                inletOpeningMm=d_tube / 2.0,
+                outletOpeningMm=d_tube / 2.0,
+                inletRadiusMm=0.0,
+                outletRadiusMm=0.0,
+                fiberOrientation="planar-xy",
+                microstructureModel=micro_model,
+                kineticsModel="legacy",
+                **_M1_FROZEN_KWARGS,
+            )
+            cfg = base_cfg.model_copy(update={
+                "initialDensity": rho0,
+                "fiberDensity": rho_skel,
+                "flow": flow_slm,
+                "pressure": p_kpa,
+            })
+            mesh = build_axisymmetric_grid(cfg, objs, bare_dimensions=dims)
+            res = run_simulation(cfg, objs, cancel_event=cancel_event, isothermal_grid=mesh)
+            elapsed = time.perf_counter() - t0
+
+            rho_pred = float(res["frames"][-1]["mean"])
+            eps_pred_pct = float(res["frames"][-1]["porosity"])
+            drho_pred = rho_pred - rho0
+            drho_exp = float(r["bulkDensityExp"]) - rho0
+            rel_drho = ((drho_pred - drho_exp) / drho_exp * 100.0) if drho_exp > 1.0e-6 else None
+            rho_errs.append(rho_pred - float(r["bulkDensityExp"]))
+            if rel_drho is not None:
+                drho_abs_rel.append(abs(rel_drho))
+
+            rho_grid, x_mm, y_mm = _extract_stage_density_grid(res, -1)
+            r_mask = np.abs(x_mm) <= (d_eq / 2.0)
+            r_w = np.abs(x_mm[r_mask])
+            y_felt_mask = (y_mm >= -7.5) & (y_mm <= 7.5)
+            y_felt = y_mm[y_felt_mask]
+            rad_avg_y = (
+                np.average(rho_grid[np.ix_(y_felt_mask, r_mask)], axis=1, weights=r_w)
+                if (np.any(y_felt_mask) and np.any(r_mask) and np.any(r_w > 0))
+                else np.array([], dtype=np.float64)
+            )
+            slice_pred: list[float] = []
+            for sp_idx in range(8):
+                y_lo = -7.5 + sp_idx * (15.0 / 8.0)
+                y_hi = -7.5 + (sp_idx + 1) * (15.0 / 8.0)
+                ym = (y_mm >= y_lo) & (y_mm < y_hi) if sp_idx < 7 else (y_mm >= y_lo) & (y_mm <= y_hi)
+                sub = rho_grid[np.ix_(ym, r_mask)]
+                if sub.size and np.any(r_w > 0):
+                    val = float(np.average(np.mean(sub, axis=0), weights=r_w))
+                elif rad_avg_y.size > 0:
+                    val = float(np.interp(0.5 * (y_lo + y_hi), y_felt, rad_avg_y))
+                else:
+                    val = rho_pred
+                slice_pred.append(round(val, 4))
+
+            exp_slices = r["sliceDensityExp"]
+            exp_surf_core = 0.5 * (exp_slices[0] + exp_slices[-1]) - float(np.mean(exp_slices[2:6]))
+            pred_surf_core = 0.5 * (slice_pred[0] + slice_pred[-1]) - float(np.mean(slice_pred[2:6]))
+            grad_errs.append(pred_surf_core - exp_surf_core)
+
+            na = res["diagnostics"]["numericalAudit"]
+            sc = na.get("speciesConvergence") or {}
+            failed_steps = int(sc.get("failedSteps", 0))
+            c_imb = na.get("carbonImbalancePct")
+            c_imbs.append(c_imb)
+            case_rows.append({
+                "caseId": r["id"],
+                "T_C": r["T_C"],
+                "c3h8Pct": r["c3h8Pct"],
+                "flowSccm": r["flowSccm"],
+                "P_torr": r["P_torr"],
+                "P_kPa": p_kpa,
+                "rhoExp": r["bulkDensityExp"],
+                "rhoPred": round(rho_pred, 4),
+                "deltaRhoExp": round(drho_exp, 4),
+                "deltaRhoPred": round(drho_pred, 4),
+                "deltaRhoRelErrPct": round(rel_drho, 2) if rel_drho is not None else None,
+                "epsOpenExpPct": r["apparentPorosityExpPct"],
+                "epsOpenPredPct": round(eps_pred_pct, 2),
+                "slicePositionsMm": _PARK1994_SLICE_POS_MM,
+                "sliceExp": exp_slices,
+                "slicePred": slice_pred,
+                "expSurfMinusCoreGcm3": round(exp_surf_core, 4),
+                "predSurfMinusCoreGcm3": round(pred_surf_core, 4),
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
+                "elapsedSec": round(elapsed, 3),
+            })
+            err_txt = (
+                f"{rho_pred - r['bulkDensityExp']:+.4f} g/cm³ ({rel_drho:+.0f}% Δρ)"
+                if rel_drho is not None
+                else f"{rho_pred - r['bulkDensityExp']:+.4f} g/cm³"
+            )
+            display_cases.append({
+                "caseId": r["id"],
+                "condition": f"{r['T_C']:.0f} °C, {r['c3h8Pct']:.0f}% C3H8, {r['flowSccm']:.0f} sccm, {r['P_torr']:.0f} Torr",
+                "metricLabel": "Bulk density / Δρ_S-C",
+                "observed": f"{r['bulkDensityExp']:.2f} g/cm³ (ΔSC {exp_surf_core:+.3f})",
+                "predicted": f"{rho_pred:.4f} g/cm³ (ΔSC {pred_surf_core:+.3f})",
+                "error": err_txt,
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
+                "elapsedSec": round(elapsed, 3),
+                "outOfWindow": False,
+            })
+
+        exp_vec = np.array([c["rhoExp"] for c in case_rows], dtype=np.float64)
+        pred_vec = np.array([c["rhoPred"] for c in case_rows], dtype=np.float64)
+        sp_r = _spearman_rank_corr(exp_vec, pred_vec)
+        all_rmse = round(float(np.sqrt(np.mean(np.square(rho_errs)))), 4)
+        all_mae = round(float(np.mean(np.abs(rho_errs))), 4)
+        nz7_mape = round(float(np.mean(drho_abs_rel)), 2)
+        dsc_rmse = round(float(np.sqrt(np.mean(np.square(grad_errs)))), 4)
+        total_failed = sum(r["failedSteps"] for r in case_rows)
+        total_elapsed = round(sum(r["elapsedSec"] for r in case_rows), 3)
+        model_summaries.append({
+            "modelPreset": preset["id"],
+            "microstructureModel": micro_model,
+            "kineticsModel": preset["kineticsModel"],
+            "skipped": False,
+            "failedSteps": total_failed,
+            "elapsedSec": total_elapsed,
+            "all8RhoRmseGcm3": all_rmse,
+            "all8RhoMaeGcm3": all_mae,
+            "nonzero7DeltaRhoMapePct": nz7_mape,
+            "spearmanRankRho": sp_r,
+            "surfMinusCoreRmseGcm3": dsc_rmse,
+            "cases": case_rows,
+            "displaySummary": {
+                "primaryMetrics": [
+                    {"key": "all8RhoRmse", "label": "All-8 ρ RMSE", "value": all_rmse, "unit": "g/cm³"},
+                    {"key": "all8RhoMae", "label": "All-8 ρ MAE", "value": all_mae, "unit": "g/cm³"},
+                    {"key": "spearmanR", "label": "Spearman Rank r", "value": sp_r if sp_r is not None else "—", "unit": ""},
+                    {"key": "dScRmse", "label": "64-Slice Δρ_S-C RMSE", "value": dsc_rmse, "unit": "g/cm³"},
+                ],
+                "failedSteps": total_failed,
+                "maxCarbonImbalancePct": _max_finite(c_imbs),
+                "elapsedSec": total_elapsed,
+            },
+            "displayCases": display_cases,
+        })
+    return {
+        "sourceId": "park1994-krict-propane",
+        "split": "blind",
+        "metadata": BLIND_DATASETS["park1994-krict-propane"],
+        "results": model_summaries,
+        "presets": model_summaries,
+    }
+
+
+def _eval_sohda1997(
+    presets: list[dict[str, Any]],
+    grid: BlindGridResolution,
+    cancel_event: Optional[threading.Event] = None,
+) -> dict[str, Any]:
+    d_tube = 74.0
+    h_tube = 220.0
+    p_felt_kpa = 2.6664
+    rho0 = 0.08
+    rho_f = 1.50
+    rf_um = 5.0
+    dims = _bare_dims(grid, (37, 110))
+    macro_steps = 4 if grid == "fast" else 8
+
+    block = ArrangementObject(
+        id="sohda-graphite-block",
+        kind="baffle",
+        shape="cylinder",
+        role="solid",
+        material="graphite",
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        diameter=56.0,
+        thickness=220.0,
+    )
+    objs_pocket = [
+        ArrangementObject(
+            id="block-bot", kind="baffle", shape="cylinder", role="solid", material="graphite",
+            x=0.0, y=-58.75, z=0.0, diameter=56.0, thickness=102.5,
+        ),
+        ArrangementObject(
+            id="block-top", kind="baffle", shape="cylinder", role="solid", material="graphite",
+            x=0.0, y=+58.75, z=0.0, diameter=56.0, thickness=102.5,
+        ),
+        ArrangementObject(
+            id="block-core", kind="baffle", shape="cylinder", role="solid", material="graphite",
+            x=0.0, y=0.0, z=0.0, diameter=36.0, thickness=15.0,
+        ),
+        ArrangementObject(
+            id="rayon-felt-ring", kind="felt", shape="annulus", role="porous", material="carbon-felt",
+            x=0.0, y=0.0, z=0.0, diameter=56.0, innerDiameter=36.0, height=15.0,
+        ),
+    ]
+    v_ann_m3 = math.pi * (0.037 ** 2 - 0.028 ** 2) * 0.220
+
+    # Cache 3A/3C by kineticsModel since empty annular channel has no porous felt microstructure dependence
+    axial_cache: dict[str, dict[str, Any]] = {}
+
+    def _run_axial_and_speciation(kin_id: str, micro_id: str) -> dict[str, Any]:
+        if kin_id in axial_cache:
+            return axial_cache[kin_id]
+        cond_rows: list[dict[str, Any]] = []
+        all_errs: list[float] = []
+        nr, ny = dims
+        for cond_id, cdata in _SOHDA1997_AXIAL_PROFILES.items():
+            _check_blind_cancel(cancel_event)
+            t_c = float(cdata["T_C"])
+            p_kpa = float(cdata["P_kPa"])
+            t0 = time.perf_counter()
+            base_cfg = Config(
+                diameter=d_tube, height=h_tube, layout="single", layers=1, thickness=20.0, gap=5.0,
+                initialDensity=0.20, fiberDensity=1.80, fiberRadiusUm=rf_um,
+                route="bottom", gas="methane", carrier="nitrogen", fraction=100.0, flow=0.270,
+                temperature=min(t_c, 1300.0), pressure=max(p_kpa, 1.0), hours=10.0,
+                heatingMode="resistance", solverMode="axisymmetric", gridResolution=grid, macroSteps=4,
+                inletRadiusMm=0.0, outletRadiusMm=0.0, inletOpeningMm=d_tube / 2.0, outletOpeningMm=d_tube / 2.0,
+                microstructureModel=micro_id,
+                kineticsModel=kin_id,
+                **_M1_FROZEN_KWARGS,
+            )
+            cfg = base_cfg.model_copy(update={"temperature": t_c, "pressure": p_kpa})
+            mesh = build_axisymmetric_grid(cfg, [block], bare_dimensions=dims)
+            T_K = np.full((ny, nr), t_c + 273.15, dtype=np.float64)
+            eps_init = np.ones((ny, nr), dtype=np.float64)
+            gas = mixture_gas_properties(T_K, p_kpa * 1000.0, cfg.gas, cfg.carrier, cfg.fraction)
+            micro = felt_microstructure(
+                eps_init, 1.0, T_K, gas, cfg.gas, cfg.fiberRadiusUm * 1.0e-6, cfg.poreDiameterLogStd,
+                model=cfg.microstructureModel, fiber_orientation=cfg.fiberOrientation,
+            )
+            flow_res = solve_flow_2d(
+                cfg, mesh, gas, micro.kappa, T_K, max_iters=6,
+                kappa_radial=micro.kappa_radial, kappa_axial=micro.kappa_axial,
+            )
+            j_zero = np.zeros((ny, nr), dtype=np.float64)
+            sp_res = solve_species_2d(
+                cfg, mesh, gas, micro, T_K, flow_res.ur_face, flow_res.uy_face, j_zero,
+                cancel_event=cancel_event,
+            )
+            elapsed = time.perf_counter() - t0
+
+            y_bot_mm = (mesh.y_centers + h_tube * 0.5e-3) * 1000.0
+            # First gas column adjacent to concentric Ø56 mm graphite block (r >= 28 mm)
+            gas_cols = np.where(mesh.r_centers * 1000.0 >= 28.0)[0]
+            wall_col = int(gas_cols[0]) if gas_cols.size > 0 else int(np.argmin(np.abs(mesh.r_centers * 1000.0 - 28.5)))
+            zero_mask = np.zeros((ny, nr), dtype=bool)
+            kin = _reaction_rates(cfg, T_K, micro, j_zero, porous_mask=zero_mask)
+            ones_p = np.ones((ny, nr), dtype=np.float64)
+            terms = _surface_terms(cfg, micro, ones_p, zero_mask, 0.01, sp_res.c1, sp_res.c2, sp_res.c3, sp_res.c4, sp_res.c5, kin)
+            r_flux_mol_m2_s = (
+                terms["base1"] * 1.0 * kin["k_s1"] * sp_res.c1
+                + terms["base2"] * 2.0 * kin["k_s2"] * sp_res.c2
+                + terms["base5"] * 2.0 * kin["k_s5"] * sp_res.c5
+                + terms["base3"] * 6.0 * kin["k_s3"] * sp_res.c3
+            )
+            v_um_h = r_flux_mol_m2_s[:, wall_col] * (M_CARBON / RHO_PYC) * 3600.0 * 1.0e6
+
+            exp_y = np.array([p[0] for p in cdata["pts"]], dtype=np.float64)
+            exp_v = np.array([p[1] for p in cdata["pts"]], dtype=np.float64)
+            pred_v = np.interp(exp_y, y_bot_mm, v_um_h)
+            rmse = float(np.sqrt(np.mean((pred_v - exp_v) ** 2)))
+            mae = float(np.mean(np.abs(pred_v - exp_v)))
+            all_errs.extend((pred_v - exp_v).tolist())
+            conv = sp_res.convergence or {}
+            failed = 0 if conv.get("converged", False) else 1
+            cond_rows.append({
+                "caseId": cond_id,
+                "subBenchmark": "3A-axial-profile",
+                "T_C": t_c,
+                "P_torr": cdata["P_torr"],
+                "P_kPa": p_kpa,
+                "outOfWindow": bool(cdata["outOfWindow"]),
+                "nPts": len(exp_y),
+                "expPeakUmH": round(float(np.max(exp_v)), 3),
+                "predPeakUmH": round(float(np.max(pred_v)), 3),
+                "rmseUmH": round(rmse, 3),
+                "maeUmH": round(mae, 3),
+                "failedSteps": failed,
+                "carbonImbalancePct": sp_res.instantaneous_carbon_imbalance_pct,
+                "elapsedSec": round(elapsed, 3),
+            })
+
+        # 3C exhaust MS speciation checkpoints at 1300 C, 20 Torr
+        spec_rows: list[dict[str, Any]] = []
+        t_c_sp = 1300.0
+        t_k_sp = t_c_sp + 273.15
+        for pt in _SOHDA1997_SPECIATION_PTS:
+            _check_blind_cancel(cancel_event)
+            tau_s = pt["tau_s"]
+            flow_slm = _slm_for_residence_time(v_ann_m3, tau_s, p_felt_kpa * 1000.0, t_k_sp)
+            cfg = Config(
+                diameter=d_tube, height=h_tube, layout="single", layers=1, thickness=20.0, gap=5.0,
+                initialDensity=0.20, fiberDensity=1.80, fiberRadiusUm=rf_um,
+                route="bottom", gas="methane", carrier="nitrogen", fraction=100.0, flow=flow_slm,
+                temperature=t_c_sp, pressure=p_felt_kpa, hours=10.0,
+                heatingMode="resistance", solverMode="axisymmetric", gridResolution=grid, macroSteps=4,
+                inletRadiusMm=0.0, outletRadiusMm=0.0, inletOpeningMm=d_tube / 2.0, outletOpeningMm=d_tube / 2.0,
+                microstructureModel=micro_id,
+                kineticsModel=kin_id,
+                **_M1_FROZEN_KWARGS,
+            )
+            mesh = build_axisymmetric_grid(cfg, [block], bare_dimensions=dims)
+            T_K = np.full((ny, nr), t_k_sp, dtype=np.float64)
+            eps_init = np.ones((ny, nr), dtype=np.float64)
+            gas = mixture_gas_properties(T_K, p_felt_kpa * 1000.0, cfg.gas, cfg.carrier, cfg.fraction)
+            micro = felt_microstructure(
+                eps_init, 1.0, T_K, gas, cfg.gas, cfg.fiberRadiusUm * 1.0e-6, cfg.poreDiameterLogStd,
+                model=cfg.microstructureModel, fiber_orientation=cfg.fiberOrientation,
+            )
+            flow_res = solve_flow_2d(
+                cfg, mesh, gas, micro.kappa, T_K, max_iters=6,
+                kappa_radial=micro.kappa_radial, kappa_axial=micro.kappa_axial,
+            )
+            sp_res = solve_species_2d(
+                cfg, mesh, gas, micro, T_K, flow_res.ur_face, flow_res.uy_face, np.zeros((ny, nr)),
+                cancel_event=cancel_event,
+            )
+            out_m = mesh.outlet_mask[-1, :]
+            c1_o = float(np.mean(sp_res.c1[-1, out_m]))
+            c2_o = float(np.mean(sp_res.c2[-1, out_m]))
+            c3_o = float(np.mean(sp_res.c3[-1, out_m]))
+            c4_o = float(np.mean(sp_res.c4[-1, out_m]))
+            c5_o = float(np.mean(sp_res.c5[-1, out_m]))
+            c_tot = max(c1_o + c2_o + c3_o + c4_o + c5_o, 1.0e-12)
+            x_ch4, x_c2h2, x_c6h6 = c1_o / c_tot, c5_o / c_tot, c3_o / c_tot
+            spec_rows.append({
+                "tau_s": tau_s,
+                "flowSlm": round(flow_slm, 4),
+                "expCH4": pt["CH4"],
+                "predCH4": round(x_ch4, 4),
+                "expC2H2": pt["C2H2"],
+                "predC2H2": round(x_c2h2, 5),
+                "expC6H6": pt["C6H6"],
+                "predC6H6": round(x_c6h6, 6),
+                "expRatioC6H6OverC2H2": pt["C6H6_over_C2H2"],
+                "predRatioC6H6OverC2H2": round(x_c6h6 / max(x_c2h2, 1.0e-12), 5),
+            })
+
+        out = {
+            "all45PtsRmseUmH": round(float(np.sqrt(np.mean(np.square(all_errs)))), 3),
+            "all45PtsMaeUmH": round(float(np.mean(np.abs(all_errs))), 3),
+            "conditions": cond_rows,
+            "speciationPoints": spec_rows,
+        }
+        axial_cache[kin_id] = out
+        return out
+
+    model_summaries: list[dict[str, Any]] = []
+    for preset in presets:
+        _check_blind_cancel(cancel_event)
+        axial_bundle = _run_axial_and_speciation(preset["kineticsModel"], preset["microstructureModel"])
+
+        felt_rows: list[dict[str, Any]] = []
+        display_cases: list[dict[str, Any]] = []
+        errs_in_scope: list[float] = []
+        errs_all3: list[float] = []
+        c_imbs: list[float | None] = []
+
+        # Append 3A axial profile cases first
+        for ac in axial_bundle["conditions"]:
+            c_imbs.append(ac["carbonImbalancePct"])
+            display_cases.append({
+                "caseId": ac["caseId"],
+                "condition": f"{ac['T_C']:.0f} °C, {ac['P_torr']:.0f} Torr, 0.27 SLM CH4 ({ac['nPts']} axial pts)",
+                "metricLabel": "Peak wall rate",
+                "observed": f"{ac['expPeakUmH']:.2f} µm/h",
+                "predicted": f"{ac['predPeakUmH']:.3f} µm/h",
+                "error": f"RMSE {ac['rmseUmH']:.2f} µm/h",
+                "failedSteps": ac["failedSteps"],
+                "carbonImbalancePct": ac["carbonImbalancePct"],
+                "elapsedSec": ac["elapsedSec"],
+                "outOfWindow": ac["outOfWindow"],
+            })
+
+        # Evaluate 3B rayon carbon-felt cases (1100, 1300, 1400 C OOW)
+        for c in _SOHDA1997_FELT_CASES:
+            _check_blind_cancel(cancel_event)
+            t_c = float(c["T_C"])
+            hrs = float(c["hours"])
+            t0 = time.perf_counter()
+            base_cfg = Config(
+                diameter=d_tube, height=h_tube, layout="single", layers=1, thickness=15.0, gap=5.0,
+                initialDensity=0.10, fiberDensity=rho_f, fiberRadiusUm=rf_um,
+                route="bottom", gas="methane", carrier="nitrogen", fraction=100.0, flow=0.270,
+                temperature=min(t_c, 1300.0), pressure=p_felt_kpa, hours=hrs,
+                heatingMode="resistance", solverMode="axisymmetric", gridResolution=grid, macroSteps=macro_steps,
+                inletRadiusMm=0.0, outletRadiusMm=0.0, inletOpeningMm=d_tube / 2.0, outletOpeningMm=d_tube / 2.0,
+                fiberOrientation="isotropic",
+                microstructureModel=preset["microstructureModel"],
+                kineticsModel=preset["kineticsModel"],
+                **_M1_FROZEN_KWARGS,
+            )
+            cfg = base_cfg.model_copy(update={"initialDensity": rho0, "temperature": t_c})
+            mesh = build_axisymmetric_grid(cfg, objs_pocket, bare_dimensions=dims)
+            res = run_simulation(cfg, objs_pocket, cancel_event=cancel_event, isothermal_grid=mesh)
+            elapsed = time.perf_counter() - t0
+
+            rho_pred = float(res["frames"][-1]["mean"])
+            eps_pred = float(res["frames"][-1]["porosity"])
+            drho_pred = rho_pred - rho0
+            drho_exp = float(c["rhoExpGcm3"]) - rho0
+            rel_err = (drho_pred - drho_exp) / drho_exp * 100.0
+            errs_all3.append(rho_pred - float(c["rhoExpGcm3"]))
+            if not c["outOfWindow"]:
+                errs_in_scope.append(rho_pred - float(c["rhoExpGcm3"]))
+
+            na = res["diagnostics"]["numericalAudit"]
+            sc = na.get("speciesConvergence") or {}
+            failed_steps = int(sc.get("failedSteps", 0))
+            c_imb = na.get("carbonImbalancePct")
+            c_imbs.append(c_imb)
+            felt_rows.append({
+                "caseId": c["id"],
+                "subBenchmark": "3B-rayon-felt",
+                "T_C": t_c,
+                "hours": hrs,
+                "outOfWindow": bool(c["outOfWindow"]),
+                "rho0": rho0,
+                "rhoExpGcm3": c["rhoExpGcm3"],
+                "rhoPredGcm3": round(rho_pred, 4),
+                "deltaRhoRelErrPct": round(rel_err, 2),
+                "finalPorosityPct": round(eps_pred, 2),
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
+                "elapsedSec": round(elapsed, 3),
+            })
+            display_cases.append({
+                "caseId": c["id"],
+                "condition": f"{t_c:.0f} °C, 20 Torr, 0.27 SLM CH4, {hrs:.0f} h{' (OOW)' if c['outOfWindow'] else ''}",
+                "metricLabel": "Rayon felt density",
+                "observed": f"{c['rhoExpGcm3']:.3f} g/cm³",
+                "predicted": f"{rho_pred:.4f} g/cm³",
+                "error": f"{rel_err:+.1f}% Δρ",
+                "failedSteps": failed_steps,
+                "carbonImbalancePct": c_imb,
+                "elapsedSec": round(elapsed, 3),
+                "outOfWindow": bool(c["outOfWindow"]),
+            })
+
+        in_scope_rmse = round(float(np.sqrt(np.mean(np.square(errs_in_scope)))), 4)
+        all3_rmse = round(float(np.sqrt(np.mean(np.square(errs_all3)))), 4)
+        felt_1300 = next(r for r in felt_rows if r["caseId"] == "Felt-1300C-18h")
+        all_cases = axial_bundle["conditions"] + felt_rows
+        total_failed = sum(r["failedSteps"] for r in all_cases)
+        total_elapsed = round(sum(r["elapsedSec"] for r in all_cases), 3)
+        model_summaries.append({
+            "modelPreset": preset["id"],
+            "microstructureModel": preset["microstructureModel"],
+            "kineticsModel": preset["kineticsModel"],
+            "skipped": False,
+            "failedSteps": total_failed,
+            "elapsedSec": total_elapsed,
+            "feltInScope1100_1300RmseGcm3": in_scope_rmse,
+            "feltAll3RmseGcm3": all3_rmse,
+            "felt1300CPredGcm3": felt_1300["rhoPredGcm3"],
+            "axialAll45PtsRmseUmH": axial_bundle["all45PtsRmseUmH"],
+            "axialAll45PtsMaeUmH": axial_bundle["all45PtsMaeUmH"],
+            "cases": all_cases,
+            "feltCases": felt_rows,
+            "axialConditions": axial_bundle["conditions"],
+            "speciationPoints": axial_bundle["speciationPoints"],
+            "displaySummary": {
+                "primaryMetrics": [
+                    {"key": "felt1300C", "label": "Felt 1300 °C ρ (Exp 1.245)", "value": felt_1300["rhoPredGcm3"], "unit": "g/cm³"},
+                    {"key": "feltInScopeRmse", "label": "Felt In-Scope RMSE", "value": in_scope_rmse, "unit": "g/cm³"},
+                    {"key": "axial45Rmse", "label": "Axial 45-Pt RMSE", "value": axial_bundle["all45PtsRmseUmH"], "unit": "µm/h"},
+                ],
+                "failedSteps": total_failed,
+                "maxCarbonImbalancePct": _max_finite(c_imbs),
+                "elapsedSec": total_elapsed,
+            },
+            "displayCases": display_cases,
+        })
+    return {
+        "sourceId": "sohda1997-tanso-methane",
+        "split": "blind",
+        "metadata": BLIND_DATASETS["sohda1997-tanso-methane"],
+        "results": model_summaries,
+        "presets": model_summaries,
     }
 
 
@@ -767,16 +2084,20 @@ def list_blind_datasets() -> dict[str, Any]:
     """Return read-only catalog of all independent peer-reviewed blind validation datasets."""
     return {
         "status": "ok",
+        "protocol": BlindProtocolVersion,
+        "catalogVersion": BlindCatalogVersion,
         "split": "blind",
         "scored": False,
         "scorecard": None,
         "frozenParameters": True,
         "zeroFitting": True,
+        "datasetCount": len(BLIND_DATASETS),
         "datasets": list(BLIND_DATASETS.values()),
         "frozenModelPresets": list(FROZEN_BLIND_MODEL_PRESETS.values()),
         "excludedCandidates": EXCLUDED_BLIND_CANDIDATES,
+        "gapLedger": INDEPENDENT_GT_GAP_LEDGER,
         "note": (
-            "Read-only independent international-journal blind validation split. "
+            "Read-only independent international-journal blind validation split (6 datasets, 45 cases, 125 spatial readings). "
             "Strictly excluded from CVI-7/1 scoring and any inverse parameter fitting; "
             "all runs execute frozen nominal models (kineticScale=1.0, M1 adaptive)."
         ),
@@ -787,8 +2108,10 @@ def run_blind_validation(
     dataset_ids: Optional[list[str]] = None,
     model_presets: Optional[list[str]] = None,
     grid: BlindGridResolution = "standard",
+    cancel_event: Optional[threading.Event] = None,
 ) -> dict[str, Any]:
     """Execute frozen-parameter blind validation on selected independent peer-reviewed datasets."""
+    _check_blind_cancel(cancel_event)
     if grid not in ("fast", "standard", "fine"):
         raise ValueError(f"未知盲测网格分辨率: {grid}")
 
@@ -809,13 +2132,20 @@ def run_blind_validation(
         "jeong2019-kicet": _eval_jeong2019,
         "nam2020-vast": _eval_nam2020,
         "benzinger1998-1999-part23": _eval_benzinger_part23,
+        "vignoles2012-lcts-propane": _eval_vignoles2012,
+        "park1994-krict-propane": _eval_park1994,
+        "sohda1997-tanso-methane": _eval_sohda1997,
     }
 
     t0_all = time.perf_counter()
-    dataset_results = [evaluators[ds_id](presets, grid) for ds_id in selected_datasets]
+    dataset_results: list[dict[str, Any]] = []
+    for ds_id in selected_datasets:
+        _check_blind_cancel(cancel_event)
+        dataset_results.append(evaluators[ds_id](presets, grid, cancel_event=cancel_event))
     return {
         "status": "ok",
-        "protocol": "Phase-M4B-Independent-Blind-Validation-Frozen-Models",
+        "protocol": BlindProtocolVersion,
+        "catalogVersion": BlindCatalogVersion,
         "split": "blind",
         "scored": False,
         "scorecard": None,
@@ -826,5 +2156,6 @@ def run_blind_validation(
         "modelPresets": selected_preset_ids,
         "frozenSettings": dict(_M1_FROZEN_KWARGS),
         "datasets": dataset_results,
+        "results": {ds["sourceId"]: ds for ds in dataset_results},
         "elapsedSec": round(time.perf_counter() - t0_all, 3),
     }

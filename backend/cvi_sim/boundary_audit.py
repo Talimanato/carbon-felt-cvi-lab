@@ -467,46 +467,86 @@ def build_boundary_audit(
 
     q_out_normal, q_out_net, outlet_tang_pct = compute_outlet_volumetric_fluxes(config, grid, flow_res)
 
-    # Diagnostic warnings
+    # Diagnostic warnings (paired 1-to-1 with structured warningCodes / warningEntries)
     warnings: list[str] = []
+    warning_codes: list[str] = []
+    warning_entries: list[dict[str, Any]] = []
+
+    def _add_warn(code: str, msg: str, params: dict[str, Any] | None = None) -> None:
+        if msg not in warnings:
+            warnings.append(msg)
+            warning_codes.append(code)
+            warning_entries.append({"code": code, "params": params or {}})
+
     if blockage_status == "blocked":
-        warnings.append("进气口完全被遮挡或无可通流网格单元")
+        _add_warn("BOUNDARY_INLET_BLOCKED", "进气口完全被遮挡或无可通流网格单元")
     elif occluded_frac > 1.0e-6:
-        warnings.append(
-            f"进气口存在固体遮挡（遮挡比例 {occluded_frac * 100.0:.1f}%），有效通流面积 {open_area_m2 * 1e6:.2f} mm²，入口实际速度相应抬升"
+        occ_pct = occluded_frac * 100.0
+        open_mm2 = open_area_m2 * 1e6
+        _add_warn(
+            "BOUNDARY_INLET_OCCLUDED",
+            f"进气口存在固体遮挡（遮挡比例 {occ_pct:.1f}%），有效通流面积 {open_mm2:.2f} mm²，入口实际速度相应抬升",
+            {"occludedPct": round(occ_pct, 1), "openAreaMm2": round(open_mm2, 2)},
         )
     if open_vs_nominal_pct is not None and abs(open_vs_nominal_pct) > 15.0:
-        warnings.append(
-            f"离散网格通流面积 ({open_area_m2 * 1e6:.2f} mm²) 与名义开口面积 ({nominal_area_m2 * 1e6:.2f} mm²) 偏差达 {open_vs_nominal_pct:+.1f}%，建议加密网格或核对开口尺寸"
+        open_mm2 = open_area_m2 * 1e6
+        nom_mm2 = nominal_area_m2 * 1e6
+        _add_warn(
+            "BOUNDARY_AREA_MISMATCH",
+            f"离散网格通流面积 ({open_mm2:.2f} mm²) 与名义开口面积 ({nom_mm2:.2f} mm²) 偏差达 {open_vs_nominal_pct:+.1f}%，建议加密网格或核对开口尺寸",
+            {
+                "openAreaMm2": round(open_mm2, 2),
+                "nominalAreaMm2": round(nom_mm2, 2),
+                "diffPct": round(float(open_vs_nominal_pct), 1),
+            },
         )
     if outlet_tang_pct is not None and outlet_tang_pct > 10.0:
-        warnings.append(
-            f"出口边界存在显著切向汇流（占净出口体积流量的 {outlet_tang_pct:.1f}%），当前默认组分出口采用法向面通量口径（B5 仅审计不改默认解）"
+        _add_warn(
+            "BOUNDARY_OUTLET_TANGENTIAL",
+            f"出口边界存在显著切向汇流（占净出口体积流量的 {outlet_tang_pct:.1f}%），当前默认组分出口采用法向面通量口径（B5 仅审计不改默认解）",
+            {"tangentialPct": round(float(outlet_tang_pct), 1)},
         )
     if (
         include_b6a_warning
         and flow_vs_spec_vol_diff_pct is not None
         and abs(flow_vs_spec_vol_diff_pct) > B6A_VOL_DIFF_WARN_PCT
     ):
-        warnings.append(format_b6a_warning(flow_vs_spec_vol_diff_pct, step_index=step_index))
+        b6a_params: dict[str, Any] = {"diffPct": round(float(flow_vs_spec_vol_diff_pct), 3)}
+        if step_index is not None:
+            b6a_params["stepIndex"] = int(step_index)
+        _add_warn(
+            "BOUNDARY_B6A_VOL_RELAX",
+            format_b6a_warning(flow_vs_spec_vol_diff_pct, step_index=step_index),
+            b6a_params,
+        )
     if not thermal_state["inletTempUniform"]:
-        warnings.append(
-            f"进气口网格温度不均匀（{thermal_state['inletTempMinK']:.1f}–{thermal_state['inletTempMaxK']:.1f} K），请核查入口区域材质与热边界"
+        min_k = float(thermal_state["inletTempMinK"])
+        max_k = float(thermal_state["inletTempMaxK"])
+        _add_warn(
+            "BOUNDARY_INLET_TEMP_NONUNIFORM",
+            f"进气口网格温度不均匀（{min_k:.1f}–{max_k:.1f} K），请核查入口区域材质与热边界",
+            {"minK": round(min_k, 1), "maxK": round(max_k, 1)},
         )
     if disc_flow_mass_rel_err_pct is not None and abs(disc_flow_mass_rel_err_pct) > 0.1:
-        warnings.append(
-            f"离散流动入口质量通量与解析 SLM 基准偏差 {disc_flow_mass_rel_err_pct:+.3f}%"
+        _add_warn(
+            "BOUNDARY_FLOW_MASS_FLUX_ERR",
+            f"离散流动入口质量通量与解析 SLM 基准偏差 {disc_flow_mass_rel_err_pct:+.3f}%",
+            {"errPct": round(float(disc_flow_mass_rel_err_pct), 3)},
         )
     if disc_spec_c_rel_err_pct is not None and abs(disc_spec_c_rel_err_pct) > 0.1:
-        warnings.append(
-            f"离散组分入口碳摩尔通量与解析 SLM 基准偏差 {disc_spec_c_rel_err_pct:+.3f}%"
+        _add_warn(
+            "BOUNDARY_SPECIES_CARBON_FLUX_ERR",
+            f"离散组分入口碳摩尔通量与解析 SLM 基准偏差 {disc_spec_c_rel_err_pct:+.3f}%",
+            {"errPct": round(float(disc_spec_c_rel_err_pct), 3)},
         )
     if fallback_relocated:
-        warnings.append("进气口网格位置发生重定位回退")
+        _add_warn("BOUNDARY_INLET_FALLBACK_RELOCATED", "进气口网格位置发生重定位回退")
     if extra_warnings:
         for msg in extra_warnings:
             if msg not in warnings:
                 warnings.append(msg)
+                warning_codes.append("BOUNDARY_EXTRA")
+                warning_entries.append({"code": "BOUNDARY_EXTRA", "params": {"message": msg}})
 
     return {
         "slmStandard": slm_standard_metadata(),
@@ -556,4 +596,6 @@ def build_boundary_audit(
             "outletTangentialFlowFractionPct": finite_or_none(outlet_tang_pct),
         },
         "warnings": warnings,
+        "warningCodes": warning_codes,
+        "warningEntries": warning_entries,
     }

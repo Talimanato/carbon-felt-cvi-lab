@@ -703,7 +703,14 @@ def test_blind_catalog_metadata_integrity_and_zero_overlap():
     assert cat["zeroFitting"] is True
 
     ds_by_id = {d["sourceId"]: d for d in cat["datasets"]}
-    assert set(ds_by_id.keys()) == {"jeong2019-kicet", "nam2020-vast", "benzinger1998-1999-part23"}
+    assert set(ds_by_id.keys()) == {
+        "jeong2019-kicet",
+        "nam2020-vast",
+        "benzinger1998-1999-part23",
+        "vignoles2012-lcts-propane",
+        "park1994-krict-propane",
+        "sohda1997-tanso-methane",
+    }
 
     required_fields = (
         "sourceId", "doi", "lab", "furnace", "specimens", "material", "fixture",
@@ -738,7 +745,7 @@ def test_blind_validation_api_and_fast_smoke():
     cat_json = cat_resp.json()
     assert cat_json["split"] == "blind"
     assert cat_json["scorecard"] is None
-    assert len(cat_json["datasets"]) == len(BLIND_DATASETS) == 3
+    assert len(cat_json["datasets"]) == len(BLIND_DATASETS) == 6
 
     # Reject unknown dataset / preset cleanly with HTTP 400
     bad_ds = client.post("/api/validation/blind", json={"datasetIds": ["nonexistent"], "grid": "fast"})

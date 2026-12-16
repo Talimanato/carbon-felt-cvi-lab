@@ -1187,15 +1187,29 @@ def solve_species_3d(
         ap_m = np.where(fixed, 1.0, ap)
         rhs = np.where(opaque, 0.0, rhs)
 
+        rhs_vec = rhs.ravel()
+        b_norm = float(np.linalg.norm(rhs_vec))
+        if b_norm <= 1.0e-300:
+            residuals[-1][SPECIES_KEYS[sp_idx]] = 0.0
+            return np.zeros((nz, ny, nx), dtype=np.float64)
         vals = np.concatenate([ap_m.ravel(), -ae_m.ravel(), -aw_m.ravel(), -an_m.ravel(), -as_m.ravel(), -af_m.ravel(), -ab_m.ravel()])
         mat = sp.coo_matrix((vals, (row_cat, col_cat)), shape=(n_tot, n_tot)).tocsr()
         inv_d = 1.0 / np.maximum(ap_m.ravel(), 1.0e-18)
         m_pre = spla.LinearOperator((n_tot, n_tot), matvec=lambda v: inv_d * v)
-        raw_sol, _ = spla.bicgstab(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=linear_rtol, maxiter=linear_maxiter)
+        if b_norm < 1.0e-12:
+            # SciPy BiCGSTAB aborts (info=-10) when ||r||^2 < eps^2 (~4.9e-32, i.e. ||b|| < 2.2e-16).
+            # Unit-normalizing the RHS solves near-zero-reaction 3D flows cleanly while leaving
+            # all heated runs (||b|| >= 1e-12) bit-identical.
+            raw_scaled, _ = spla.bicgstab(
+                mat, rhs_vec / b_norm, x0=x0.ravel() / b_norm, M=m_pre, rtol=linear_rtol, maxiter=linear_maxiter
+            )
+            raw_sol = raw_scaled * b_norm
+        else:
+            raw_sol, _ = spla.bicgstab(mat, rhs_vec, x0=x0.ravel(), M=m_pre, rtol=linear_rtol, maxiter=linear_maxiter)
         if not np.all(np.isfinite(raw_sol)):
             return raw_sol.reshape(nz, ny, nx)
         sol_pos = np.maximum(raw_sol, 0.0)
-        res_val = relative_residual(mat @ sol_pos, rhs.ravel())
+        res_val = relative_residual(mat @ sol_pos, rhs_vec)
         if math.isfinite(res_val):
             residuals[-1][SPECIES_KEYS[sp_idx]] = res_val
         return sol_pos.reshape(nz, ny, nx)

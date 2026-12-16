@@ -31,6 +31,7 @@ from .cvi_sim.auth import (
     check_rate_limit,
     create_session_cookie_value,
     exchange_google_code,
+    extract_oauth_state_lang,
     google_oauth_configured,
     require_admin_user,
     require_compute_user,
@@ -44,6 +45,14 @@ from .cvi_sim.calibration import LITERATURE_ENVELOPES, CalibrationRequest, Multi
 from .cvi_sim.config import SimulationRequest, SweepRequest
 from .cvi_sim.digital_twin import PlcParseRequest, TwinReplayRequest, parse_plc_csv, replay_furnace_run
 from .cvi_sim.field_store import get_artifact_store
+from .cvi_sim.i18n_backend import (
+    Locale,
+    localize_error_message,
+    localize_response_payload,
+    normalize_locale,
+    resolve_request_locale,
+    resolve_scope_locale,
+)
 from .cvi_sim.jobs import JobRegistry
 from .cvi_sim.mechanics import analyze_thermo_mechanics
 from .cvi_sim.mechanism import GasMechanism, MechanismRequest
@@ -137,7 +146,11 @@ class RequestTracingSecurityMiddleware:
         req_id = raw_id.decode("latin-1").strip()[:48] if raw_id else uuid.uuid4().hex[:12]
         if not req_id:
             req_id = uuid.uuid4().hex[:12]
-        scope.setdefault("state", {})["request_id"] = req_id
+        state_dict = scope.setdefault("state", {})
+        state_dict["request_id"] = req_id
+        initial_locale = resolve_scope_locale(scope)
+        state_dict["locale"] = initial_locale
+        req_path = str(scope.get("path") or "")
 
         status_code = 500
         start = time.perf_counter()
@@ -154,6 +167,19 @@ class RequestTracingSecurityMiddleware:
                     (b"referrer-policy", b"strict-origin-when-cross-origin"),
                     (b"x-frame-options", b"SAMEORIGIN"),
                 ]
+                if req_path.startswith("/api/"):
+                    active_locale = str(state_dict.get("locale") or initial_locale)
+                    if b"content-language" not in existing:
+                        headers.append((b"content-language", active_locale.encode("latin-1")))
+                    vary_idx = next((i for i, (k, _) in enumerate(headers) if k.lower() == b"vary"), None)
+                    if vary_idx is None:
+                        headers.append((b"vary", b"Accept-Language"))
+                    else:
+                        cur_vary = headers[vary_idx][1].decode("latin-1", errors="ignore")
+                        parts = [p.strip() for p in cur_vary.split(",") if p.strip()]
+                        if not any(p.lower() == "accept-language" for p in parts):
+                            parts.append("Accept-Language")
+                            headers[vary_idx] = (b"vary", ", ".join(parts).encode("latin-1"))
                 for k, v in extra:
                     if k not in existing:
                         headers.append((k, v))
@@ -188,6 +214,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID", "X-Cache", "Content-Language"],
 )
 app.add_middleware(RequestTracingSecurityMiddleware)
 app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
@@ -197,9 +224,16 @@ def _request_id(request: Request) -> str:
     return str(getattr(request.state, "request_id", None) or uuid.uuid4().hex[:12])
 
 
+def _request_locale(request: Request, explicit_locale: Optional[str] = None) -> Locale:
+    locale = resolve_request_locale(request, explicit_locale)
+    request.state.locale = locale
+    return locale
+
+
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
     req_id = _request_id(request)
+    locale = _request_locale(request)
     code = f"HTTP_{exc.status_code}"
     if exc.status_code == 429:
         code = "CAPACITY_EXCEEDED"
@@ -207,28 +241,30 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
         code = "BAD_REQUEST"
     return JSONResponse(
         status_code=exc.status_code,
-        content={"detail": str(exc.detail), "code": code, "requestId": req_id},
+        content={"detail": localize_error_message(str(exc.detail), locale), "code": code, "requestId": req_id},
     )
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     req_id = _request_id(request)
+    locale = _request_locale(request)
     errors = exc.errors()
     first_msg = str(errors[0].get("msg", "请求参数校验失败")) if errors else "请求参数校验失败"
     return JSONResponse(
         status_code=422,
-        content={"detail": first_msg, "code": "VALIDATION_ERROR", "requestId": req_id},
+        content={"detail": localize_error_message(first_msg, locale), "code": "VALIDATION_ERROR", "requestId": req_id},
     )
 
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     req_id = _request_id(request)
+    locale = _request_locale(request)
     logger.exception("Unhandled error request_id=%s: %s", req_id, exc)
     return JSONResponse(
         status_code=500,
-        content={"detail": f"服务器内部异常: {exc}", "code": "INTERNAL_ERROR", "requestId": req_id},
+        content={"detail": localize_error_message(f"服务器内部异常: {exc}", locale), "code": "INTERNAL_ERROR", "requestId": req_id},
     )
 
 
@@ -281,10 +317,11 @@ def auth_me(request: Request) -> dict[str, Any]:
 
 
 @app.get("/api/auth/google/login", summary="Initiate direct Google OAuth 2.0 PKCE sign-in")
-def auth_google_login(request: Request, next: str = "/") -> RedirectResponse:
+def auth_google_login(request: Request, next: str = "/", lang: Optional[str] = None) -> RedirectResponse:
     redirect_uri = f"{_public_origin(request)}/api/auth/google/callback"
+    locale = _request_locale(request, lang)
     try:
-        authorize_url, state_cookie = build_google_authorize_url(redirect_uri, next_path=next)
+        authorize_url, state_cookie = build_google_authorize_url(redirect_uri, next_path=next, lang=locale)
     except AuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     resp = RedirectResponse(url=authorize_url, status_code=302)
@@ -307,15 +344,17 @@ def auth_google_callback(
     state: str = "",
     error: str = "",
 ) -> RedirectResponse:
-    if error:
-        msg = urllib.parse.quote("Google 登录已取消或被拒绝")
-        return RedirectResponse(url=f"/?auth_error={msg}", status_code=302)
     state_cookie = request.cookies.get(OAUTH_STATE_COOKIE_NAME, "")
+    state_lang = normalize_locale(extract_oauth_state_lang(state_cookie))
+    locale = _request_locale(request, state_lang)
+    if error:
+        msg = urllib.parse.quote(localize_error_message("Google 登录已取消或被拒绝", locale))
+        return RedirectResponse(url=f"/?auth_error={msg}", status_code=302)
     redirect_uri = f"{_public_origin(request)}/api/auth/google/callback"
     try:
         user, next_path = exchange_google_code(code, state, state_cookie, redirect_uri)
     except AuthError as exc:
-        msg = urllib.parse.quote(exc.detail)
+        msg = urllib.parse.quote(localize_error_message(exc.detail, locale))
         resp = RedirectResponse(url=f"/?auth_error={msg}", status_code=302)
         resp.delete_cookie(OAUTH_STATE_COOKIE_NAME, path="/")
         return resp
@@ -347,7 +386,8 @@ def auth_logout() -> JSONResponse:
 
 
 @app.get("/api/health")
-def health() -> dict[str, Any]:
+def health(request: Request) -> dict[str, Any]:
+    locale = _request_locale(request)
     payload = get_runtime().health_payload()
     store = get_platform_store()
     payload.update(
@@ -359,7 +399,7 @@ def health() -> dict[str, Any]:
             "queueMode": "vercel-queue" if queue_mode_enabled() else "local",
         }
     )
-    return payload
+    return localize_response_payload(payload, locale)
 
 
 @app.get("/api/metrics")
@@ -400,12 +440,16 @@ async def _execute_study(request: Request, run) -> dict[str, Any]:
 
 @app.post("/api/mesh-study", summary="Compare fast, standard and fine meshes")
 async def mesh_study_endpoint(request: Request, req: SimulationRequest) -> dict[str, Any]:
-    return await _execute_study(request, lambda runtime, cancel: run_mesh_study(req, runtime, cancel))
+    locale = _request_locale(request, req.locale)
+    res = await _execute_study(request, lambda runtime, cancel: run_mesh_study(req, runtime, cancel))
+    return localize_response_payload(res, locale)
 
 
 @app.post("/api/time-study", summary="Compare 4, 8 and 16 macro steps at fixed mesh")
 async def time_study_endpoint(request: Request, req: SimulationRequest) -> dict[str, Any]:
-    return await _execute_study(request, lambda runtime, cancel: run_time_study(req, runtime, cancel))
+    locale = _request_locale(request, req.locale)
+    res = await _execute_study(request, lambda runtime, cancel: run_time_study(req, runtime, cancel))
+    return localize_response_payload(res, locale)
 
 
 @app.post("/api/uncertainty", summary="Propagate input ranges using Latin hypercube sampling")
@@ -505,6 +549,7 @@ def check_mechanism(request: Request, req: MechanismRequest) -> dict[str, Any]:
 
 @app.get("/api/jobs/{job_id}", summary="Get progress or retrieve a finished job")
 def get_job(request: Request, job_id: str, result: bool = False) -> Response:
+    locale = _request_locale(request)
     user = resolve_request_user(request.headers, request.cookies)
     if auth_required_for_compute() and user is None:
         raise HTTPException(status_code=401, detail="请先登录后查看后台作业")
@@ -513,7 +558,7 @@ def get_job(request: Request, job_id: str, result: bool = False) -> Response:
 
     snapshot = _jobs.snapshot(job_id, include_result=result, requester_id=req_uid, is_admin=is_admin)
     if snapshot is not None:
-        return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
+        return JSONResponse(localize_response_payload(snapshot, locale), headers={"Cache-Control": "no-store"})
 
     record = get_platform_store().get_job(job_id, include_result=result)
     if record is None:
@@ -548,7 +593,8 @@ def get_job(request: Request, job_id: str, result: bool = False) -> Response:
             base["result"] = bundle.get("result")
             if bundle.get("arrangement") is not None:
                 base["arrangement"] = bundle.get("arrangement")
-        encoded = json.dumps(base, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        localized_base = localize_response_payload(base, locale)
+        encoded = json.dumps(localized_base, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
         def _chunks():
             step = 65536
@@ -560,11 +606,12 @@ def get_job(request: Request, job_id: str, result: bool = False) -> Response:
             media_type="application/json",
             headers={"Cache-Control": "no-store"},
         )
-    return JSONResponse(base, headers={"Cache-Control": "no-store"})
+    return JSONResponse(localize_response_payload(base, locale), headers={"Cache-Control": "no-store"})
 
 
 @app.delete("/api/jobs/{job_id}", status_code=202, summary="Request cancellation of a background simulation")
 def cancel_job(request: Request, job_id: str) -> JSONResponse:
+    locale = _request_locale(request)
     user = _require_compute_access(request)
     is_admin = user.role == "admin"
     snapshot = _jobs.snapshot(job_id, cancel=True, requester_id=user.id, is_admin=is_admin)
@@ -582,16 +629,21 @@ def cancel_job(request: Request, job_id: str) -> JSONResponse:
                 "progress": updated["progress"],
                 "error": updated["error"],
             }
-    return JSONResponse(snapshot or {"id": job_id, "state": "cancelling"}, status_code=202, headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        localize_response_payload(snapshot or {"id": job_id, "state": "cancelling"}, locale),
+        status_code=202,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.post("/api/simulate")
 async def simulate_endpoint(request: Request, req: SimulationRequest) -> JSONResponse:
     _require_compute_access(request)
+    locale = _request_locale(request, req.locale)
     rt = get_runtime()
     _, cached = rt.check_cache(req.config, req.arrangement)
     if cached is not None:
-        return JSONResponse(content=cached, headers={"X-Cache": "HIT"})
+        return JSONResponse(content=localize_response_payload(cached, locale), headers={"X-Cache": "HIT"})
 
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端仿真队列已满，请稍后重试或减少并发请求")
@@ -615,7 +667,7 @@ async def simulate_endpoint(request: Request, req: SimulationRequest) -> JSONRes
 
     try:
         result = await loop.run_in_executor(rt.executor, _run)
-        return JSONResponse(content=result, headers={"X-Cache": "MISS"})
+        return JSONResponse(content=localize_response_payload(result, locale), headers={"X-Cache": "MISS"})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except HTTPException:
@@ -627,12 +679,14 @@ async def simulate_endpoint(request: Request, req: SimulationRequest) -> JSONRes
 @app.post("/api/simulate/stream")
 async def simulate_stream_endpoint(request: Request, req: SimulationRequest) -> StreamingResponse:
     _require_compute_access(request)
+    locale = _request_locale(request, req.locale)
     rt = get_runtime()
     _, cached = rt.check_cache(req.config, req.arrangement)
     if cached is not None:
-        frames = cached.get("frames") or []
+        localized_cached = localize_response_payload(cached, locale)
+        frames = localized_cached.get("frames") or []
         last_frame = frames[-1] if frames else {}
-        diag = cached.get("diagnostics") or {}
+        diag = localized_cached.get("diagnostics") or {}
         total_steps = req.config.macroSteps if req.config.hours > 0.0 else 1
         prog_payload = {
             "step": total_steps,
@@ -647,7 +701,7 @@ async def simulate_stream_endpoint(request: Request, req: SimulationRequest) -> 
 
         async def cached_events():
             yield f"event: progress\ndata: {json.dumps(prog_payload, ensure_ascii=False)}\n\n"
-            yield f"event: result\ndata: {json.dumps(cached, ensure_ascii=False)}\n\n"
+            yield f"event: result\ndata: {json.dumps(localized_cached, ensure_ascii=False)}\n\n"
 
         return StreamingResponse(
             cached_events(),
@@ -669,7 +723,7 @@ async def simulate_stream_endpoint(request: Request, req: SimulationRequest) -> 
         rt.mark_active(1)
         try:
             def on_progress(info: dict[str, Any]) -> None:
-                q.put(("progress", info))
+                q.put(("progress", localize_response_payload(info, locale)))
 
             result, _ = rt.run_cached_simulation(
                 req.config,
@@ -678,13 +732,13 @@ async def simulate_stream_endpoint(request: Request, req: SimulationRequest) -> 
                 cancel_event=cancel_event,
                 skip_lookup=True,
             )
-            q.put(("result", result))
+            q.put(("result", localize_response_payload(result, locale)))
         except SimulationCancelledError as exc:
             rt.record_outcome(cancelled=True)
-            q.put(("cancelled", {"message": str(exc)}))
+            q.put(("cancelled", {"message": localize_error_message(str(exc), locale)}))
         except Exception as exc:
             rt.record_outcome(failed=True)
-            q.put(("error", {"message": str(exc)}))
+            q.put(("error", {"message": localize_error_message(str(exc), locale)}))
         finally:
             rt.mark_active(-1)
             rt.release_slot()
@@ -728,8 +782,9 @@ async def simulate_stream_endpoint(request: Request, req: SimulationRequest) -> 
 
 
 @app.get("/api/validation/benchmarks")
-def literature_benchmarks() -> dict[str, Any]:
-    return {
+def literature_benchmarks(request: Request) -> dict[str, Any]:
+    locale = _request_locale(request)
+    payload = {
         "status": "ok",
         "benchmarks": LITERATURE_ENVELOPES,
         "quantitativeCases": QUANTITATIVE_BENCHMARKS,
@@ -737,19 +792,23 @@ def literature_benchmarks() -> dict[str, Any]:
         "contextualPapers": CONTEXTUAL_PAPER_DATA,
         "note": "这些是文献包络/趋势基准和端点代理案例，不是完整原始数据复现；严格复现必须提供论文几何、工况和增重曲线并进行标定。",
     }
+    return localize_response_payload(payload, locale)
 
 
 @app.get("/api/validation/blind-catalog", summary="List independent international-journal blind validation datasets (read-only)")
-def blind_validation_catalog() -> dict[str, Any]:
-    return list_blind_datasets()
+def blind_validation_catalog(request: Request) -> dict[str, Any]:
+    locale = _request_locale(request)
+    return localize_response_payload(list_blind_datasets(), locale)
 
 
 @app.post("/api/validation/blind", summary="Run frozen-parameter blind validation against independent literature datasets")
 async def blind_validation_run_endpoint(request: Request, req: BlindValidationRequest) -> dict[str, Any]:
     _require_compute_access(request)
+    locale = _request_locale(request, req.locale)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端验证队列已满，请稍后重试")
+    cancelled = threading.Event()
     loop = asyncio.get_running_loop()
 
     def _run() -> dict[str, Any]:
@@ -759,22 +818,35 @@ async def blind_validation_run_endpoint(request: Request, req: BlindValidationRe
                 dataset_ids=req.datasetIds,
                 model_presets=req.modelPresets,
                 grid=req.grid,
+                cancel_event=cancelled,
             )
         finally:
             rt.mark_active(-1)
             rt.release_slot()
 
+    job = loop.run_in_executor(rt.executor, _run)
     try:
-        return await loop.run_in_executor(rt.executor, _run)
+        while not job.done():
+            if await request.is_disconnected():
+                cancelled.set()
+            await asyncio.wait({job}, timeout=0.25)
+        result = job.result()
+        return localize_response_payload(result, locale)
+    except SimulationCancelledError as exc:
+        rt.record_outcome(cancelled=True)
+        raise HTTPException(status_code=499, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"独立盲测验证异常: {exc}") from exc
+    finally:
+        cancelled.set()
 
 
 @app.post("/api/validation/run")
 async def validation_run_endpoint(request: Request, req: BenchmarkRunRequest) -> dict[str, Any]:
     _require_compute_access(request)
+    locale = _request_locale(request, req.locale)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端验证队列已满，请稍后重试")
@@ -789,7 +861,8 @@ async def validation_run_endpoint(request: Request, req: BenchmarkRunRequest) ->
             rt.release_slot()
 
     try:
-        return await loop.run_in_executor(rt.executor, _run)
+        result = await loop.run_in_executor(rt.executor, _run)
+        return localize_response_payload(result, locale)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -799,6 +872,7 @@ async def validation_run_endpoint(request: Request, req: BenchmarkRunRequest) ->
 @app.post("/api/calibrate")
 async def calibrate_endpoint(request: Request, req: CalibrationRequest) -> dict[str, Any]:
     _require_compute_access(request)
+    locale = _request_locale(request, req.locale)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端标定队列已满，请稍后重试")
@@ -817,7 +891,8 @@ async def calibrate_endpoint(request: Request, req: CalibrationRequest) -> dict[
             rt.release_slot()
 
     try:
-        return await loop.run_in_executor(rt.executor, _run)
+        result = await loop.run_in_executor(rt.executor, _run)
+        return localize_response_payload(result, locale)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except HTTPException:
@@ -829,6 +904,7 @@ async def calibrate_endpoint(request: Request, req: CalibrationRequest) -> dict[
 @app.post("/api/sweep")
 async def sweep_endpoint(request: Request, req: SweepRequest) -> dict[str, Any]:
     _require_compute_access(request)
+    locale = _request_locale(request, req.locale)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端仿真队列已满，请稍后重试")
@@ -855,7 +931,8 @@ async def sweep_endpoint(request: Request, req: SweepRequest) -> dict[str, Any]:
             rt.release_slot()
 
     try:
-        return await loop.run_in_executor(rt.executor, _run)
+        result = await loop.run_in_executor(rt.executor, _run)
+        return localize_response_payload(result, locale)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except HTTPException:
@@ -867,6 +944,7 @@ async def sweep_endpoint(request: Request, req: SweepRequest) -> dict[str, Any]:
 @app.post("/api/sweep/stream")
 async def sweep_stream_endpoint(request: Request, req: SweepRequest) -> StreamingResponse:
     _require_compute_access(request)
+    locale = _request_locale(request, req.locale)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端仿真队列已满，请稍后重试")
@@ -887,13 +965,13 @@ async def sweep_stream_endpoint(request: Request, req: SweepRequest) -> Streamin
                 sim_runner=lambda cfg, arr, ce: rt.run_cached_simulation(cfg, arr, cancel_event=ce)[0],
             )
             rt.record_outcome(sweep=True)
-            q.put(("result", result))
+            q.put(("result", localize_response_payload(result, locale)))
         except SimulationCancelledError as exc:
             rt.record_outcome(cancelled=True)
-            q.put(("cancelled", {"message": str(exc)}))
+            q.put(("cancelled", {"message": localize_error_message(str(exc), locale)}))
         except Exception as exc:
             rt.record_outcome(failed=True)
-            q.put(("error", {"message": str(exc)}))
+            q.put(("error", {"message": localize_error_message(str(exc), locale)}))
         finally:
             rt.mark_active(-1)
             rt.release_slot()
@@ -936,8 +1014,9 @@ async def sweep_stream_endpoint(request: Request, req: SweepRequest) -> Streamin
 
 
 @app.get("/api/openfoam/status", summary="Inspect OpenFOAM + Cantera production solver availability")
-def openfoam_status() -> dict[str, Any]:
-    return detect_openfoam_runtime()
+def openfoam_status(request: Request) -> dict[str, Any]:
+    locale = _request_locale(request)
+    return localize_response_payload(detect_openfoam_runtime(), locale)
 
 
 @app.post("/api/openfoam/export-case", summary="Export a runnable OpenFOAM v2406 + Cantera case tarball")
@@ -1078,7 +1157,8 @@ def twin_parse_plc(request: Request, req: PlcParseRequest) -> dict[str, Any]:
 
 @app.post("/api/twin/replay", summary="Replay factory PLC run against QC measurements and archive")
 async def twin_replay_endpoint(request: Request, req: TwinReplayRequest) -> dict[str, Any]:
-    return await _execute_study(
+    locale = _request_locale(request)
+    res = await _execute_study(
         request,
         lambda runtime, cancel: replay_furnace_run(
             req,
@@ -1086,12 +1166,14 @@ async def twin_replay_endpoint(request: Request, req: TwinReplayRequest) -> dict
             cancel_event=cancel,
         ),
     )
+    return localize_response_payload(res, locale)
 
 
 @app.get("/api/twin/runs", summary="List archived factory digital twin furnace runs")
 def twin_list_runs(request: Request, limit: int = 50) -> dict[str, Any]:
     _require_compute_access(request)
-    return {"runs": get_twin_store().list_runs(limit=limit)}
+    locale = _request_locale(request)
+    return localize_response_payload({"runs": get_twin_store().list_runs(limit=limit)}, locale)
 
 
 @app.delete("/api/twin/runs/{run_id}", summary="Delete an archived digital twin furnace run")
@@ -1105,25 +1187,36 @@ def twin_delete_run(request: Request, run_id: str) -> dict[str, Any]:
 
 @app.post("/api/calibrate/multi", summary="Multi-parameter regularized calibration with 95% confidence intervals")
 async def calibrate_multi_endpoint(request: Request, req: MultiCalibrationRequest) -> dict[str, Any]:
-    return await _execute_study(
+    locale = _request_locale(request, req.locale)
+    raw_payload: Optional[dict[str, Any]] = None
+    try:
+        parsed_raw = await request.json()
+        if isinstance(parsed_raw, dict):
+            raw_payload = parsed_raw
+    except Exception:
+        raw_payload = None
+    res = await _execute_study(
         request,
         lambda runtime, cancel: fit_multi_parameters(
             req,
             sim_runner=lambda cfg, arr, ce: runtime.run_cached_simulation(cfg, arr, cancel_event=ce)[0],
             cancel_event=cancel,
+            raw_payload=raw_payload,
         ),
     )
+    return localize_response_payload(res, locale)
 
 
 @app.get("/api/jobs", summary="List persisted background simulation jobs")
 def list_persisted_jobs(request: Request, limit: int = 50) -> dict[str, Any]:
+    locale = _request_locale(request)
     user = resolve_request_user(request.headers, request.cookies)
     if auth_required_for_compute() and user is None:
         raise HTTPException(status_code=401, detail="请先使用 Google 账号登录后查看任务列表")
     filter_uid = None
     if user is not None and user.role != "admin" and user.id != "anonymous":
         filter_uid = user.id
-    return {"jobs": get_platform_store().list_jobs(limit=limit, user_id=filter_uid)}
+    return localize_response_payload({"jobs": get_platform_store().list_jobs(limit=limit, user_id=filter_uid)}, locale)
 
 
 @app.get("/api/metrics/prometheus", summary="Prometheus exposition metrics for runtime observability")

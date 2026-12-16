@@ -150,7 +150,11 @@ def sanitize_next_path(raw: str | None) -> str:
     return trimmed[:256]
 
 
-def build_google_authorize_url(redirect_uri: str, next_path: str = "/") -> tuple[str, str]:
+def build_google_authorize_url(
+    redirect_uri: str,
+    next_path: str = "/",
+    lang: str | None = None,
+) -> tuple[str, str]:
     cid = google_client_id()
     if not cid or not google_client_secret():
         raise AuthError(503, "服务端尚未配置 Google OAuth 凭据 (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)")
@@ -160,15 +164,16 @@ def build_google_authorize_url(redirect_uri: str, next_path: str = "/") -> tuple
     challenge = _b64url_encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
     safe_next = sanitize_next_path(next_path)
 
-    state_cookie = sign_token(
-        {
-            "state": state,
-            "verifier": code_verifier,
-            "nonce": nonce,
-            "next": safe_next,
-            "exp": int(time.time()) + OAUTH_STATE_TTL_SEC,
-        }
-    )
+    state_payload: dict[str, Any] = {
+        "state": state,
+        "verifier": code_verifier,
+        "nonce": nonce,
+        "next": safe_next,
+        "exp": int(time.time()) + OAUTH_STATE_TTL_SEC,
+    }
+    if lang:
+        state_payload["lang"] = lang
+    state_cookie = sign_token(state_payload)
     params = urllib.parse.urlencode(
         {
             "client_id": cid,
@@ -183,6 +188,17 @@ def build_google_authorize_url(redirect_uri: str, next_path: str = "/") -> tuple
         }
     )
     return f"https://accounts.google.com/o/oauth2/v2/auth?{params}", state_cookie
+
+
+def extract_oauth_state_lang(state_cookie: str) -> str | None:
+    """Return preferred locale stored in the signed OAuth state cookie, if valid."""
+    if not state_cookie:
+        return None
+    saved = verify_token(state_cookie)
+    if not saved:
+        return None
+    raw = saved.get("lang")
+    return str(raw) if isinstance(raw, str) and raw else None
 
 
 def _admin_emails() -> set[str]:
