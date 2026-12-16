@@ -113,6 +113,7 @@ class SpeciesResult:
     wall_c_rate: float = 0.0
     soot_c_rate: float = 0.0
     soot_c_flux: float = 0.0
+    converted_c_flux: float = 0.0
     soot_carbon_loss_pct: float = 0.0
     soot_yield_pct: float = 0.0
     wall_deposition_pct: float = 0.0
@@ -1327,13 +1328,15 @@ def solve_species_2d(
         soot_c_rate = float(np.sum(r_soot_c * grid.vol))
         soot_c_flux = float(np.sum((q_out_cells * c_soot)[grid.outlet_mask]))
         outlet_ch4_flux = float(np.sum((q_out_cells * c1)[grid.outlet_mask]))
-        converted_c = max(inlet_c_flux - outlet_ch4_flux, 1.0e-18)
+        converted_c_flux = max(inlet_c_flux - outlet_ch4_flux, 0.0)
+        converted_c = max(converted_c_flux, 1.0e-18)
         soot_carbon_loss_pct = (100.0 * soot_c_flux / inlet_c_flux) if inlet_c_flux > 0.0 else 0.0
-        soot_yield_pct = (100.0 * soot_c_flux / converted_c) if (inlet_c_flux - outlet_ch4_flux) > 1.0e-12 else 0.0
+        soot_yield_pct = (100.0 * soot_c_flux / converted_c) if converted_c_flux > 1.0e-12 else 0.0
         peak_soot_area_m_inv = float(np.max(a_soot)) if (a_soot is not None and a_soot.size) else 0.0
     else:
         soot_c_rate = 0.0
         soot_c_flux = 0.0
+        converted_c_flux = 0.0
         soot_carbon_loss_pct = 0.0
         soot_yield_pct = 0.0
         peak_soot_area_m_inv = 0.0
@@ -1387,6 +1390,7 @@ def solve_species_2d(
         wall_c_rate=wall_c_rate,
         soot_c_rate=soot_c_rate,
         soot_c_flux=soot_c_flux,
+        converted_c_flux=converted_c_flux,
         soot_carbon_loss_pct=soot_carbon_loss_pct,
         soot_yield_pct=soot_yield_pct,
         wall_deposition_pct=wall_deposition_pct,
@@ -1937,13 +1941,15 @@ def solve_species_3d(
         soot_c_rate = float(np.sum(r_soot_c) * grid.cell_vol)
         soot_c_flux = float(np.sum(q_out_field * c_soot))
         outlet_ch4_flux = float(np.sum(q_out_field * c1))
-        converted_c = max(inlet_c_flux - outlet_ch4_flux, 1.0e-18)
+        converted_c_flux = max(inlet_c_flux - outlet_ch4_flux, 0.0)
+        converted_c = max(converted_c_flux, 1.0e-18)
         soot_carbon_loss_pct = (100.0 * soot_c_flux / inlet_c_flux) if inlet_c_flux > 0.0 else 0.0
-        soot_yield_pct = (100.0 * soot_c_flux / converted_c) if (inlet_c_flux - outlet_ch4_flux) > 1.0e-12 else 0.0
+        soot_yield_pct = (100.0 * soot_c_flux / converted_c) if converted_c_flux > 1.0e-12 else 0.0
         peak_soot_area_m_inv = float(np.max(a_soot)) if (a_soot is not None and a_soot.size) else 0.0
     else:
         soot_c_rate = 0.0
         soot_c_flux = 0.0
+        converted_c_flux = 0.0
         soot_carbon_loss_pct = 0.0
         soot_yield_pct = 0.0
         peak_soot_area_m_inv = 0.0
@@ -1997,6 +2003,7 @@ def solve_species_3d(
         wall_c_rate=wall_c_rate,
         soot_c_rate=soot_c_rate,
         soot_c_flux=soot_c_flux,
+        converted_c_flux=converted_c_flux,
         soot_carbon_loss_pct=soot_carbon_loss_pct,
         soot_yield_pct=soot_yield_pct,
         wall_deposition_pct=wall_deposition_pct,

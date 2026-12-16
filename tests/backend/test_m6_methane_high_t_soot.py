@@ -30,7 +30,9 @@ from pydantic import ValidationError
 from backend.app import app
 from backend.cvi_sim.benchmarks import BenchmarkRunRequest, run_quantitative_benchmarks
 from backend.cvi_sim.blind_validation import FROZEN_BLIND_MODEL_PRESETS, run_blind_validation
+from backend.cvi_sim.calibration import simulation_validation_metadata
 from backend.cvi_sim.config import ArrangementObject, Config, ProcessSegment, SweepRequest
+from backend.cvi_sim.studies import Interval, UncertaintyRequest
 from backend.cvi_sim.geometry import build_3d_grid, build_axisymmetric_grid
 from backend.cvi_sim.m3_kinetics import M3_KINETICS_PROVENANCE
 from backend.cvi_sim.m6_methane_kinetics import (
@@ -217,8 +219,10 @@ def test_m6_methane_4channel_carbon_conservation_2d_and_3d():
             assert na["carbonImbalancePct"] < 1.0e-6
         else:
             assert na["carbonImbalancePct"] < 5.0
-        # Active soot & wall channels
+        # Active soot & wall channels (under partial CH4 conversion, yield of converted C > loss of supplied C)
         assert na["sootCarbonLossPct"] > 0.0
+        assert na["sootYieldPct"] > na["sootCarbonLossPct"]
+        assert res["diagnostics"]["sootYieldPct"] > res["diagnostics"]["sootCarbonLossPct"]
         assert na["sootAerosolG"] > 0.0
         assert na["wallDepositionPct"] > 0.0
         assert na["wallDepositedG"] > 0.0
@@ -227,6 +231,7 @@ def test_m6_methane_4channel_carbon_conservation_2d_and_3d():
         assert abs(na["solidInventoryDefectG"]) < 1.0e-6
         # Quantitative sootRisk fields attached
         assert res["sootRisk"]["sootCarbonLossPct"] > 0.0
+        assert res["sootRisk"]["sootYieldPct"] > res["sootRisk"]["sootCarbonLossPct"]
         assert res["sootRisk"]["peakSootAreaMInv"] > 0.0
         # Window codes and provenance
         codes = res["validation"]["windowIssueCodes"]
@@ -440,6 +445,32 @@ def test_m6_conditional_bounds_wall_validators_and_cache_isolation(tmp_path):
         parameter="pressure", minValue=0.25, maxValue=5.0, steps=3,
     )
     assert sw_t.maxValue == 1450.0 and sw_p.minValue == 0.25
+
+    # UncertaintyRequest unlocks temperature up to 1450 C for m6-high-t-soot and rejects >1300 C for legacy
+    unc_ok = UncertaintyRequest(
+        config=Config(kineticsModel="m6-high-t-soot", temperature=1300.0, pressure=2.0),
+        bounds={"temperature": Interval(low=1250.0, high=1400.0)},
+    )
+    assert unc_ok.bounds["temperature"].high == 1400.0
+    with pytest.raises(ValidationError):
+        UncertaintyRequest(
+            config=Config(kineticsModel="legacy", temperature=1100.0, pressure=20.0),
+            bounds={"temperature": Interval(low=1250.0, high=1400.0)},
+        )
+
+    # WINDOW_HIGH_T_ABOVE_1300C triggers for zoneTemperatures and schedule > 1300 C even when base temperature <= 1300 C
+    val_zone = simulation_validation_metadata(
+        Config(kineticsModel="m6-high-t-soot", temperature=1200.0, zoneTemperatures=[1150.0, 1380.0, 1200.0])
+    )
+    assert "WINDOW_HIGH_T_ABOVE_1300C" in val_zone["windowIssueCodes"]
+    val_sched = simulation_validation_metadata(
+        Config(
+            kineticsModel="m6-high-t-soot",
+            temperature=1200.0,
+            schedule=[ProcessSegment(hours=2.0, temperature=1360.0, pressure=2.0, flow=1.0)],
+        )
+    )
+    assert "WINDOW_HIGH_T_ABOVE_1300C" in val_sched["windowIssueCodes"]
 
     # wallReactionMode validators + kineticScaleSource downgrade + OpenFOAM rejection
     with pytest.raises(ValidationError):

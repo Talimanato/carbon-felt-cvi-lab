@@ -487,7 +487,7 @@ def simulation_validation_metadata(
         _add_issue("WINDOW_NON_METHANE_OR_NON_RESISTANCE", "定量案例覆盖电阻加热下的甲烷 CVI。")
     if not 1070 <= config.temperature <= 1100:
         _add_issue("WINDOW_TEMP_RANGE", "炉温超出文献案例 1070–1100 °C。")
-    if config.temperature > 1300.0:
+    if max([config.temperature, *config.zoneTemperatures, *(s.temperature for s in config.schedule)]) > 1300.0:
         _add_issue("WINDOW_HIGH_T_ABOVE_1300C", "炉温高于 1300 °C（1300–1450 °C M6 高温扩展区），烟炱成核与热炉壁碳消耗风险显著升高，需结合高温盲测与碳守恒审计解释。")
     if not 20 <= config.pressure <= 30:
         _add_issue("WINDOW_PRESSURE_RANGE", "总压超出文献案例 20–30 kPa。")

@@ -998,6 +998,7 @@ def run_simulation(
     cumulative_wall_deposited_g = 0.0
     cumulative_soot_g = 0.0
     cumulative_soot_formed_g = 0.0
+    cumulative_converted_c_g = 0.0
     byproduct_formed_g = 0.0
     byproduct_outlet_g = 0.0
     cumulative_removed_g = 0.0
@@ -1524,6 +1525,7 @@ def run_simulation(
             cumulative_wall_deposited_g += step_wall_g
             cumulative_soot_g += step_soot_g
             cumulative_soot_formed_g += step_soot_formed_g
+            cumulative_converted_c_g += spec_res.converted_c_flux * rate_factor * dt_sub
             byproduct_formed_g += spec_res.byproduct_c_rate * rate_factor * dt_sub
             byproduct_outlet_g += spec_res.byproduct_c_flux * rate_factor * dt_sub
             cumulative_deposited_g += step_mass_g
@@ -1631,7 +1633,7 @@ def run_simulation(
         else float(spec_res.soot_carbon_loss_pct)
     )
     soot_yield_pct_summary = (
-        100.0 * cumulative_soot_formed_g / cumulative_supplied_g
+        (100.0 * cumulative_soot_g / cumulative_converted_c_g if cumulative_converted_c_g > 1.0e-12 else 0.0)
         if cumulative_supplied_g > 0.0
         else float(spec_res.soot_yield_pct)
     )

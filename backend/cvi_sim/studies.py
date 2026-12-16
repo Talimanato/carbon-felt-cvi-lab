@@ -160,6 +160,11 @@ class UncertaintyRequest(SimulationRequest):
             raise ValueError("两尺度求解不支持双孔径采样")
         for key, interval in self.bounds.items():
             minimum, maximum = INPUT_BOUNDS[key]
+            if self.config.kineticsModel == "m6-high-t-soot":
+                if key == "temperature":
+                    maximum = 1450.0
+                elif key == "pressure":
+                    minimum = 0.25
             if not minimum <= interval.low < interval.high <= maximum:
                 raise ValueError(f"{key} 的采样范围须位于 {minimum}–{maximum} 内，且下限小于上限")
         return self
