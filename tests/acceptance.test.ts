@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
-import { setLocale } from '../src/i18n.ts';
+import { setLocale, withLocale } from '../src/i18n.ts';
 import { en } from '../src/locales/en.ts';
 import { zhCN } from '../src/locales/zh-CN.ts';
 import {
@@ -17,19 +17,28 @@ import {
   RECOMMENDED_ADAPTIVE_SPECIES_RELAXATION,
   RECOMMENDED_INLET_VELOCITY_MS,
   auditSummary,
+  blindCatalogSummary,
   boundaryAuditSummary,
   fiberOrientationOptions,
   inletVelocityOnModeSwitch,
   kineticsModelOptions,
   microstructureModelOptions,
+  normalizeBlindCatalog,
   parseFiberOrientation,
   parseKineticsModel,
   parseMicrostructureModel,
   parseSiteModel,
+  parseSubstepConservationMode,
+  parseTextureDensityModel,
+  parseThermalBoundaryMode,
   siteModelOptions,
   speciesConvergenceStepTable,
   speciesRelaxationOnModeSwitch,
+  substepConservationModeOptions,
+  textureDensityModelOptions,
+  thermalBoundaryModeOptions,
   validationTable,
+  type BlindCatalogDataset,
   type Matrix,
 } from '../src/ui/acceptance.ts';
 import { generateEngineeringReportHtml } from '../src/ui/report.ts';
@@ -1121,4 +1130,291 @@ test('M3 UI controls, mutual exclusivity, benchmark API wiring, and offline refu
   assert.ok(en['studies.err.mismatchFiber'].toLowerCase().includes('fiber'));
 
   assert.ok(client.includes("(config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy'"));
+});
+
+test('M4 option builders and parsers round-trip frozen literals and reject unknown values', () => {
+  for (const mode of ['legacy', 'danckwerts-pid'] as const) {
+    const selected = thermalBoundaryModeOptions(mode).match(/value="([^"]+)" selected/g);
+    assert.deepEqual(selected, [`value="${mode}" selected`]);
+    assert.equal(parseThermalBoundaryMode(mode), mode);
+  }
+  assert.throws(() => parseThermalBoundaryMode('dirichlet'));
+
+  for (const mode of ['legacy-frozen', 'reconcile-outlet', 'pfr-damped'] as const) {
+    const selected = substepConservationModeOptions(mode).match(/value="([^"]+)" selected/g);
+    assert.deepEqual(selected, [`value="${mode}" selected`]);
+    assert.equal(parseSubstepConservationMode(mode), mode);
+  }
+  assert.throws(() => parseSubstepConservationMode('exact'));
+
+  for (const model of ['legacy', 'zhang2002-h2-ch4'] as const) {
+    const selected = textureDensityModelOptions(model).match(/value="([^"]+)" selected/g);
+    assert.deepEqual(selected, [`value="${model}" selected`]);
+    assert.equal(parseTextureDensityModel(model), model);
+  }
+  assert.throws(() => parseTextureDensityModel('zhang2002-legacy'));
+});
+
+test('validationTable renders trial banners and never emits CVI-7/1 pass badge for all 5 M4 options in both zh-CN and en', () => {
+  const metric = { value: 3.1, limit: 10, stretch: 5, passed: true };
+  const catalog: Matrix = {
+    quantitativeCases: [{
+      id: 'Li-2006',
+      knownGap: 'Single-preform proxy',
+      target: { finalTotalPorosityPct: 25 },
+      prediction: { finalPorosityPct: 24.5 },
+      error: { densityGainRelativePct: 1.5, transientMeanAbsDensityGainRelativePct: null, radialRmsDensityErrorGcm3: null },
+    }],
+  };
+  const fakeFixedScorecard = {
+    protocol: 'CVI-7/1',
+    metrics: { meanGainPct: metric, worstEndpointPct: metric, worstRadialRMSE: metric, worstCarbonPct: metric },
+  };
+  const devMetrics = {
+    meanGainPct: metric,
+    worstEndpointPct: metric,
+    worstRadialRMSE: { value: 0.05, limit: 0.1, stretch: 0.05, passed: true },
+    worstCarbonPct: { value: 0.15, limit: 1, stretch: 0.1, passed: true },
+  };
+
+  // Explicit legacy M4 defaults still emit CVI-7/1 normally
+  const legacyHtml = validationTable(catalog, {
+    ...catalog,
+    thermalBoundaryMode: 'legacy',
+    substepConservationMode: 'legacy-frozen',
+    textureDensityModel: 'legacy',
+    textureDensityCoupling: false,
+    molarExpansionFlow: false,
+    scorecard: fakeFixedScorecard,
+    developmentMetrics: null,
+  }, 'standard');
+  assert.match(legacyHtml, /CVI-7\/1/);
+  assert.doesNotMatch(legacyHtml, /class="audit-warn"/);
+
+  const m4Cases: Array<{ label: string; patch: Partial<Matrix>; zhPattern: RegExp; enPattern: RegExp }> = [
+    {
+      label: 'thermalBoundaryMode=danckwerts-pid',
+      patch: { thermalBoundaryMode: 'danckwerts-pid' },
+      zhPattern: /M4 热边界试算[\s\S]*danckwerts-pid[\s\S]*M4 热边界\(danckwerts-pid\)试算/,
+      enPattern: /M4 thermal boundary trial[\s\S]*danckwerts-pid[\s\S]*M4 Thermal\(danckwerts-pid\) Trial/,
+    },
+    {
+      label: 'substepConservationMode=reconcile-outlet',
+      patch: { substepConservationMode: 'reconcile-outlet' },
+      zhPattern: /M4 子步碳守恒试算[\s\S]*reconcile-outlet[\s\S]*M4 子步守恒\(reconcile-outlet\)试算/,
+      enPattern: /M4 sub-step carbon conservation trial[\s\S]*reconcile-outlet[\s\S]*M4 Substep\(reconcile-outlet\) Trial/,
+    },
+    {
+      label: 'substepConservationMode=pfr-damped',
+      patch: { substepConservationMode: 'pfr-damped' },
+      zhPattern: /M4 子步碳守恒试算[\s\S]*pfr-damped[\s\S]*M4 子步守恒\(pfr-damped\)试算/,
+      enPattern: /M4 sub-step carbon conservation trial[\s\S]*pfr-damped[\s\S]*M4 Substep\(pfr-damped\) Trial/,
+    },
+    {
+      label: 'textureDensityCoupling=true',
+      patch: { textureDensityCoupling: true },
+      zhPattern: /热解碳织构-密度耦合试算[\s\S]*织构耦合试算/,
+      enPattern: /PyC texture–density coupling trial[\s\S]*Texture-Coupling Trial/,
+    },
+    {
+      label: 'textureDensityModel=zhang2002-h2-ch4',
+      patch: { textureDensityCoupling: true, textureDensityModel: 'zhang2002-h2-ch4' },
+      zhPattern: /M4 织构-密度模型试算[\s\S]*zhang2002-h2-ch4[\s\S]*1050–1120 °C, 15–35 kPa[\s\S]*M4 织构\(zhang2002-h2-ch4\)试算/,
+      enPattern: /M4 texture–density model trial[\s\S]*zhang2002-h2-ch4[\s\S]*1050–1120 °C, 15–35 kPa[\s\S]*M4 Texture\(zhang2002-h2-ch4\) Trial/,
+    },
+    {
+      label: 'molarExpansionFlow=true',
+      patch: { molarExpansionFlow: true },
+      zhPattern: /M4 实验性化学摩尔膨胀 \/ Stefan 流试算[\s\S]*M4 摩尔膨胀流试算/,
+      enPattern: /M4 experimental chemical molar-expansion \/ Stefan flow trial[\s\S]*M4 Stefan-Flow Trial/,
+    },
+  ];
+
+  for (const item of m4Cases) {
+    const run: Matrix = {
+      ...catalog,
+      ...item.patch,
+      scorecard: fakeFixedScorecard,
+      developmentMetrics: devMetrics,
+    };
+
+    const zhHtml = withLocale('zh-CN', () => validationTable(catalog, run, 'standard'));
+    assert.match(zhHtml, /class="audit-warn"/, `${item.label} (zh-CN) must render .audit-warn`);
+    assert.match(zhHtml, item.zhPattern, `${item.label} (zh-CN) banner/protocol mismatch`);
+    assert.doesNotMatch(zhHtml, /CVI-7/, `${item.label} (zh-CN) must never render CVI-7`);
+
+    const enHtml = withLocale('en', () => validationTable(catalog, run, 'standard'));
+    assert.match(enHtml, /class="audit-warn"/, `${item.label} (en) must render .audit-warn`);
+    assert.match(enHtml, item.enPattern, `${item.label} (en) banner/protocol mismatch`);
+    assert.doesNotMatch(enHtml, /CVI-7/, `${item.label} (en) must never render CVI-7`);
+    assert.equal(/[\u4e00-\u9fff]/.test(enHtml), false, `${item.label} (en) must have zero CJK`);
+  }
+
+  // Combined M3 + M4 trial
+  const combined: Matrix = {
+    ...catalog,
+    microstructureModel: 'ts-bosanquet',
+    kineticsModel: 'm3-lh-pathway',
+    thermalBoundaryMode: 'danckwerts-pid',
+    substepConservationMode: 'pfr-damped',
+    textureDensityCoupling: true,
+    textureDensityModel: 'zhang2002-h2-ch4',
+    molarExpansionFlow: true,
+    scorecard: fakeFixedScorecard,
+    developmentMetrics: devMetrics,
+  };
+  const enCombined = withLocale('en', () => validationTable(catalog, combined, 'standard'));
+  assert.match(enCombined, /M4 Thermal\(danckwerts-pid\) \+ M4 Substep\(pfr-damped\) \+ M4 Texture\(zhang2002-h2-ch4\) \+ M4 Stefan-Flow Trial/);
+  assert.doesNotMatch(enCombined, /CVI-7/);
+  assert.equal(/[\u4e00-\u9fff]/.test(enCombined), false);
+});
+
+test('transferTable M4 header and blindCatalogSummary localize cleanly in en and zh-CN', () => {
+  const source = { paper: 'Li 2008', doi: '10.1016/j.compscitech.2007.07.007', knownGap: 'Single preform' };
+  const catalog: Matrix = { quantitativeCases: [], li2008Source: source };
+  const transferHtmlEn = withLocale('en', () => validationTable(catalog, {
+    ...catalog,
+    thermalBoundaryMode: 'danckwerts-pid',
+    substepConservationMode: 'reconcile-outlet',
+    textureDensityCoupling: true,
+    textureDensityModel: 'zhang2002-h2-ch4',
+    molarExpansionFlow: true,
+    li2008Transfer: {
+      source,
+      macroSteps: 4,
+      boundary: 'sealed-2mm',
+      cases: [{
+        fiberVolumeFractionPct: 7.1,
+        speciesIterations: 8,
+        curve: { rmseGcm3: 0.05, maxAbsErrorGcm3: 0.09, points: [{ timeHours: 30, targetDensityGcm3: 1.0, predictedDensityGcm3: 1.03 }] },
+        profiles: [],
+      }],
+    },
+  }));
+  assert.match(transferHtmlEn, /M4 trial setup:[\s\S]*danckwerts-pid[\s\S]*reconcile-outlet[\s\S]*zhang2002-h2-ch4[\s\S]*Stefan flow/);
+  assert.equal(/[\u4e00-\u9fff]/.test(transferHtmlEn), false);
+
+  const sampleDatasets: BlindCatalogDataset[] = [
+    {
+      sourceId: 'jeong2019-kicet',
+      doi: '10.4191/kcers.2019.56.3.09',
+      lab: 'KICET, South Korea',
+      furnace: 'Vertical hot-wall tubular ICVI',
+      material: '2.5D PAN carbon felt',
+      specimens: 'P5, P100',
+      gasBasis: '300 sccm CH4/H2',
+      tpHistory: '1200 C, 1.333 kPa',
+      measurementMethod: 'FE-SEM PyC thickness growth rate (nm/h)',
+      digitizedFlag: false,
+      duplicateCheck: 'zero repo overlap',
+      split: 'blind',
+      caseCount: 2,
+    },
+    {
+      sourceId: 'nam2020-vast',
+      doi: '10.3303/CET2078036',
+      lab: 'VAST Hanoi, Vietnam',
+      material: 'Pre-carbonized C/C preform',
+      digitizedFlag: false,
+      split: 'blind',
+      caseCount: 9,
+    },
+  ];
+  assert.equal(normalizeBlindCatalog(sampleDatasets).length, 2);
+  assert.equal(normalizeBlindCatalog({ datasets: sampleDatasets }).length, 2);
+  assert.equal(normalizeBlindCatalog({ catalog: sampleDatasets }).length, 2);
+
+  const blindEn = withLocale('en', () => blindCatalogSummary(sampleDatasets, 'loaded'));
+  assert.match(blindEn, /2 verified blind dataset\(s\)/);
+  assert.match(blindEn, /jeong2019-kicet[\s\S]*10\.4191\/kcers\.2019\.56\.3\.09[\s\S]*Direct tabular/);
+  assert.equal(/[\u4e00-\u9fff]/.test(blindEn), false);
+
+  const blindOfflineEn = withLocale('en', () => blindCatalogSummary(undefined, 'offline'));
+  assert.match(blindOfflineEn, /offline|unavailable/i);
+  assert.equal(/[\u4e00-\u9fff]/.test(blindOfflineEn), false);
+
+  const blindZh = withLocale('zh-CN', () => blindCatalogSummary(sampleDatasets, 'loaded'));
+  assert.match(blindZh, /已验证 2 套独立盲测数据集/);
+  assert.match(blindZh, /原始表格直读/);
+});
+
+test('engineering report renders M4 config rows and trial provenance disclosures in both zh-CN and en (zero CJK in en)', () => {
+  const legacySim = simulate(validateConfig({ ...DEFAULT, hours: 10 }));
+  const legacyEn = withLocale('en', () => generateEngineeringReportHtml(legacySim, 0));
+  assert.equal(/[\u4e00-\u9fff]/.test(legacyEn), false);
+  assert.match(legacyEn, /<span>Thermal Boundary Mode<\/span><strong>legacy/);
+  assert.match(legacyEn, /<span>Sub-Step Conservation<\/span><strong>legacy-frozen/);
+  assert.match(legacyEn, /<span>Texture–Density Model<\/span><strong>legacy/);
+  assert.match(legacyEn, /<span>Molar-Expansion Flow<\/span><strong>Disabled/);
+  assert.doesNotMatch(legacyEn, /M4 thermal boundary trial|M4 sub-step conservation trial|M4 texture–density model trial|M4 experimental molar-expansion/);
+
+  const m4Sim = simulate(validateConfig({
+    ...DEFAULT,
+    thermalBoundaryMode: 'danckwerts-pid',
+    substepConservationMode: 'pfr-damped',
+    textureDensityCoupling: true,
+    textureDensityModel: 'zhang2002-h2-ch4',
+    molarExpansionFlow: true,
+    hours: 10,
+  }));
+
+  const m4En = withLocale('en', () => generateEngineeringReportHtml(m4Sim, 0));
+  assert.equal(/[\u4e00-\u9fff]/.test(m4En), false, 'English M4 report must contain zero CJK characters');
+  assert.match(m4En, /<span>Thermal Boundary Mode<\/span><strong>danckwerts-pid/);
+  assert.match(m4En, /<span>Sub-Step Conservation<\/span><strong>pfr-damped/);
+  assert.match(m4En, /<span>Texture–Density Model<\/span><strong>zhang2002-h2-ch4/);
+  assert.match(m4En, /<span>Molar-Expansion Flow<\/span><strong>Enabled/);
+  assert.match(m4En, /M4 thermal boundary trial[\s\S]*Danckwerts/);
+  assert.match(m4En, /M4 sub-step conservation trial[\s\S]*pfr-damped/);
+  assert.match(m4En, /M4 texture–density model trial[\s\S]*~1050–1120 °C, 15–35 kPa/);
+  assert.match(m4En, /M4 experimental molar-expansion \/ Stefan flow trial[\s\S]*Darcy-percolation gate/);
+
+  const m4Zh = withLocale('zh-CN', () => generateEngineeringReportHtml(m4Sim, 0));
+  assert.match(m4Zh, /<span>热边界模式<\/span><strong>danckwerts-pid/);
+  assert.match(m4Zh, /<span>子步碳守恒模式<\/span><strong>pfr-damped/);
+  assert.match(m4Zh, /<span>织构-密度模型<\/span><strong>zhang2002-h2-ch4/);
+  assert.match(m4Zh, /<span>摩尔膨胀 \/ Stefan 流<\/span><strong>已启用/);
+  assert.match(m4Zh, /M4 热边界试算[\s\S]*Danckwerts/);
+  assert.match(m4Zh, /M4 子步碳守恒试算[\s\S]*pfr-damped/);
+  assert.match(m4Zh, /M4 织构-密度模型试算[\s\S]*~1050–1120 °C, 15–35 kPa/);
+  assert.match(m4Zh, /M4 实验性化学摩尔膨胀 \/ Stefan 流试算/);
+});
+
+test('M4 UI controls, deadlock-free texture coupling, studies API wiring, blind catalog, and offline guards are wired cleanly', () => {
+  const root = resolve(import.meta.dirname, '..');
+  const workbench = readFileSync(resolve(root, 'src/workbench.ts'), 'utf8');
+  const main = readFileSync(resolve(root, 'src/main.ts'), 'utf8');
+  const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
+  const client = readFileSync(resolve(root, 'src/simulation-client.ts'), 'utf8');
+
+  assert.ok(workbench.includes('id="thermal-boundary-mode"'));
+  assert.ok(workbench.includes('id="substep-conservation-mode"'));
+  assert.ok(workbench.includes('id="texture-density-model"'));
+  assert.ok(workbench.includes('id="molar-expansion-flow"'));
+  assert.ok(workbench.includes('data-i18n="solver.textureModelHint"'));
+  assert.ok(workbench.includes('data-i18n="solver.m4Hint"'));
+
+  assert.ok(main.includes("ev.target.name === 'textureDensityModel'"));
+  assert.ok(main.includes("ev.target.name === 'textureDensityCoupling'"));
+  assert.ok(main.includes("config.thermalBoundaryMode !== 'legacy' || config.substepConservationMode !== 'legacy-frozen'"));
+  assert.ok(main.includes("config.textureDensityModel !== 'legacy' || config.molarExpansionFlow"));
+  assert.ok(main.includes("'thermalBoundaryMode', 'substepConservationMode', 'textureDensityModel', 'molarExpansionFlow'"));
+  assert.ok(main.includes("querySelector<HTMLSelectElement>('#thermal-boundary-mode')"));
+  assert.ok(main.includes("querySelector<HTMLSelectElement>('#substep-conservation-mode')"));
+  assert.ok(main.includes("querySelector<HTMLSelectElement>('#texture-density-model')"));
+
+  assert.ok(studies.includes('id="matrix-texture-model"'));
+  assert.ok(studies.includes('id="matrix-thermal-boundary"'));
+  assert.ok(studies.includes('id="matrix-substep-conservation"'));
+  assert.ok(studies.includes('id="matrix-molar-expansion"'));
+  assert.ok(studies.includes('const textureDensityCoupling = textureDensityModel !== \'legacy\';'));
+  assert.ok(studies.includes('/api/validation/blind-catalog'));
+  assert.ok(studies.includes("t('studies.err.mismatchThermal')"));
+  assert.ok(studies.includes("t('studies.err.mismatchSubstep')"));
+  assert.ok(studies.includes("t('studies.err.mismatchTextureModel')"));
+  assert.ok(studies.includes("t('studies.err.mismatchTextureCoupling')"));
+  assert.ok(studies.includes("t('studies.err.mismatchMolarExpansion')"));
+
+  assert.ok(client.includes("hasNonDefaultM4Options(config)"));
+  assert.ok(client.includes("t('client.offline.m4')"));
 });

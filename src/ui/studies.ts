@@ -8,6 +8,9 @@ import type {
   SiteSaturation,
   SpeciesConvergenceMode,
   SpeciesConvergenceSummary,
+  SubstepConservationMode,
+  TextureDensityModel,
+  ThermalBoundaryMode,
 } from '../model';
 import { calculateBackgroundStudy, requestStudy } from '../simulation-client';
 import { downloadJson, escapeHtml } from './dom';
@@ -16,6 +19,7 @@ import { runHistory } from './run-history';
 import { getLocale, t, type MessageKey } from '../i18n.ts';
 import {
   auditSummary,
+  blindCatalogSummary,
   boundaryAuditSummary,
   fiberOrientationOptions,
   isSpeciesConvergenceFailed,
@@ -23,14 +27,22 @@ import {
   kineticsModelOptions,
   liBoundaries,
   microstructureModelOptions,
+  normalizeBlindCatalog,
   parseFiberOrientation,
   parseKineticsModel,
   parseMicrostructureModel,
   parseSiteModel,
+  parseSubstepConservationMode,
+  parseTextureDensityModel,
+  parseThermalBoundaryMode,
   siteModelOptions,
   speciesConvergenceStepTable,
   speciesRelaxationOnModeSwitch,
+  substepConservationModeOptions,
+  textureDensityModelOptions,
+  thermalBoundaryModeOptions,
   validationTable,
+  type BlindCatalogDataset,
   type Matrix,
 } from './acceptance.ts';
 
@@ -237,11 +249,17 @@ export class StudiesPanel {
   private validationMicrostructure: MicrostructureModel = 'legacy';
   private validationKinetics: KineticsModel = 'legacy';
   private validationFiberOrientation: FiberOrientation = 'isotropic';
+  private validationThermalBoundary: ThermalBoundaryMode = 'legacy';
+  private validationSubstepConservation: SubstepConservationMode = 'legacy-frozen';
+  private validationTextureModel: TextureDensityModel = 'legacy';
+  private validationMolarExpansion = false;
   private validationSpeciesMode: SpeciesConvergenceMode = 'fixed';
   private validationSpeciesRtol = 1e-3;
   private validationSpeciesMaxIter = 40;
   private validationSpeciesRelaxation = 1;
   private validationRunning = false;
+  private blindCatalog?: BlindCatalogDataset[];
+  private blindCatalogState: 'idle' | 'loading' | 'loaded' | 'offline' = 'idle';
   private uncertainty?: Uncertainty;
   private timeStudy?: TimeStudy;
   private messageKey?: MessageKey;
@@ -276,6 +294,10 @@ export class StudiesPanel {
     const speciesRtol = this.validationSpeciesRtol;
     const speciesMaxIter = this.validationSpeciesMaxIter;
     const speciesRelaxation = this.validationSpeciesRelaxation;
+    const hasActiveM4 = this.validationThermalBoundary !== 'legacy'
+      || this.validationSubstepConservation !== 'legacy-frozen'
+      || this.validationTextureModel !== 'legacy'
+      || this.validationMolarExpansion;
     const locale = getLocale();
     const gridChoices: Array<[string, MessageKey]> = [
       ['fast', 'studies.panel.gridFast'],
@@ -309,6 +331,28 @@ export class StudiesPanel {
             ${fiberOrientationOptions(this.validationFiberOrientation)}
           </select>
         </label>
+        <details id="matrix-m4-options" class="matrix-m4-options" ${hasActiveM4 ? 'open' : ''}>
+          <summary>${escapeHtml(t('studies.panel.m4Summary'))}</summary>
+          <div class="matrix-m4-body">
+            <label class="toolbar-select">${escapeHtml(t('studies.panel.textureModelLabel'))}
+              <select id="matrix-texture-model" ${this.validationRunning ? 'disabled' : ''}>
+                ${textureDensityModelOptions(this.validationTextureModel)}
+              </select>
+            </label>
+            <p class="field-hint">${escapeHtml(t('studies.panel.textureModelHint'))}</p>
+            <label class="toolbar-select">${escapeHtml(t('studies.panel.thermalLabel'))}
+              <select id="matrix-thermal-boundary" ${this.validationRunning ? 'disabled' : ''}>
+                ${thermalBoundaryModeOptions(this.validationThermalBoundary)}
+              </select>
+            </label>
+            <label class="toolbar-select">${escapeHtml(t('studies.panel.substepLabel'))}
+              <select id="matrix-substep-conservation" ${this.validationRunning ? 'disabled' : ''}>
+                ${substepConservationModeOptions(this.validationSubstepConservation)}
+              </select>
+            </label>
+            <label class="checkbox-inline"><input id="matrix-molar-expansion" type="checkbox" ${this.validationMolarExpansion ? 'checked' : ''} ${this.validationRunning ? 'disabled' : ''}> <span>${escapeHtml(t('studies.panel.molarExpansionCheck'))}</span></label>
+          </div>
+        </details>
         <label class="toolbar-select">${escapeHtml(t('studies.panel.speciesModeLabel'))}
           <select id="matrix-species-mode" ${this.validationRunning ? 'disabled' : ''}>
             <option value="fixed" ${!isAdaptive ? 'selected' : ''}>${escapeHtml(t('solver.speciesConv.fixed'))}</option>
@@ -348,6 +392,14 @@ export class StudiesPanel {
           <button type="button" class="button" id="matrix-run" ${this.validationRunning ? 'disabled' : ''}>${escapeHtml(t('studies.panel.runBench'))}</button>
         </div><div id="matrix-output">${this.catalog ? validationTable(this.catalog, this.validation, this.validationGrid) : ''}</div>
         <button type="button" class="text-button" id="matrix-export" ${this.validation ? '' : 'hidden'}>${escapeHtml(t('studies.panel.exportBench'))}</button></section>
+      <section class="blind-catalog-box" id="blind-catalog-section">
+        <h3>${escapeHtml(t('acceptance.blind.title'))}</h3>
+        <p class="field-hint">${escapeHtml(t('acceptance.blind.hint'))}</p>
+        <div class="study-actions">
+          <button type="button" class="text-button" id="blind-catalog-load">${escapeHtml(t(this.blindCatalogState === 'loaded' ? 'acceptance.blind.refreshBtn' : 'acceptance.blind.loadBtn'))}</button>
+        </div>
+        <div id="blind-catalog-output">${blindCatalogSummary(this.blindCatalog, this.blindCatalogState)}</div>
+      </section>
       ${diagnosticCurves(sim)}
       ${sim?.diagnostics?.preformProfiles?.length ? `<details><summary>${escapeHtml(t('studies.panel.preformSummary'))}</summary>
         <p class="field-hint">${escapeHtml(t('studies.panel.preformHint'))}</p>
@@ -465,6 +517,26 @@ export class StudiesPanel {
       const output = currentHost('#matrix-output');
       if (output && catalog) output.innerHTML = validationTable(catalog, this.validation, this.validationGrid);
     });
+    const syncBlindCatalogDom = () => {
+      const out = currentHost('#blind-catalog-output');
+      if (out) out.innerHTML = blindCatalogSummary(this.blindCatalog, this.blindCatalogState);
+      const btn = currentHost('#blind-catalog-load');
+      if (btn) {
+        btn.textContent = t(this.blindCatalogState === 'loaded' ? 'acceptance.blind.refreshBtn' : 'acceptance.blind.loadBtn');
+        btn.toggleAttribute('disabled', this.blindCatalogState === 'loading');
+      }
+    };
+    const refreshBlindCatalog = async () => {
+      if (this.blindCatalogState === 'loading') return;
+      this.blindCatalogState = 'loading';
+      syncBlindCatalogDom();
+      await this.loadBlindCatalog();
+      syncBlindCatalogDom();
+    };
+    if (this.blindCatalogState === 'idle') void refreshBlindCatalog();
+    currentHost('#blind-catalog-load')?.addEventListener('click', () => {
+      void refreshBlindCatalog();
+    });
     currentHost('#matrix-export')?.addEventListener('click', () => {
       if (!this.validation) return;
       const data = { gridResolution: this.validationGrid, macroSteps: 4, ...this.validation };
@@ -472,8 +544,14 @@ export class StudiesPanel {
       const microTag = data.microstructureModel && data.microstructureModel !== 'legacy' ? `${data.microstructureModel}-` : '';
       const kineticsTag = data.kineticsModel && data.kineticsModel !== 'legacy' ? `${data.kineticsModel}-` : '';
       const orientTag = data.fiberOrientation && data.fiberOrientation !== 'isotropic' ? `${data.fiberOrientation}-` : '';
+      const thermalTag = data.thermalBoundaryMode && data.thermalBoundaryMode !== 'legacy' ? `${data.thermalBoundaryMode}-` : '';
+      const substepTag = data.substepConservationMode && data.substepConservationMode !== 'legacy-frozen' ? `${data.substepConservationMode}-` : '';
+      const textureTag = data.textureDensityModel && data.textureDensityModel !== 'legacy'
+        ? `${data.textureDensityModel}-`
+        : data.textureDensityCoupling ? 'tex-' : '';
+      const stefanTag = data.molarExpansionFlow ? 'stefan-' : '';
       const modeTag = data.speciesConvergenceMode === 'adaptive' ? 'adaptive-' : '';
-      downloadJson(`cvi-benchmark-${variant}${microTag}${kineticsTag}${orientTag}${modeTag}${this.validationGrid}-${new Date().toISOString().slice(0, 10)}.json`, data);
+      downloadJson(`cvi-benchmark-${variant}${microTag}${kineticsTag}${orientTag}${thermalTag}${substepTag}${textureTag}${stefanTag}${modeTag}${this.validationGrid}-${new Date().toISOString().slice(0, 10)}.json`, data);
     });
     currentHost('#matrix-sites')?.addEventListener('change', event => {
       const value = parseSiteModel((event.currentTarget as HTMLSelectElement).value);
@@ -482,6 +560,9 @@ export class StudiesPanel {
         this.validationKinetics = 'legacy';
         const kineticsEl = host.querySelector<HTMLSelectElement>('#matrix-kinetics');
         if (kineticsEl) kineticsEl.value = 'legacy';
+        this.validationTextureModel = 'legacy';
+        const texEl = host.querySelector<HTMLSelectElement>('#matrix-texture-model');
+        if (texEl) texEl.value = 'legacy';
       }
     });
     currentHost('#matrix-microstructure')?.addEventListener('change', event => {
@@ -498,6 +579,24 @@ export class StudiesPanel {
     });
     currentHost('#matrix-fiber-orientation')?.addEventListener('change', event => {
       this.validationFiberOrientation = parseFiberOrientation((event.currentTarget as HTMLSelectElement).value);
+    });
+    currentHost('#matrix-texture-model')?.addEventListener('change', event => {
+      const value = parseTextureDensityModel((event.currentTarget as HTMLSelectElement).value);
+      this.validationTextureModel = value;
+      if (value !== 'legacy') {
+        this.validationSites = false;
+        const sitesEl = host.querySelector<HTMLSelectElement>('#matrix-sites');
+        if (sitesEl) sitesEl.value = 'false';
+      }
+    });
+    currentHost('#matrix-thermal-boundary')?.addEventListener('change', event => {
+      this.validationThermalBoundary = parseThermalBoundaryMode((event.currentTarget as HTMLSelectElement).value);
+    });
+    currentHost('#matrix-substep-conservation')?.addEventListener('change', event => {
+      this.validationSubstepConservation = parseSubstepConservationMode((event.currentTarget as HTMLSelectElement).value);
+    });
+    currentHost('#matrix-molar-expansion')?.addEventListener('change', event => {
+      this.validationMolarExpansion = (event.currentTarget as HTMLInputElement).checked;
     });
     currentHost('#matrix-transfer')?.addEventListener('change', event => {
       currentHost('#matrix-settings')?.toggleAttribute('hidden', !(event.currentTarget as HTMLInputElement).checked);
@@ -551,14 +650,27 @@ export class StudiesPanel {
       const microstructureModel = parseMicrostructureModel(host.querySelector<HTMLSelectElement>('#matrix-microstructure')!.value);
       const kineticsModel = parseKineticsModel(host.querySelector<HTMLSelectElement>('#matrix-kinetics')!.value);
       const fiberOrientation = parseFiberOrientation(host.querySelector<HTMLSelectElement>('#matrix-fiber-orientation')!.value);
+      const textureDensityModel = parseTextureDensityModel(host.querySelector<HTMLSelectElement>('#matrix-texture-model')!.value);
+      const textureDensityCoupling = textureDensityModel !== 'legacy';
+      const thermalBoundaryMode = parseThermalBoundaryMode(host.querySelector<HTMLSelectElement>('#matrix-thermal-boundary')!.value);
+      const substepConservationMode = parseSubstepConservationMode(host.querySelector<HTMLSelectElement>('#matrix-substep-conservation')!.value);
+      const molarExpansionFlow = host.querySelector<HTMLInputElement>('#matrix-molar-expansion')!.checked;
       if (kineticsModel !== 'legacy' && hydrogenSiteSaturation) {
         showMessageKey('studies.msg.m3Exclusive');
+        return;
+      }
+      if (textureDensityCoupling && hydrogenSiteSaturation) {
+        showMessageKey('studies.msg.m4TextureSiteExclusive');
         return;
       }
       this.validationSites = hydrogenSiteSaturation;
       this.validationMicrostructure = microstructureModel;
       this.validationKinetics = kineticsModel;
       this.validationFiberOrientation = fiberOrientation;
+      this.validationTextureModel = textureDensityModel;
+      this.validationThermalBoundary = thermalBoundaryMode;
+      this.validationSubstepConservation = substepConservationMode;
+      this.validationMolarExpansion = molarExpansionFlow;
       const speciesConvergenceMode: SpeciesConvergenceMode =
         host.querySelector<HTMLSelectElement>('#matrix-species-mode')!.value === 'adaptive' ? 'adaptive' : 'fixed';
       const speciesRtol = speciesConvergenceMode === 'adaptive'
@@ -601,6 +713,10 @@ export class StudiesPanel {
       currentHost('#matrix-microstructure')?.setAttribute('disabled', '');
       currentHost('#matrix-kinetics')?.setAttribute('disabled', '');
       currentHost('#matrix-fiber-orientation')?.setAttribute('disabled', '');
+      currentHost('#matrix-texture-model')?.setAttribute('disabled', '');
+      currentHost('#matrix-thermal-boundary')?.setAttribute('disabled', '');
+      currentHost('#matrix-substep-conservation')?.setAttribute('disabled', '');
+      currentHost('#matrix-molar-expansion')?.setAttribute('disabled', '');
       currentHost('#matrix-species-mode')?.setAttribute('disabled', '');
       currentHost('#matrix-species-rtol')?.setAttribute('disabled', '');
       currentHost('#matrix-species-max-iter')?.setAttribute('disabled', '');
@@ -609,14 +725,21 @@ export class StudiesPanel {
       const output = currentHost('#matrix-output');
       if (output) output.setAttribute('aria-busy', 'true');
       const isM3Trial = microstructureModel !== 'legacy' || kineticsModel !== 'legacy' || fiberOrientation !== 'isotropic';
+      const isM4Trial = thermalBoundaryMode !== 'legacy'
+        || substepConservationMode !== 'legacy-frozen'
+        || textureDensityModel !== 'legacy'
+        || textureDensityCoupling
+        || molarExpansionFlow;
       showMessageKey(
-        isM3Trial
-          ? 'studies.msg.runM3'
-          : speciesConvergenceMode === 'adaptive'
-            ? 'studies.msg.runAdaptive'
-            : hydrogenSiteSaturation
-              ? 'studies.msg.runSite'
-              : 'studies.msg.runFixed',
+        isM4Trial
+          ? 'studies.msg.runM4'
+          : isM3Trial
+            ? 'studies.msg.runM3'
+            : speciesConvergenceMode === 'adaptive'
+              ? 'studies.msg.runAdaptive'
+              : hydrogenSiteSaturation
+                ? 'studies.msg.runSite'
+                : 'studies.msg.runFixed',
       );
       try {
         const catalog = this.catalog ?? await this.loadCatalog();
@@ -629,6 +752,11 @@ export class StudiesPanel {
           microstructureModel,
           kineticsModel,
           fiberOrientation,
+          thermalBoundaryMode,
+          substepConservationMode,
+          textureDensityModel,
+          textureDensityCoupling,
+          molarExpansionFlow,
           includeLi2008,
           li2008Boundary,
           li2008MinIterations,
@@ -641,6 +769,11 @@ export class StudiesPanel {
         if (microstructureModel !== (result.microstructureModel ?? 'legacy')) throw new Error(t('studies.err.mismatchMicro'));
         if (kineticsModel !== (result.kineticsModel ?? 'legacy')) throw new Error(t('studies.err.mismatchKinetics'));
         if (fiberOrientation !== (result.fiberOrientation ?? 'isotropic')) throw new Error(t('studies.err.mismatchFiber'));
+        if (thermalBoundaryMode !== (result.thermalBoundaryMode ?? 'legacy')) throw new Error(t('studies.err.mismatchThermal'));
+        if (substepConservationMode !== (result.substepConservationMode ?? 'legacy-frozen')) throw new Error(t('studies.err.mismatchSubstep'));
+        if (textureDensityModel !== (result.textureDensityModel ?? 'legacy')) throw new Error(t('studies.err.mismatchTextureModel'));
+        if (textureDensityCoupling !== Boolean(result.textureDensityCoupling ?? false)) throw new Error(t('studies.err.mismatchTextureCoupling'));
+        if (molarExpansionFlow !== Boolean(result.molarExpansionFlow ?? false)) throw new Error(t('studies.err.mismatchMolarExpansion'));
         if (speciesConvergenceMode !== (result.speciesConvergenceMode ?? 'fixed')) throw new Error(t('studies.err.mismatchSpeciesMode'));
         if (speciesConvergenceMode === 'adaptive' && result.speciesRelaxation != null
           && Math.abs(result.speciesRelaxation - speciesRelaxation) > 1e-9) {
@@ -663,12 +796,27 @@ export class StudiesPanel {
         if (includeLi2008 && (result.li2008Transfer?.fiberOrientation ?? result.fiberOrientation ?? 'isotropic') !== fiberOrientation) {
           throw new Error(t('studies.err.mismatchLiFiber'));
         }
+        if (includeLi2008 && (result.li2008Transfer?.thermalBoundaryMode ?? result.thermalBoundaryMode ?? 'legacy') !== thermalBoundaryMode) {
+          throw new Error(t('studies.err.mismatchThermal'));
+        }
+        if (includeLi2008 && (result.li2008Transfer?.substepConservationMode ?? result.substepConservationMode ?? 'legacy-frozen') !== substepConservationMode) {
+          throw new Error(t('studies.err.mismatchSubstep'));
+        }
+        if (includeLi2008 && (result.li2008Transfer?.textureDensityModel ?? result.textureDensityModel ?? 'legacy') !== textureDensityModel) {
+          throw new Error(t('studies.err.mismatchTextureModel'));
+        }
+        if (includeLi2008 && Boolean(result.li2008Transfer?.textureDensityCoupling ?? result.textureDensityCoupling ?? false) !== textureDensityCoupling) {
+          throw new Error(t('studies.err.mismatchTextureCoupling'));
+        }
+        if (includeLi2008 && Boolean(result.li2008Transfer?.molarExpansionFlow ?? result.molarExpansionFlow ?? false) !== molarExpansionFlow) {
+          throw new Error(t('studies.err.mismatchMolarExpansion'));
+        }
         this.validation = result;
         this.validationGrid = grid;
         const liveOutput = currentHost('#matrix-output');
         if (liveOutput) liveOutput.innerHTML = validationTable(catalog, this.validation, grid);
         currentHost('#matrix-export')?.removeAttribute('hidden');
-        const isFixedRun = Boolean(result.scorecard) && !isM3Trial && !hydrogenSiteSaturation
+        const isFixedRun = Boolean(result.scorecard) && !isM3Trial && !isM4Trial && !hydrogenSiteSaturation
           && speciesConvergenceMode !== 'adaptive' && result.inletControlMode !== 'velocity';
         showMessageKey(isFixedRun ? 'studies.msg.doneFixed' : 'studies.msg.doneTrial');
       } catch (err) {
@@ -681,6 +829,10 @@ export class StudiesPanel {
         currentHost('#matrix-microstructure')?.removeAttribute('disabled');
         currentHost('#matrix-kinetics')?.removeAttribute('disabled');
         currentHost('#matrix-fiber-orientation')?.removeAttribute('disabled');
+        currentHost('#matrix-texture-model')?.removeAttribute('disabled');
+        currentHost('#matrix-thermal-boundary')?.removeAttribute('disabled');
+        currentHost('#matrix-substep-conservation')?.removeAttribute('disabled');
+        currentHost('#matrix-molar-expansion')?.removeAttribute('disabled');
         currentHost('#matrix-species-mode')?.removeAttribute('disabled');
         currentHost('#matrix-transfer')?.removeAttribute('disabled');
         currentHost('#matrix-boundary')?.removeAttribute('disabled');
@@ -696,6 +848,24 @@ export class StudiesPanel {
       this.catalog = await requestStudy<Matrix>('/api/validation/benchmarks');
       return this.catalog;
     } catch {
+      return undefined;
+    }
+  }
+
+  private async loadBlindCatalog(): Promise<BlindCatalogDataset[] | undefined> {
+    if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+      this.blindCatalog = undefined;
+      this.blindCatalogState = 'offline';
+      return undefined;
+    }
+    try {
+      const raw = await requestStudy<unknown>('/api/validation/blind-catalog');
+      this.blindCatalog = normalizeBlindCatalog(raw);
+      this.blindCatalogState = 'loaded';
+      return this.blindCatalog;
+    } catch {
+      this.blindCatalog = undefined;
+      this.blindCatalogState = 'offline';
       return undefined;
     }
   }

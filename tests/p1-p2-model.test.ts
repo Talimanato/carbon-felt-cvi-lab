@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { resolve } from 'node:path';
-import { setLocale } from '../src/i18n.ts';
+import { setLocale, withLocale } from '../src/i18n.ts';
 import {
   CURRENT_KINETIC_MODEL_VERSION,
   DEFAULT,
@@ -18,6 +18,9 @@ import {
   velocityToSlm,
   type KineticsModel,
   type MicrostructureModel,
+  type SubstepConservationMode,
+  type TextureDensityModel,
+  type ThermalBoundaryMode,
 } from '../src/model.ts';
 import { voxelizeFurnace } from '../src/physics/voxelize.ts';
 import { densifyVoxels } from '../src/physics/densification.ts';
@@ -555,6 +558,271 @@ test('M3 offline worker refusal rejects non-legacy microstructure and kinetics i
       /MOCK_WORKER_REACHED/,
     );
   } finally {
+    hooks.deregister();
+  }
+});
+
+test('M4 opt-in defaults, pre-M4 config hydration, enum/cross-field validators, and kineticScaleSource downgrade', () => {
+  assert.equal(DEFAULT.thermalBoundaryMode, 'legacy');
+  assert.equal(DEFAULT.substepConservationMode, 'legacy-frozen');
+  assert.equal(DEFAULT.textureDensityModel, 'legacy');
+  assert.equal(DEFAULT.molarExpansionFlow, false);
+
+  // Pre-M4 saved JSON omitting all 4 M4 keys hydrates cleanly to legacy defaults
+  const preM4Raw = { ...DEFAULT } as Record<string, unknown>;
+  delete preM4Raw.thermalBoundaryMode;
+  delete preM4Raw.substepConservationMode;
+  delete preM4Raw.textureDensityModel;
+  delete preM4Raw.molarExpansionFlow;
+  const hydrated = validateConfig(preM4Raw);
+  assert.equal(hydrated.thermalBoundaryMode, 'legacy');
+  assert.equal(hydrated.substepConservationMode, 'legacy-frozen');
+  assert.equal(hydrated.textureDensityModel, 'legacy');
+  assert.equal(hydrated.molarExpansionFlow, false);
+
+  // All frozen M4 enum literals and valid combinations validate cleanly
+  for (const tb of ['legacy', 'danckwerts-pid'] as const) {
+    assert.equal(validateConfig({ ...DEFAULT, thermalBoundaryMode: tb }).thermalBoundaryMode, tb);
+  }
+  for (const ss of ['legacy-frozen', 'reconcile-outlet', 'pfr-damped'] as const) {
+    assert.equal(validateConfig({ ...DEFAULT, substepConservationMode: ss }).substepConservationMode, ss);
+  }
+  const texCfg = validateConfig({
+    ...DEFAULT,
+    textureDensityCoupling: true,
+    textureDensityModel: 'zhang2002-h2-ch4',
+  });
+  assert.equal(texCfg.textureDensityCoupling, true);
+  assert.equal(texCfg.textureDensityModel, 'zhang2002-h2-ch4');
+
+  const stefanMethane = validateConfig({ ...DEFAULT, molarExpansionFlow: true });
+  assert.equal(stefanMethane.molarExpansionFlow, true);
+  const stefanPropane = validateConfig({ ...DEFAULT, gas: 'propane', molarExpansionFlow: true });
+  assert.equal(stefanPropane.molarExpansionFlow, true);
+
+  // Invalid enums and non-boolean molarExpansionFlow are rejected
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, thermalBoundaryMode: 'dirichlet' as unknown as ThermalBoundaryMode }),
+    /不支持的选项/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, substepConservationMode: 'exact' as unknown as SubstepConservationMode }),
+    /不支持的选项/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, textureDensityModel: 'zhang2002-legacy' as unknown as TextureDensityModel }),
+    /不支持的选项/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, molarExpansionFlow: 'yes' as unknown as boolean }),
+    /布尔值/,
+  );
+
+  // Cross-field validators (1:1 parity with backend/cvi_sim/config.py)
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, thermalBoundaryMode: 'danckwerts-pid', solverEngine: 'openfoam-cantera' }),
+    /Python FVM/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, thermalBoundaryMode: 'danckwerts-pid', couplingMode: 'two-scale', layout: 'stack' }),
+    /双向耦合/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, substepConservationMode: 'reconcile-outlet', solverEngine: 'openfoam-cantera' }),
+    /Python FVM/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, substepConservationMode: 'pfr-damped', couplingMode: 'two-scale', layout: 'stack' }),
+    /双向耦合/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, textureDensityModel: 'zhang2002-h2-ch4', textureDensityCoupling: false }),
+    /textureDensityCoupling/,
+  );
+  assert.throws(
+    () => validateConfig({
+      ...DEFAULT,
+      textureDensityModel: 'zhang2002-h2-ch4',
+      textureDensityCoupling: true,
+      solverEngine: 'openfoam-cantera',
+    }),
+    /Python FVM/,
+  );
+  assert.throws(
+    () => validateConfig({
+      ...DEFAULT,
+      textureDensityModel: 'zhang2002-h2-ch4',
+      textureDensityCoupling: true,
+      couplingMode: 'two-scale',
+      layout: 'stack',
+    }),
+    /双向耦合/,
+  );
+  assert.throws(
+    () => validateConfig({
+      ...DEFAULT,
+      textureDensityModel: 'zhang2002-h2-ch4',
+      textureDensityCoupling: true,
+      gas: 'propane',
+    }),
+    /甲烷/,
+  );
+  assert.throws(
+    () => validateConfig({
+      ...DEFAULT,
+      textureDensityModel: 'zhang2002-h2-ch4',
+      textureDensityCoupling: true,
+      hydrogenSiteSaturation: true,
+    }),
+    /不能叠加/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, molarExpansionFlow: true, solverEngine: 'openfoam-cantera' }),
+    /Python FVM/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, molarExpansionFlow: true, couplingMode: 'two-scale', layout: 'stack' }),
+    /双向耦合/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, molarExpansionFlow: true, mechanismYaml: 'description: custom' }),
+    /Cantera/,
+  );
+
+  // English error localization check (zero CJK)
+  withLocale('en', () => {
+    const checkEnThrows = (input: Record<string, unknown>, pattern: RegExp) => {
+      assert.throws(
+        () => validateConfig(input),
+        err => {
+          assert.ok(err instanceof Error);
+          assert.equal(/[\u4e00-\u9fff]/.test(err.message), false, `Unexpected CJK in en error: ${err.message}`);
+          return pattern.test(err.message);
+        },
+      );
+    };
+    checkEnThrows({ ...DEFAULT, thermalBoundaryMode: 'danckwerts-pid', solverEngine: 'openfoam-cantera' }, /thermal boundary.*Python FVM/i);
+    checkEnThrows({ ...DEFAULT, substepConservationMode: 'pfr-damped', couplingMode: 'two-scale', layout: 'stack' }, /sub-step.*Python FVM/i);
+    checkEnThrows({ ...DEFAULT, textureDensityModel: 'zhang2002-h2-ch4' }, /textureDensityCoupling/i);
+    checkEnThrows({ ...DEFAULT, textureDensityModel: 'zhang2002-h2-ch4', textureDensityCoupling: true, gas: 'propane' }, /methane/i);
+    checkEnThrows({ ...DEFAULT, molarExpansionFlow: true, mechanismYaml: 'description: custom' }, /Cantera/i);
+  });
+
+  // Any non-default M4 option downgrades calibrated/multi-calibrated -> manual while preserving nominal
+  const calibratedBase = {
+    ...DEFAULT,
+    kineticScale: 1.25,
+    kineticScaleSource: 'calibrated' as const,
+    kineticScaleModelVersion: CURRENT_KINETIC_MODEL_VERSION,
+  };
+  assert.equal(validateConfig(calibratedBase).kineticScaleSource, 'calibrated');
+  for (const source of ['calibrated', 'multi-calibrated'] as const) {
+    assert.equal(
+      validateConfig({ ...calibratedBase, kineticScaleSource: source, thermalBoundaryMode: 'danckwerts-pid' }).kineticScaleSource,
+      'manual',
+    );
+    assert.equal(
+      validateConfig({ ...calibratedBase, kineticScaleSource: source, substepConservationMode: 'reconcile-outlet' }).kineticScaleSource,
+      'manual',
+    );
+    assert.equal(
+      validateConfig({ ...calibratedBase, kineticScaleSource: source, substepConservationMode: 'pfr-damped' }).kineticScaleSource,
+      'manual',
+    );
+    assert.equal(
+      validateConfig({
+        ...calibratedBase,
+        kineticScaleSource: source,
+        textureDensityCoupling: true,
+        textureDensityModel: 'zhang2002-h2-ch4',
+      }).kineticScaleSource,
+      'manual',
+    );
+    assert.equal(
+      validateConfig({ ...calibratedBase, kineticScaleSource: source, molarExpansionFlow: true }).kineticScaleSource,
+      'manual',
+    );
+  }
+  assert.equal(
+    validateConfig({ ...DEFAULT, kineticScaleSource: 'nominal', thermalBoundaryMode: 'danckwerts-pid' }).kineticScaleSource,
+    'nominal',
+  );
+  assert.equal(
+    validateConfig({ ...DEFAULT, kineticScaleSource: 'nominal', molarExpansionFlow: true }).kineticScaleSource,
+    'nominal',
+  );
+});
+
+test('M4 offline refusal rejects all non-default M4 options in calculateWorker and calculate while allowing pre-M4 configs', async () => {
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker { postMessage(msg) { this.onmessage?.({ data: { id: msg.id, error: "MOCK_WORKER_REACHED" } }); } }',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const client = await import('../src/simulation-client.ts');
+    const m4Cases = [
+      validateConfig({ ...DEFAULT, thermalBoundaryMode: 'danckwerts-pid' }),
+      validateConfig({ ...DEFAULT, substepConservationMode: 'reconcile-outlet' }),
+      validateConfig({ ...DEFAULT, substepConservationMode: 'pfr-damped' }),
+      validateConfig({ ...DEFAULT, textureDensityCoupling: true, textureDensityModel: 'zhang2002-h2-ch4' }),
+      validateConfig({ ...DEFAULT, molarExpansionFlow: true }),
+    ];
+
+    setLocale('zh-CN');
+    for (const cfg of m4Cases) {
+      await assert.rejects(
+        () => client.calculateWorker(cfg),
+        /M4 可选物理试算选项.*需要连接 Python FVM 后端，不支持离线浏览器精简核/,
+      );
+      await assert.rejects(
+        () => client.calculate(cfg),
+        /M4 可选物理试算选项.*需要连接 Python FVM 后端，不支持离线浏览器精简核/,
+      );
+    }
+
+    setLocale('en');
+    for (const cfg of m4Cases) {
+      await assert.rejects(
+        () => client.calculateWorker(cfg),
+        err => {
+          assert.ok(err instanceof Error);
+          assert.equal(/[\u4e00-\u9fff]/.test(err.message), false);
+          return /M4 opt-in physics.*Python FVM/i.test(err.message);
+        },
+      );
+      await assert.rejects(
+        () => client.calculate(cfg),
+        err => {
+          assert.ok(err instanceof Error);
+          assert.equal(/[\u4e00-\u9fff]/.test(err.message), false);
+          return /M4 opt-in physics.*Python FVM/i.test(err.message);
+        },
+      );
+    }
+
+    // Un-normalized pre-M4 Config omitting all 4 M4 keys must NOT be falsely rejected
+    const preM4 = { ...DEFAULT } as Record<string, unknown>;
+    delete preM4.thermalBoundaryMode;
+    delete preM4.substepConservationMode;
+    delete preM4.textureDensityModel;
+    delete preM4.molarExpansionFlow;
+    await assert.rejects(
+      () => client.calculateWorker(preM4 as unknown as typeof DEFAULT),
+      /MOCK_WORKER_REACHED/,
+    );
+    await assert.rejects(
+      () => client.calculate(preM4 as unknown as typeof DEFAULT),
+      /MOCK_WORKER_REACHED/,
+    );
+  } finally {
+    setLocale('zh-CN');
     hooks.deregister();
   }
 });

@@ -34,6 +34,9 @@ export type SolverEngine = 'python-fvm' | 'openfoam-cantera';
 export type FiberOrientation = 'isotropic' | 'planar-xy' | 'axial-y' | 'cylindrical-radial';
 export type MicrostructureModel = 'legacy' | 'ts-bosanquet' | 'rikvold-stell-ts';
 export type KineticsModel = 'legacy' | 'm3-lh-saturated' | 'm3-lh-pathway';
+export type ThermalBoundaryMode = 'legacy' | 'danckwerts-pid';
+export type SubstepConservationMode = 'legacy-frozen' | 'reconcile-outlet' | 'pfr-damped';
+export type TextureDensityModel = 'legacy' | 'zhang2002-h2-ch4';
 export type RadiationModel = 'auto' | 'p1' | 'surface' | 'fvDOM';
 export type TurbulenceModel = 'laminar' | 'kOmegaSST';
 export type GridResolution = 'fast' | 'standard' | 'fine';
@@ -270,6 +273,10 @@ export interface Config {
   hydrogenSiteSaturation: SiteSaturation;
   microstructureModel: MicrostructureModel;
   kineticsModel: KineticsModel;
+  thermalBoundaryMode: ThermalBoundaryMode;
+  substepConservationMode: SubstepConservationMode;
+  textureDensityModel: TextureDensityModel;
+  molarExpansionFlow: boolean;
   adaptiveTimeStepping: boolean;
   macroSteps: number;
   gridResolution: GridResolution;
@@ -417,6 +424,8 @@ export interface NumericalAudit {
   maxAbsEnergyEquationDefectW: number | null;
   maxFinalResiduals?: Record<string, number | null>;
   speciesConvergence?: SpeciesConvergenceSummary | null;
+  molarExpansionRatio?: number | null;
+  feltCSumOverCIdeal?: number | null;
 }
 
 export interface SimulationDiagnostics {
@@ -623,6 +632,10 @@ export interface Simulation {
     microstructureModel?: MicrostructureModel;
     kineticsModel?: KineticsModel;
     fiberOrientation?: FiberOrientation;
+    thermalBoundaryMode?: ThermalBoundaryMode;
+    substepConservationMode?: SubstepConservationMode;
+    textureDensityModel?: TextureDensityModel;
+    molarExpansionFlow?: boolean;
   };
 }
 
@@ -733,6 +746,8 @@ export const DEFAULT: Config & { flow: number; inletControlMode: 'flow'; inletVe
   zoneTemperatures: [], wallInsulationU: 5.5, includeReactionEnthalpy: true,
   textureDensityCoupling: false, hydrogenSiteSaturation: false, adaptiveTimeStepping: false,
   microstructureModel: 'legacy', kineticsModel: 'legacy',
+  thermalBoundaryMode: 'legacy', substepConservationMode: 'legacy-frozen',
+  textureDensityModel: 'legacy', molarExpansionFlow: false,
   couplingMode: 'coupled', macroSteps: 8, gridResolution: 'standard',
   speciesConvergenceMode: 'fixed', speciesRtol: 1e-3, speciesMaxIterations: 40, speciesRelaxation: 1,
   permeabilityRadial: 1, permeabilityAxial: 1, diffusivityRadial: 1, diffusivityAxial: 1, poreDiameterLogStd: 0,
@@ -928,8 +943,14 @@ export function validateConfig(value: unknown): Config {
     throw new Error(t('validate.siteMethaneOnly'));
   }
   if (!['legacy', 'ts-bosanquet', 'rikvold-stell-ts'].includes(config.microstructureModel)
-    || !['legacy', 'm3-lh-saturated', 'm3-lh-pathway'].includes(config.kineticsModel)) {
+    || !['legacy', 'm3-lh-saturated', 'm3-lh-pathway'].includes(config.kineticsModel)
+    || !['legacy', 'danckwerts-pid'].includes(config.thermalBoundaryMode)
+    || !['legacy-frozen', 'reconcile-outlet', 'pfr-damped'].includes(config.substepConservationMode)
+    || !['legacy', 'zhang2002-h2-ch4'].includes(config.textureDensityModel)) {
     throw new Error(t('validate.unsupportedOption'));
+  }
+  if (typeof config.molarExpansionFlow !== 'boolean') {
+    throw new Error(t('validate.boolFlags'));
   }
   if (config.microstructureModel !== 'legacy'
     && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled')) {
@@ -942,6 +963,26 @@ export function validateConfig(value: unknown): Config {
   }
   if (config.kineticsModel !== 'legacy' && Boolean(config.hydrogenSiteSaturation)) {
     throw new Error(t('validate.m3KineticsSiteExclusive'));
+  }
+  if (config.thermalBoundaryMode !== 'legacy'
+    && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled')) {
+    throw new Error(t('validate.m4ThermalEngine'));
+  }
+  if (config.substepConservationMode !== 'legacy-frozen'
+    && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled')) {
+    throw new Error(t('validate.m4SubstepEngine'));
+  }
+  if (config.textureDensityModel !== 'legacy') {
+    if (config.textureDensityCoupling !== true) {
+      throw new Error(t('validate.m4TextureCoupling'));
+    }
+    if (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled' || config.gas !== 'methane') {
+      throw new Error(t('validate.m4TextureEngine'));
+    }
+  }
+  if (config.molarExpansionFlow
+    && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled' || Boolean(config.mechanismYaml))) {
+    throw new Error(t('validate.m4MolarExpansionEngine'));
   }
   if (config.couplingMode === 'two-scale' && (!['stack', 'single'].includes(config.layout) || config.schedule.length || config.feltMesh.length)) {
     throw new Error(t('validate.twoScaleRestrictions'));
@@ -970,7 +1011,8 @@ export function validateConfig(value: unknown): Config {
   if (typeof config.em3dEnabled !== 'boolean' || typeof config.computeMechanics !== 'boolean'
     || typeof config.includeReactionEnthalpy !== 'boolean' || typeof config.textureDensityCoupling !== 'boolean'
     || (typeof config.hydrogenSiteSaturation !== 'boolean' && config.hydrogenSiteSaturation !== 'local')
-    || typeof config.adaptiveTimeStepping !== 'boolean') {
+    || typeof config.adaptiveTimeStepping !== 'boolean'
+    || typeof config.molarExpansionFlow !== 'boolean') {
     throw new Error(t('validate.boolFlags'));
   }
   if (!Array.isArray(config.zoneTemperatures) || (config.zoneTemperatures.length !== 0 && config.zoneTemperatures.length !== 3)
@@ -1045,7 +1087,11 @@ export function validateConfig(value: unknown): Config {
     config.kineticScaleSource = 'manual';
   }
   if ((config.mechanismYaml || config.hydrogenSiteSaturation
-    || config.microstructureModel !== 'legacy' || config.kineticsModel !== 'legacy') && fitted) {
+    || config.microstructureModel !== 'legacy' || config.kineticsModel !== 'legacy'
+    || config.thermalBoundaryMode !== 'legacy'
+    || config.substepConservationMode !== 'legacy-frozen'
+    || config.textureDensityModel !== 'legacy'
+    || config.molarExpansionFlow) && fitted) {
     config.kineticScaleSource = 'manual';
   }
   if (!config.feltMesh.length && loadingHeight(config) * 100 > config.height * 82) {

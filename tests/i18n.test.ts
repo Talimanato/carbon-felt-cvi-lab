@@ -40,7 +40,11 @@ import {
   INLET_VELOCITY_TEMP_BASIS_LABELS,
   KINETICS_MODEL_LABELS,
   MICROSTRUCTURE_MODEL_LABELS,
+  SUBSTEP_CONSERVATION_MODE_LABELS,
+  TEXTURE_DENSITY_MODEL_LABELS,
+  THERMAL_BOUNDARY_MODE_LABELS,
   auditSummary,
+  blindCatalogSummary,
   boundaryAuditSummary,
   fiberOrientationOptions,
   kineticsModelOptions,
@@ -48,6 +52,9 @@ import {
   microstructureModelOptions,
   siteModelOptions,
   speciesConvergenceStepTable,
+  substepConservationModeOptions,
+  textureDensityModelOptions,
+  thermalBoundaryModeOptions,
   validationTable,
   type Matrix,
 } from '../src/ui/acceptance.ts';
@@ -450,6 +457,9 @@ test('getter-backed exported label collections react dynamically to locale switc
   checkDynamic('MICROSTRUCTURE_MODEL_LABELS', () => Object.values(MICROSTRUCTURE_MODEL_LABELS));
   checkDynamic('KINETICS_MODEL_LABELS', () => Object.values(KINETICS_MODEL_LABELS));
   checkDynamic('FIBER_ORIENTATION_LABELS', () => Object.values(FIBER_ORIENTATION_LABELS));
+  checkDynamic('THERMAL_BOUNDARY_MODE_LABELS', () => Object.values(THERMAL_BOUNDARY_MODE_LABELS));
+  checkDynamic('SUBSTEP_CONSERVATION_MODE_LABELS', () => Object.values(SUBSTEP_CONSERVATION_MODE_LABELS));
+  checkDynamic('TEXTURE_DENSITY_MODEL_LABELS', () => Object.values(TEXTURE_DENSITY_MODEL_LABELS));
   checkDynamic('SWEEP_PARAMS', () => SWEEP_PARAMS.map(p => p.label));
 });
 
@@ -687,6 +697,11 @@ test('rendered validation, audit, mesh study, results, scene bounds, and enginee
       microstructureModel: 'ts-bosanquet',
       kineticsModel: 'm3-lh-pathway',
       fiberOrientation: 'planar-xy',
+      thermalBoundaryMode: 'danckwerts-pid',
+      substepConservationMode: 'pfr-damped',
+      textureDensityCoupling: true,
+      textureDensityModel: 'zhang2002-h2-ch4',
+      molarExpansionFlow: true,
       inletControlMode: 'velocity',
       speciesConvergenceMode: 'adaptive',
       developmentMetrics: catalog.scorecard!.metrics,
@@ -701,6 +716,11 @@ test('rendered validation, audit, mesh study, results, scene bounds, and enginee
     assertNoCjk(microstructureModelOptions('ts-bosanquet'), 'microstructureModelOptions');
     assertNoCjk(kineticsModelOptions('m3-lh-pathway'), 'kineticsModelOptions');
     assertNoCjk(fiberOrientationOptions('planar-xy'), 'fiberOrientationOptions');
+    assertNoCjk(thermalBoundaryModeOptions('danckwerts-pid'), 'thermalBoundaryModeOptions');
+    assertNoCjk(substepConservationModeOptions('pfr-damped'), 'substepConservationModeOptions');
+    assertNoCjk(textureDensityModelOptions('zhang2002-h2-ch4'), 'textureDensityModelOptions');
+    assertNoCjk(blindCatalogSummary([{ sourceId: 'jeong2019-kicet', doi: '10.4191/kcers.2019.56.3.09', digitizedFlag: false, split: 'blind' }], 'loaded'), 'blindCatalogSummary loaded');
+    assertNoCjk(blindCatalogSummary(undefined, 'offline'), 'blindCatalogSummary offline');
     assertNoCjk(siteModelOptions('local'), 'siteModelOptions');
     assertNoCjk(compareFieldsMarkup(), 'compareFieldsMarkup');
 
@@ -774,6 +794,7 @@ test('validateConfig, constrainArrangement, and offline worker refusals localize
   try {
     const client = await import('../src/simulation-client.ts');
     const m3Cfg = validateConfig({ ...DEFAULT, microstructureModel: 'ts-bosanquet' });
+    const m4Cfg = validateConfig({ ...DEFAULT, thermalBoundaryMode: 'danckwerts-pid' });
     const velCfg = validateConfig({ ...DEFAULT, inletControlMode: 'velocity', flow: null, inletVelocityMs: 0.45 });
 
     setLocale('en');
@@ -783,6 +804,14 @@ test('validateConfig, constrainArrangement, and offline worker refusals localize
         assert.ok(err instanceof Error);
         assertNoCjk(err.message, 'calculateWorker M3 refusal');
         return /M3.*Python FVM/i.test(err.message);
+      },
+    );
+    await assert.rejects(
+      () => client.calculateWorker(m4Cfg),
+      err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'calculateWorker M4 refusal');
+        return /M4.*Python FVM/i.test(err.message);
       },
     );
     await assert.rejects(
@@ -803,6 +832,10 @@ test('validateConfig, constrainArrangement, and offline worker refusals localize
     await assert.rejects(
       () => client.calculateWorker(m3Cfg),
       /M3 微结构或动力学试算模型需要连接 Python FVM 后端/,
+    );
+    await assert.rejects(
+      () => client.calculateWorker(m4Cfg),
+      /M4 可选物理试算选项.*需要连接 Python FVM 后端/,
     );
     await assert.rejects(
       () => client.calculateWorker(velCfg),

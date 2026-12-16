@@ -8,6 +8,9 @@ import {
   INLET_VELOCITY_TEMP_BASIS_LABELS,
   KINETICS_MODEL_LABELS,
   MICROSTRUCTURE_MODEL_LABELS,
+  SUBSTEP_CONSERVATION_MODE_LABELS,
+  TEXTURE_DENSITY_MODEL_LABELS,
+  THERMAL_BOUNDARY_MODE_LABELS,
   auditSummary,
   boundaryAuditSummary,
   isSpeciesConvergenceFailed,
@@ -175,9 +178,16 @@ export function generateEngineeringReportHtml(
   const microModel = cfg.microstructureModel ?? provenance?.microstructureModel ?? 'legacy';
   const kineticsModel = cfg.kineticsModel ?? provenance?.kineticsModel ?? 'legacy';
   const fiberOrientation = cfg.fiberOrientation ?? provenance?.fiberOrientation ?? 'isotropic';
+  const thermalBoundaryMode = cfg.thermalBoundaryMode ?? provenance?.thermalBoundaryMode ?? 'legacy';
+  const substepConservationMode = cfg.substepConservationMode ?? provenance?.substepConservationMode ?? 'legacy-frozen';
+  const textureDensityModel = cfg.textureDensityModel ?? provenance?.textureDensityModel ?? 'legacy';
+  const molarExpansionFlow = cfg.molarExpansionFlow ?? provenance?.molarExpansionFlow ?? false;
   const microLabel = MICROSTRUCTURE_MODEL_LABELS[microModel] ?? microModel;
   const kineticsLabel = KINETICS_MODEL_LABELS[kineticsModel] ?? kineticsModel;
   const fiberLabel = FIBER_ORIENTATION_LABELS[fiberOrientation] ?? fiberOrientation;
+  const thermalBoundaryLabel = THERMAL_BOUNDARY_MODE_LABELS[thermalBoundaryMode] ?? thermalBoundaryMode;
+  const substepConservationLabel = SUBSTEP_CONSERVATION_MODE_LABELS[substepConservationMode] ?? substepConservationMode;
+  const textureDensityLabel = TEXTURE_DENSITY_MODEL_LABELS[textureDensityModel] ?? textureDensityModel;
   const tempBasisLabel = INLET_VELOCITY_TEMP_BASIS_LABELS[cfg.inletVelocityTemperatureBasis] ?? cfg.inletVelocityTemperatureBasis;
   const areaBasisLabel = INLET_AREA_BASIS_LABELS[cfg.inletAreaBasis] ?? cfg.inletAreaBasis;
   const isVelocityControl = cfg.inletControlMode === 'velocity' || cfg.flow == null;
@@ -213,6 +223,18 @@ export function generateEngineeringReportHtml(
     ${kineticsModel !== 'legacy' && cfg.textureDensityCoupling
       ? `<li>${escapeHtml(t('report.bullet.m3Texture'))}</li>`
       : ''}
+    ${thermalBoundaryMode !== 'legacy'
+      ? `<li>${escapeHtml(t('report.bullet.m4Thermal', { label: thermalBoundaryLabel }))}</li>`
+      : ''}
+    ${substepConservationMode !== 'legacy-frozen'
+      ? `<li>${escapeHtml(t('report.bullet.m4Substep', { label: substepConservationLabel }))}</li>`
+      : ''}
+    ${textureDensityModel !== 'legacy'
+      ? `<li>${escapeHtml(t('report.bullet.m4Texture', { label: textureDensityLabel }))}</li>`
+      : ''}
+    ${molarExpansionFlow
+      ? `<li>${escapeHtml(t('report.bullet.m4MolarExpansion'))}</li>`
+      : ''}
     ${cfg.textureDensityCoupling ? `<li>${escapeHtml(t('report.bullet.texture'))}</li>` : ''}
     ${cfg.mechanismYaml ? `<li>${escapeHtml(t('report.bullet.mechanism'))}</li>` : ''}
     ${cfg.radiationMode === 'surface' ? `<li>${escapeHtml(t('report.bullet.surfaceRad'))}</li>` : ''}
@@ -228,6 +250,10 @@ export function generateEngineeringReportHtml(
     <div class="cfg-row"><span>${escapeHtml(t('report.rowMicro'))}</span><strong>${escapeHtml(microLabel)}</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowKinetics'))}</span><strong>${escapeHtml(kineticsLabel)}</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowFiber'))}</span><strong>${escapeHtml(fiberLabel)} (${escapeHtml(fiberOrientation)})</strong></div>
+    <div class="cfg-row"><span>${escapeHtml(t('report.rowThermalBoundary'))}</span><strong>${escapeHtml(thermalBoundaryLabel)}</strong></div>
+    <div class="cfg-row"><span>${escapeHtml(t('report.rowSubstepConservation'))}</span><strong>${escapeHtml(substepConservationLabel)}</strong></div>
+    <div class="cfg-row"><span>${escapeHtml(t('report.rowTextureDensityModel'))}</span><strong>${escapeHtml(textureDensityLabel)}</strong></div>
+    <div class="cfg-row"><span>${escapeHtml(t('report.rowMolarExpansion'))}</span><strong>${escapeHtml(molarExpansionFlow ? t('report.molarExpansionOn') : t('report.molarExpansionOff'))}</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowKinVer'))}</span><strong>${escapeHtml(cfg.kineticScaleModelVersion)} / ${escapeHtml(cfg.kineticScaleSource)}</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowGitCommit'))}</span><strong>${escapeHtml(provenance?.gitCommit || '—')}</strong></div>
     </div>

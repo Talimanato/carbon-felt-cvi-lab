@@ -12,6 +12,9 @@ import type {
   SpeciesConvergenceStep,
   SpeciesConvergenceSummary,
   SpeciesStopReason,
+  SubstepConservationMode,
+  TextureDensityModel,
+  ThermalBoundaryMode,
 } from '../model.ts';
 import { escapeHtml } from './dom.ts';
 import { t, type MessageKey } from '../i18n.ts';
@@ -124,6 +127,22 @@ export const FIBER_ORIENTATION_LABELS: Record<FiberOrientation, string> = {
   get 'planar-xy'() { return t('acceptance.fiberOrientation.planar-xy'); },
   get 'axial-y'() { return t('acceptance.fiberOrientation.axial-y'); },
   get 'cylindrical-radial'() { return t('acceptance.fiberOrientation.cylindrical-radial'); },
+};
+
+export const THERMAL_BOUNDARY_MODE_LABELS: Record<ThermalBoundaryMode, string> = {
+  get legacy() { return t('acceptance.thermalBoundary.legacy'); },
+  get 'danckwerts-pid'() { return t('acceptance.thermalBoundary.danckwerts-pid'); },
+};
+
+export const SUBSTEP_CONSERVATION_MODE_LABELS: Record<SubstepConservationMode, string> = {
+  get 'legacy-frozen'() { return t('acceptance.substepConservation.legacy-frozen'); },
+  get 'reconcile-outlet'() { return t('acceptance.substepConservation.reconcile-outlet'); },
+  get 'pfr-damped'() { return t('acceptance.substepConservation.pfr-damped'); },
+};
+
+export const TEXTURE_DENSITY_MODEL_LABELS: Record<TextureDensityModel, string> = {
+  get legacy() { return t('acceptance.textureModel.legacy'); },
+  get 'zhang2002-h2-ch4'() { return t('acceptance.textureModel.zhang2002-h2-ch4'); },
 };
 
 const BLOCKAGE_KEYS: Record<string, MessageKey> = {
@@ -338,6 +357,11 @@ export type Matrix = {
     microstructureModel?: MicrostructureModel;
     kineticsModel?: KineticsModel;
     fiberOrientation?: FiberOrientation;
+    thermalBoundaryMode?: ThermalBoundaryMode;
+    substepConservationMode?: SubstepConservationMode;
+    textureDensityModel?: TextureDensityModel;
+    textureDensityCoupling?: boolean;
+    molarExpansionFlow?: boolean;
     cases: {
       fiberVolumeFractionPct: number;
       flowSLM?: number;
@@ -364,6 +388,11 @@ export type Matrix = {
   microstructureModel?: MicrostructureModel;
   kineticsModel?: KineticsModel;
   fiberOrientation?: FiberOrientation;
+  thermalBoundaryMode?: ThermalBoundaryMode;
+  substepConservationMode?: SubstepConservationMode;
+  textureDensityModel?: TextureDensityModel;
+  textureDensityCoupling?: boolean;
+  molarExpansionFlow?: boolean;
   speciesConvergenceMode?: SpeciesConvergenceMode;
   speciesRtol?: number;
   speciesMaxIterations?: number;
@@ -421,6 +450,39 @@ export function fiberOrientationOptions(selected: FiberOrientation = 'isotropic'
 export function parseFiberOrientation(value: string): FiberOrientation {
   if (Object.hasOwn(FIBER_ORIENTATION_LABELS, value)) return value as FiberOrientation;
   throw new Error(t('acceptance.parseErr.fiber'));
+}
+
+export function thermalBoundaryModeOptions(selected: ThermalBoundaryMode = 'legacy'): string {
+  return (Object.entries(THERMAL_BOUNDARY_MODE_LABELS) as [ThermalBoundaryMode, string][])
+    .map(([value, label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${escapeHtml(label)}</option>`)
+    .join('');
+}
+
+export function parseThermalBoundaryMode(value: string): ThermalBoundaryMode {
+  if (Object.hasOwn(THERMAL_BOUNDARY_MODE_LABELS, value)) return value as ThermalBoundaryMode;
+  throw new Error(t('acceptance.parseErr.thermalBoundary'));
+}
+
+export function substepConservationModeOptions(selected: SubstepConservationMode = 'legacy-frozen'): string {
+  return (Object.entries(SUBSTEP_CONSERVATION_MODE_LABELS) as [SubstepConservationMode, string][])
+    .map(([value, label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${escapeHtml(label)}</option>`)
+    .join('');
+}
+
+export function parseSubstepConservationMode(value: string): SubstepConservationMode {
+  if (Object.hasOwn(SUBSTEP_CONSERVATION_MODE_LABELS, value)) return value as SubstepConservationMode;
+  throw new Error(t('acceptance.parseErr.substepConservation'));
+}
+
+export function textureDensityModelOptions(selected: TextureDensityModel = 'legacy'): string {
+  return (Object.entries(TEXTURE_DENSITY_MODEL_LABELS) as [TextureDensityModel, string][])
+    .map(([value, label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${escapeHtml(label)}</option>`)
+    .join('');
+}
+
+export function parseTextureDensityModel(value: string): TextureDensityModel {
+  if (Object.hasOwn(TEXTURE_DENSITY_MODEL_LABELS, value)) return value as TextureDensityModel;
+  throw new Error(t('acceptance.parseErr.textureModel'));
 }
 
 function radialTable(points?: RadialPoint[]): string {
@@ -484,6 +546,10 @@ export function auditSummary(audit?: Audit): string {
       <dt>${escapeHtml(t('acceptance.audit.dtFlow'))}</dt><dd>${audit.maxFlowImbalancePct.toPrecision(3)}%</dd>
       <dt>${escapeHtml(t('acceptance.audit.dtSolid'))}</dt><dd>${audit.solidInventoryDefectG.toPrecision(3)} g</dd>
       <dt>${escapeHtml(t('acceptance.audit.dtEnergy'))}</dt><dd>${escapeHtml(energyDefect)}</dd>
+      ${audit.molarExpansionRatio != null && Number.isFinite(audit.molarExpansionRatio)
+        ? `<dt>${escapeHtml(t('acceptance.audit.dtMolarExpRatio'))}</dt><dd>${audit.molarExpansionRatio.toFixed(4)}×</dd>` : ''}
+      ${audit.feltCSumOverCIdeal != null && Number.isFinite(audit.feltCSumOverCIdeal)
+        ? `<dt>${escapeHtml(t('acceptance.audit.dtFeltCSum'))}</dt><dd>${audit.feltCSumOverCIdeal.toFixed(4)}</dd>` : ''}
       ${speciesConv ? `
       <dt>${escapeHtml(t('acceptance.audit.dtSpeciesMode'))}</dt><dd>${escapeHtml(speciesConv.mode === 'adaptive'
         ? t('acceptance.audit.adaptiveVal', { rtol: formatCompact(speciesConv.rtol), relax: formatCompact(speciesConv.relaxation) })
@@ -536,6 +602,11 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
   const transferMicro = result?.microstructureModel ?? run?.microstructureModel;
   const transferKinetics = result?.kineticsModel ?? run?.kineticsModel;
   const transferOrientation = result?.fiberOrientation ?? run?.fiberOrientation;
+  const transferThermal = result?.thermalBoundaryMode ?? run?.thermalBoundaryMode;
+  const transferSubstep = result?.substepConservationMode ?? run?.substepConservationMode;
+  const transferTextureModel = result?.textureDensityModel ?? run?.textureDensityModel;
+  const transferTextureCoupling = Boolean(result?.textureDensityCoupling ?? run?.textureDensityCoupling);
+  const transferMolarExpansion = Boolean(result?.molarExpansionFlow ?? run?.molarExpansionFlow);
   const m3TransferParts = [
     transferMicro && transferMicro !== 'legacy'
       && t('acceptance.transfer.m3Micro', { label: MICROSTRUCTURE_MODEL_LABELS[transferMicro] ?? transferMicro }),
@@ -543,6 +614,17 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
       && t('acceptance.transfer.m3Kinetics', { label: KINETICS_MODEL_LABELS[transferKinetics] ?? transferKinetics }),
     transferOrientation && transferOrientation !== 'isotropic'
       && t('acceptance.transfer.m3Fiber', { label: FIBER_ORIENTATION_LABELS[transferOrientation] ?? transferOrientation, code: transferOrientation }),
+  ].filter(Boolean) as string[];
+  const m4TransferParts = [
+    transferThermal && transferThermal !== 'legacy'
+      && t('acceptance.transfer.m4Thermal', { label: THERMAL_BOUNDARY_MODE_LABELS[transferThermal] ?? transferThermal }),
+    transferSubstep && transferSubstep !== 'legacy-frozen'
+      && t('acceptance.transfer.m4Substep', { label: SUBSTEP_CONSERVATION_MODE_LABELS[transferSubstep] ?? transferSubstep }),
+    transferTextureModel && transferTextureModel !== 'legacy'
+      && t('acceptance.transfer.m4TextureModel', { label: TEXTURE_DENSITY_MODEL_LABELS[transferTextureModel] ?? transferTextureModel }),
+    (!transferTextureModel || transferTextureModel === 'legacy') && transferTextureCoupling
+      && t('acceptance.transfer.m4TextureCoupling'),
+    transferMolarExpansion && t('acceptance.transfer.m4MolarExpansion'),
   ].filter(Boolean) as string[];
   const iterSummary = (() => {
     if (!result) return '';
@@ -585,7 +667,8 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
           limit: result.speciesMaxIterations ?? 40,
           relax: formatCompact(result.speciesRelaxation ?? 1),
         }))}` : ''}
-      ${m3TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m3Config', { parts: m3TransferParts.join(' · ') }))}` : ''}</p>
+      ${m3TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m3Config', { parts: m3TransferParts.join(' · ') }))}` : ''}
+      ${m4TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m4Config', { parts: m4TransferParts.join(' · ') }))}` : ''}</p>
       <div class="score-header"><span>${escapeHtml(t('acceptance.transfer.scoreHeader', { steps: result.macroSteps, iter: iterSummary }))}</span><span>RMSE (g/cm³)</span></div>
       ${result.cases.map(row => {
         const pct = row.audit?.carbonImbalancePct, limit = row.audit?.carbonLimitPct;
@@ -629,7 +712,13 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
   const isMicroTrial = Boolean(run?.microstructureModel && run.microstructureModel !== 'legacy');
   const isKineticsTrial = Boolean(run?.kineticsModel && run.kineticsModel !== 'legacy');
   const isOrientationTrial = Boolean(run?.fiberOrientation && run.fiberOrientation !== 'isotropic');
-  const isTrial = isSiteTrial || isAdaptive || isVelocityTrial || isMicroTrial || isKineticsTrial || isOrientationTrial;
+  const isThermalTrial = Boolean(run?.thermalBoundaryMode && run.thermalBoundaryMode !== 'legacy');
+  const isSubstepTrial = Boolean(run?.substepConservationMode && run.substepConservationMode !== 'legacy-frozen');
+  const isTextureModelTrial = Boolean(run?.textureDensityModel && run.textureDensityModel !== 'legacy');
+  const isTextureCouplingTrial = Boolean(run?.textureDensityCoupling);
+  const isMolarExpansionTrial = Boolean(run?.molarExpansionFlow);
+  const isTrial = isSiteTrial || isAdaptive || isVelocityTrial || isMicroTrial || isKineticsTrial || isOrientationTrial
+    || isThermalTrial || isSubstepTrial || isTextureModelTrial || isTextureCouplingTrial || isMolarExpansionTrial;
   const trialParts = [
     isSiteTrial && t('acceptance.val.trialPartSite'),
     isAdaptive && t('acceptance.val.trialPartAdaptive'),
@@ -637,6 +726,11 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
     isMicroTrial && t('acceptance.val.trialPartMicro', { model: run!.microstructureModel! }),
     isKineticsTrial && t('acceptance.val.trialPartKinetics', { model: run!.kineticsModel! }),
     isOrientationTrial && t('acceptance.val.trialPartFiber', { orient: run!.fiberOrientation! }),
+    isThermalTrial && t('acceptance.val.trialPartThermal', { mode: run!.thermalBoundaryMode! }),
+    isSubstepTrial && t('acceptance.val.trialPartSubstep', { mode: run!.substepConservationMode! }),
+    isTextureModelTrial && t('acceptance.val.trialPartTextureModel', { model: run!.textureDensityModel! }),
+    !isTextureModelTrial && isTextureCouplingTrial && t('acceptance.val.trialPartTextureCoupling'),
+    isMolarExpansionTrial && t('acceptance.val.trialPartMolarExpansion'),
   ].filter(Boolean) as string[];
   const trialProtocol = trialParts.length ? t('acceptance.val.trialProtocol', { parts: trialParts.join(' + ') }) : '';
   const score = isTrial
@@ -651,6 +745,11 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
     ${isMicroTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerMicro', { label: MICROSTRUCTURE_MODEL_LABELS[run!.microstructureModel!] ?? run!.microstructureModel! }))}</p>` : ''}
     ${isKineticsTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerKinetics', { label: KINETICS_MODEL_LABELS[run!.kineticsModel!] ?? run!.kineticsModel! }))}</p>` : ''}
     ${isOrientationTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerFiber', { label: FIBER_ORIENTATION_LABELS[run!.fiberOrientation!] ?? run!.fiberOrientation!, code: run!.fiberOrientation! }))}</p>` : ''}
+    ${isThermalTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerThermal', { label: THERMAL_BOUNDARY_MODE_LABELS[run!.thermalBoundaryMode!] ?? run!.thermalBoundaryMode! }))}</p>` : ''}
+    ${isSubstepTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerSubstep', { label: SUBSTEP_CONSERVATION_MODE_LABELS[run!.substepConservationMode!] ?? run!.substepConservationMode! }))}</p>` : ''}
+    ${isTextureModelTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerTextureModel', { label: TEXTURE_DENSITY_MODEL_LABELS[run!.textureDensityModel!] ?? run!.textureDensityModel! }))}</p>` : ''}
+    ${!isTextureModelTrial && isTextureCouplingTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerTextureCoupling'))}</p>` : ''}
+    ${isMolarExpansionTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerMolarExpansion'))}</p>` : ''}
     ${isAdaptive ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerAdaptive', { rtol: formatCompact(run?.speciesRtol ?? 1e-3), max: run?.speciesMaxIterations ?? 40, relax: formatCompact(run?.speciesRelaxation ?? 1) }))}</p>` : ''}
     ${isVelocityTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerVelocity'))}</p>` : ''}
     ${failedCaseCount > 0 ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerFailedCases', { count: failedCaseCount }))}</p>` : ''}
@@ -707,4 +806,95 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
         <br>${escapeHtml(ref.sourceLocation ?? '')} ${escapeHtml(ref.use)}</p>`).join('')}
       <p class="field-hint">${escapeHtml(t('acceptance.val.suppHint'))}</p>
     </details>` : ''}`;
+}
+
+export interface BlindCatalogDataset {
+  sourceId: string;
+  paper?: string;
+  title?: string;
+  doi?: string;
+  lab?: string;
+  furnace?: string;
+  specimens?: string | string[] | number;
+  material?: string;
+  fixture?: string;
+  gasBasis?: string;
+  tpHistory?: string;
+  measurementMethod?: string;
+  uncertainty?: string;
+  digitizedFlag?: boolean;
+  missingItems?: string | string[];
+  duplicateCheck?: string;
+  split?: string;
+  caseCount?: number;
+  cases?: unknown[];
+}
+
+export function normalizeBlindCatalog(raw: unknown): BlindCatalogDataset[] {
+  if (Array.isArray(raw)) return raw as BlindCatalogDataset[];
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj.datasets)) return obj.datasets as BlindCatalogDataset[];
+    if (Array.isArray(obj.catalog)) return obj.catalog as BlindCatalogDataset[];
+    if (Array.isArray(obj.items)) return obj.items as BlindCatalogDataset[];
+  }
+  return [];
+}
+
+function formatBlindField(value: unknown): string {
+  if (value == null) return '';
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) return value.map(formatBlindField).filter(Boolean).join(', ');
+  if (typeof value === 'object') {
+    return Object.entries(value as Record<string, unknown>)
+      .map(([k, v]) => `${k}: ${formatBlindField(v)}`)
+      .filter(Boolean)
+      .join('; ');
+  }
+  return '';
+}
+
+export function blindCatalogSummary(
+  datasets: BlindCatalogDataset[] | null | undefined,
+  state: 'idle' | 'loading' | 'loaded' | 'offline',
+): string {
+  if (state === 'loading') return `<p class="field-hint">${escapeHtml(t('acceptance.blind.loading'))}</p>`;
+  if (state === 'offline') return `<p class="field-hint">${escapeHtml(t('acceptance.blind.offline'))}</p>`;
+  if (state === 'idle') return '';
+  if (!datasets?.length) return `<p class="field-hint">${escapeHtml(t('acceptance.blind.empty'))}</p>`;
+  return `<p class="field-hint">${escapeHtml(t('acceptance.blind.count', { count: datasets.length }))}</p>
+    <div class="case-list">${datasets.map(ds => {
+      const id = formatBlindField(ds.sourceId) || '—';
+      const title = formatBlindField(ds.paper) || formatBlindField(ds.title);
+      const doi = formatBlindField(ds.doi);
+      const labFurnace = [formatBlindField(ds.lab), formatBlindField(ds.furnace)].filter(Boolean).join(' · ');
+      const matSpec = [formatBlindField(ds.material), formatBlindField(ds.specimens)].filter(Boolean).join(' · ');
+      const gasTp = [formatBlindField(ds.gasBasis), formatBlindField(ds.tpHistory)].filter(Boolean).join(' · ');
+      const methodParts = [
+        formatBlindField(ds.measurementMethod),
+        ds.digitizedFlag === true
+          ? t('acceptance.blind.digitizedYes')
+          : ds.digitizedFlag === false
+            ? t('acceptance.blind.digitizedNo')
+            : '',
+      ].filter(Boolean).join(' · ');
+      const dupSplit = [formatBlindField(ds.duplicateCheck), formatBlindField(ds.split) || 'blind'].filter(Boolean).join(' · ');
+      const caseCount = typeof ds.caseCount === 'number'
+        ? ds.caseCount
+        : Array.isArray(ds.cases)
+          ? ds.cases.length
+          : null;
+      return `<details class="case-row">
+        <summary><span>${escapeHtml(id)}${title ? ` · ${escapeHtml(title)}` : ''}</span><b>${escapeHtml(caseCount != null ? `${caseCount} · ${ds.split ?? 'blind'}` : (ds.split ?? 'blind'))}</b></summary>
+        ${doi ? `<p class="field-hint">DOI ${escapeHtml(doi)}</p>` : ''}
+        <dl class="audit-values">
+          ${labFurnace ? `<dt>${escapeHtml(t('acceptance.blind.dtLab'))}</dt><dd>${escapeHtml(labFurnace)}</dd>` : ''}
+          ${matSpec ? `<dt>${escapeHtml(t('acceptance.blind.dtMaterial'))}</dt><dd>${escapeHtml(matSpec)}</dd>` : ''}
+          ${gasTp ? `<dt>${escapeHtml(t('acceptance.blind.dtGasTp'))}</dt><dd>${escapeHtml(gasTp)}</dd>` : ''}
+          ${methodParts ? `<dt>${escapeHtml(t('acceptance.blind.dtMethod'))}</dt><dd>${escapeHtml(methodParts)}</dd>` : ''}
+          ${dupSplit ? `<dt>${escapeHtml(t('acceptance.blind.dtOverlap'))}</dt><dd>${escapeHtml(dupSplit)}</dd>` : ''}
+        </dl>
+      </details>`;
+    }).join('')}</div>`;
 }

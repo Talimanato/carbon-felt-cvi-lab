@@ -4,6 +4,9 @@ import {
   kineticsModelOptions,
   microstructureModelOptions,
   siteModelOptions,
+  substepConservationModeOptions,
+  textureDensityModelOptions,
+  thermalBoundaryModeOptions,
 } from './ui/acceptance';
 import { getLocale, t, type MessageKey } from './i18n.ts';
 
@@ -394,6 +397,10 @@ function solverControls(config: Config): string {
     <div class="study-actions">
       <label class="checkbox-inline"><input type="checkbox" name="textureDensityCoupling" ${config.textureDensityCoupling ? 'checked' : ''} /> <span data-i18n="solver.textureCoupling">${escapeHtml(t('solver.textureCoupling'))}</span></label>
     </div>
+    <label class="field"><span data-i18n="solver.textureModelLabel">${escapeHtml(t('solver.textureModelLabel'))}</span>
+      <select id="texture-density-model" name="textureDensityModel">${textureDensityModelOptions(config.textureDensityModel)}</select>
+    </label>
+    <p class="field-hint" id="texture-density-model-hint" data-i18n="solver.textureModelHint">${escapeHtml(t('solver.textureModelHint'))}</p>
     <label class="field"><span data-i18n="solver.microModelLabel">${escapeHtml(t('solver.microModelLabel'))}</span>
       <select id="microstructure-model" name="microstructureModel">${microstructureModelOptions(config.microstructureModel)}</select>
     </label>
@@ -401,6 +408,16 @@ function solverControls(config: Config): string {
       <select id="kinetics-model" name="kineticsModel">${kineticsModelOptions(config.kineticsModel)}</select>
     </label>
     <p class="field-hint" id="m3-physics-hint" data-i18n="solver.m3Hint">${escapeHtml(t('solver.m3Hint'))}</p>
+    <label class="field"><span data-i18n="solver.thermalBoundaryLabel">${escapeHtml(t('solver.thermalBoundaryLabel'))}</span>
+      <select id="thermal-boundary-mode" name="thermalBoundaryMode">${thermalBoundaryModeOptions(config.thermalBoundaryMode)}</select>
+    </label>
+    <label class="field"><span data-i18n="solver.substepConservationLabel">${escapeHtml(t('solver.substepConservationLabel'))}</span>
+      <select id="substep-conservation-mode" name="substepConservationMode">${substepConservationModeOptions(config.substepConservationMode)}</select>
+    </label>
+    <div class="study-actions">
+      <label class="checkbox-inline"><input id="molar-expansion-flow" type="checkbox" name="molarExpansionFlow" ${config.molarExpansionFlow ? 'checked' : ''} /> <span data-i18n="solver.molarExpansionLabel">${escapeHtml(t('solver.molarExpansionLabel'))}</span></label>
+    </div>
+    <p class="field-hint" id="m4-physics-hint" data-i18n="solver.m4Hint">${escapeHtml(t('solver.m4Hint'))}</p>
     <label class="field"><span data-i18n="solver.ethyleneSurfaceLabel">${escapeHtml(t('solver.ethyleneSurfaceLabel'))}</span>
       <select name="hydrogenSiteSaturation">${siteModelOptions(config.hydrogenSiteSaturation)}</select>
     </label>

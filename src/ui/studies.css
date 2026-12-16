@@ -50,6 +50,16 @@
 .score-cell[data-state=fail] strong, .study-stack .audit-warn, .study-stack tr.audit-warn th, .study-stack tr.audit-warn td { color: var(--warning); font-weight: 600; }
 .matrix-adaptive-settings { margin: 6px 0; }
 .matrix-adaptive-settings input[type="number"] { width: 6.5em; }
+.matrix-m4-options {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+.matrix-m4-options > summary { cursor: pointer; font-weight: 600; font-size: 12px; }
+.matrix-m4-body { display: grid; gap: 6px; margin-top: 8px; }
+.blind-catalog-box h3 { margin: 0 0 6px; }
 .case-row { border-block-start: 1px solid var(--line); }
 .case-row summary { min-height: 36px; font-variant-numeric: tabular-nums; }
 .case-row summary::before { content: '+'; font-size: 14px; color: var(--accent); }

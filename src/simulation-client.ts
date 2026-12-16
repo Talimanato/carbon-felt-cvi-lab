@@ -394,6 +394,13 @@ export async function cancelBackgroundJob(jobId: string): Promise<void> {
   if (!resp.ok) throw await parseApiError(resp, t('client.cancelJobFailed'));
 }
 
+function hasNonDefaultM4Options(config: Config): boolean {
+  return (config.thermalBoundaryMode ?? 'legacy') !== 'legacy'
+    || (config.substepConservationMode ?? 'legacy-frozen') !== 'legacy-frozen'
+    || (config.textureDensityModel ?? 'legacy') !== 'legacy'
+    || Boolean(config.molarExpansionFlow ?? false);
+}
+
 export function calculateWorker(
   config: Config,
   arrangement?: ArrangementObject[],
@@ -407,6 +414,9 @@ export function calculateWorker(
   }
   if ((config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy') {
     return Promise.reject(new Error(t('client.offline.m3')));
+  }
+  if (hasNonDefaultM4Options(config)) {
+    return Promise.reject(new Error(t('client.offline.m4')));
   }
   return new Promise((resolve, reject) => {
     const id = ++requestId;
@@ -579,6 +589,9 @@ export async function calculate(
   if (config.radiationMode === 'surface') throw new Error(t('client.offline.surfaceRad'));
   if (config.couplingMode === 'two-scale') throw new Error(t('client.offline.twoScale'));
   if (config.poreDiameterLogStd) throw new Error(t('client.offline.poreStd'));
+  if (hasNonDefaultM4Options(config)) {
+    throw new Error(t('client.offline.m4'));
+  }
   if (config.hydrogenSiteSaturation || config.textureDensityCoupling) throw new Error(t('client.offline.textureSite'));
   if (config.surfaceActivationScale !== 1 || config.hydrogenInhibitionScale !== 1) {
     throw new Error(t('client.offline.activationInhib'));

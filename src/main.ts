@@ -90,9 +90,15 @@ import {
   parseKineticsModel,
   parseMicrostructureModel,
   parseSiteModel,
+  parseSubstepConservationMode,
+  parseTextureDensityModel,
+  parseThermalBoundaryMode,
   siteModelOptions,
   speciesConvergenceShortStatus,
   speciesRelaxationOnModeSwitch,
+  substepConservationModeOptions,
+  textureDensityModelOptions,
+  thermalBoundaryModeOptions,
 } from './ui/acceptance';
 import { FurnaceCampaign } from './ui/furnace-campaign';
 import { FieldProbe } from './ui/field-probe';
@@ -401,6 +407,18 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
   if (kineticsSel?.value) {
     config.kineticsModel = parseKineticsModel(kineticsSel.value);
   }
+  const thermalSel = form.elements.namedItem('thermalBoundaryMode') as HTMLSelectElement | null;
+  if (thermalSel?.value) {
+    config.thermalBoundaryMode = parseThermalBoundaryMode(thermalSel.value);
+  }
+  const substepSel = form.elements.namedItem('substepConservationMode') as HTMLSelectElement | null;
+  if (substepSel?.value) {
+    config.substepConservationMode = parseSubstepConservationMode(substepSel.value);
+  }
+  const texModelSel = form.elements.namedItem('textureDensityModel') as HTMLSelectElement | null;
+  if (texModelSel?.value) {
+    config.textureDensityModel = parseTextureDensityModel(texModelSel.value);
+  }
   config.schedule = readSchedule(element('#process-segments'));
   config.feltMesh = storedConfig.feltMesh;
   config.sensorPoints = sensorPoints;
@@ -552,6 +570,10 @@ function updateFieldAvailability(config: Config): void {
     if (siteSel && siteSel.value !== 'false') siteSel.value = 'false';
   }
   setFieldEnabled(form, 'hydrogenSiteSaturation', !hasM3Kinetics);
+  if (!config.textureDensityCoupling) {
+    const texModelSel = form.elements.namedItem('textureDensityModel') as HTMLSelectElement | null;
+    if (texModelSel && texModelSel.value !== 'legacy') texModelSel.value = 'legacy';
+  }
   const fiberHint = document.querySelector<HTMLElement>('#fiber-orientation-hint');
   if (fiberHint) {
     fiberHint.textContent = config.microstructureModel !== 'legacy'
@@ -737,6 +759,8 @@ function updateLabels(config: Config): void {
     || config.hydrogenSiteSaturation || config.textureDensityCoupling
     || config.inletControlMode === 'velocity'
     || config.microstructureModel !== 'legacy' || config.kineticsModel !== 'legacy'
+    || config.thermalBoundaryMode !== 'legacy' || config.substepConservationMode !== 'legacy-frozen'
+    || config.textureDensityModel !== 'legacy' || config.molarExpansionFlow
     || [config.diffusivityAxial, config.diffusivityRadial, config.permeabilityRadial, config.permeabilityAxial].some(factor => factor !== 1);
   const inWindow = config.schedule.length === 0 && !customPhysics && config.gas === 'methane' && config.heatingMode === 'resistance'
     && config.temperature >= 1070 && config.temperature <= 1100 && config.pressure >= 20 && config.pressure <= 30
@@ -1534,13 +1558,38 @@ function onFormChanged(ev?: Event): void {
   }
   if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'hydrogenSiteSaturation') {
     if (ev.target.value !== 'false') {
-      const kineticsSel = element<HTMLFormElement>('#config-form').elements.namedItem('kineticsModel') as HTMLSelectElement | null;
+      const form = element<HTMLFormElement>('#config-form');
+      const kineticsSel = form.elements.namedItem('kineticsModel') as HTMLSelectElement | null;
       if (kineticsSel) kineticsSel.value = 'legacy';
+      const texModelSel = form.elements.namedItem('textureDensityModel') as HTMLSelectElement | null;
+      if (texModelSel && texModelSel.value !== 'legacy') texModelSel.value = 'legacy';
+      const texCb = form.elements.namedItem('textureDensityCoupling') as HTMLInputElement | null;
+      if (texCb && texCb.checked) texCb.checked = false;
+    }
+  }
+  if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'textureDensityModel') {
+    if (ev.target.value !== 'legacy') {
+      const form = element<HTMLFormElement>('#config-form');
+      const texCb = form.elements.namedItem('textureDensityCoupling') as HTMLInputElement | null;
+      if (texCb) texCb.checked = true;
+      const siteSel = form.elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
+      if (siteSel && siteSel.value !== 'false') siteSel.value = 'false';
+    }
+  }
+  if (ev?.target instanceof HTMLInputElement && ev.target.name === 'textureDensityCoupling') {
+    const form = element<HTMLFormElement>('#config-form');
+    if (!ev.target.checked) {
+      const texModelSel = form.elements.namedItem('textureDensityModel') as HTMLSelectElement | null;
+      if (texModelSel && texModelSel.value !== 'legacy') texModelSel.value = 'legacy';
+    } else {
+      const siteSel = form.elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
+      if (siteSel && siteSel.value !== 'false') siteSel.value = 'false';
     }
   }
   if ((ev?.target instanceof HTMLInputElement || ev?.target instanceof HTMLSelectElement) && ['kineticScale', 'surfaceActivationScale',
     'hydrogenInhibitionScale', 'diffusivityAxial', 'poreDiameterLogStd', 'pyrocarbonDensity',
-    'textureDensityCoupling', 'hydrogenSiteSaturation', 'microstructureModel', 'kineticsModel', 'fiberOrientation'].includes(ev.target.name)) {
+    'textureDensityCoupling', 'hydrogenSiteSaturation', 'microstructureModel', 'kineticsModel', 'fiberOrientation',
+    'thermalBoundaryMode', 'substepConservationMode', 'textureDensityModel', 'molarExpansionFlow'].includes(ev.target.name)) {
     const provenance = element<HTMLFormElement>('#config-form').elements.namedItem('kineticScaleSource') as HTMLInputElement | null;
     if (provenance) {
       provenance.value = 'manual';
@@ -3305,6 +3354,24 @@ function refreshLocaleUi(): void {
     const val = parseSiteModel(siteSel.value);
     siteSel.innerHTML = siteModelOptions(val);
     siteSel.value = String(val);
+  }
+  const thermalSel = document.querySelector<HTMLSelectElement>('#thermal-boundary-mode');
+  if (thermalSel) {
+    const val = parseThermalBoundaryMode(thermalSel.value);
+    thermalSel.innerHTML = thermalBoundaryModeOptions(val);
+    thermalSel.value = val;
+  }
+  const substepSel = document.querySelector<HTMLSelectElement>('#substep-conservation-mode');
+  if (substepSel) {
+    const val = parseSubstepConservationMode(substepSel.value);
+    substepSel.innerHTML = substepConservationModeOptions(val);
+    substepSel.value = val;
+  }
+  const texModelSel = document.querySelector<HTMLSelectElement>('#texture-density-model');
+  if (texModelSel) {
+    const val = parseTextureDensityModel(texModelSel.value);
+    texModelSel.innerHTML = textureDensityModelOptions(val);
+    texModelSel.value = val;
   }
   updateRunLocationLabels();
 
