@@ -1,6 +1,9 @@
 import type { ArrangementObject } from '../arrangement';
 import { meshStudyTable, type MeshStudy } from './mesh-study.ts';
 import type {
+  BlindCatalogResponse,
+  BlindPresetMetadata,
+  BlindValidationRunResponse,
   FiberOrientation,
   KineticsModel,
   MicrostructureModel,
@@ -12,7 +15,12 @@ import type {
   TextureDensityModel,
   ThermalBoundaryMode,
 } from '../model';
-import { calculateBackgroundStudy, requestStudy } from '../simulation-client';
+import {
+  calculateBackgroundStudy,
+  fetchBlindCatalog,
+  requestStudy,
+  runBlindValidation,
+} from '../simulation-client';
 import { downloadJson, escapeHtml } from './dom';
 import { ProductionPanels } from './production-panels';
 import { runHistory } from './run-history';
@@ -20,14 +28,20 @@ import { getLocale, t, type MessageKey } from '../i18n.ts';
 import {
   auditSummary,
   blindCatalogSummary,
+  blindGapLedgerHtml,
+  blindValidationResultsHtml,
   boundaryAuditSummary,
+  datasetHasDomainBoundary,
+  datasetPrecursorGas,
   fiberOrientationOptions,
+  formatBoundaryWarnings,
+  isPresetPropaneCompatible,
   isSpeciesConvergenceFailed,
   isSpeciesStepFailed,
   kineticsModelOptions,
   liBoundaries,
   microstructureModelOptions,
-  normalizeBlindCatalog,
+  normalizeBlindCatalogResponse,
   parseFiberOrientation,
   parseKineticsModel,
   parseMicrostructureModel,
@@ -166,7 +180,7 @@ function diagnosticCurves(sim: Simulation | null): string {
   const boundaryAudit = sim?.diagnostics?.boundaryAudit ?? null;
   if (!hasResiduals && !speciesSteps.length && !boundaryAudit) return '';
   const hasSpeciesFailure = speciesSteps.some(isSpeciesStepFailed);
-  const hasBoundaryWarnings = Boolean(boundaryAudit?.warnings?.length);
+  const hasBoundaryWarnings = formatBoundaryWarnings(boundaryAudit).length > 0;
   const carbonRows = sim?.diagnostics?.carbonBalance ?? [];
   const hasInstCarbon = carbonRows.some(row => row.instantaneousImbalancePct != null);
   return `<details${hasSpeciesFailure || hasBoundaryWarnings ? ' open' : ''}><summary>${escapeHtml(t('studies.diag.summary'))}</summary>
@@ -259,7 +273,20 @@ export class StudiesPanel {
   private validationSpeciesRelaxation = 1;
   private validationRunning = false;
   private blindCatalog?: BlindCatalogDataset[];
+  private blindCatalogMeta?: BlindCatalogResponse;
+  private blindPresets: BlindPresetMetadata[] = [];
   private blindCatalogState: 'idle' | 'loading' | 'loaded' | 'offline' = 'idle';
+  private blindSelectedDatasets = new Set<string>();
+  private blindSelectedPresets = new Set<string>();
+  private blindSelectionInitialized = false;
+  private blindGrid: 'fast' | 'standard' = 'fast';
+  private blindRunning = false;
+  private blindController?: AbortController;
+  private blindResult?: BlindValidationRunResponse;
+  private blindStatusKey?: MessageKey;
+  private blindStatusParams?: Record<string, string | number>;
+  private blindRawStatus = '';
+  private localeRefreshGen = 0;
   private uncertainty?: Uncertainty;
   private timeStudy?: TimeStudy;
   private messageKey?: MessageKey;
@@ -275,6 +302,316 @@ export class StudiesPanel {
     if (this.messageKey) return t(this.messageKey, this.messageParams);
     if (this.rawMessage) return this.rawMessage;
     return allowed ? '' : t('studies.panel.needOnline');
+  }
+
+  private currentBlindStatus(): string {
+    if (this.blindStatusKey) {
+      const params = this.blindStatusParams ? { ...this.blindStatusParams } : undefined;
+      if (params && (params.grid === 'fast' || params.grid === 'standard')) {
+        params.grid = params.grid === 'standard' ? t('studies.panel.gridStandard') : t('studies.panel.gridFast');
+      }
+      return t(this.blindStatusKey, params);
+    }
+    return this.blindRawStatus;
+  }
+
+  private isOfflineFile(): boolean {
+    return typeof window !== 'undefined' && window.location.protocol === 'file:';
+  }
+
+  private computeBlindSelectionState() {
+    const datasets = this.blindCatalog ?? [];
+    const presets = this.blindPresets;
+    const selectedDatasets = datasets.filter(ds => this.blindSelectedDatasets.has(ds.sourceId));
+    const hasMethane = selectedDatasets.some(ds => datasetPrecursorGas(ds) === 'methane');
+    const hasPropane = selectedDatasets.some(ds => datasetPrecursorGas(ds) === 'propane');
+    const onlyPropaneSelected = hasPropane && !hasMethane;
+    const mixedGasSelected = hasPropane && hasMethane;
+    if (onlyPropaneSelected) {
+      for (const preset of presets) {
+        if (!isPresetPropaneCompatible(preset)) {
+          this.blindSelectedPresets.delete(preset.id);
+        }
+      }
+    }
+    const effectiveSelectedPresets = presets.filter(
+      p => this.blindSelectedPresets.has(p.id) && (!onlyPropaneSelected || isPresetPropaneCompatible(p)),
+    );
+    const offline = this.isOfflineFile() || this.blindCatalogState === 'offline';
+    const canRun = !this.blindRunning
+      && !offline
+      && this.blindCatalogState === 'loaded'
+      && selectedDatasets.length > 0
+      && effectiveSelectedPresets.length > 0;
+    return {
+      datasets,
+      presets,
+      selectedDatasets,
+      onlyPropaneSelected,
+      mixedGasSelected,
+      effectiveSelectedPresets,
+      offline,
+      canRun,
+    };
+  }
+
+  private renderBlindSectionInner(): string {
+    const state = this.computeBlindSelectionState();
+    const datasetListHtml = state.datasets.length
+      ? `<div class="blind-group">
+          <div class="blind-group-head">
+            <span>${escapeHtml(t('acceptance.blind.datasetsHeading'))}</span>
+            <span class="blind-group-actions">
+              <button type="button" class="text-button" id="blind-select-all" ${this.blindRunning ? 'disabled' : ''}>${escapeHtml(t('acceptance.blind.selectAll'))}</button>
+              <button type="button" class="text-button" id="blind-clear-all" ${this.blindRunning ? 'disabled' : ''}>${escapeHtml(t('acceptance.blind.clearAll'))}</button>
+            </span>
+          </div>
+          <div id="blind-dataset-list" class="blind-check-grid">${state.datasets.map(ds => {
+            const checked = this.blindSelectedDatasets.has(ds.sourceId);
+            const gas = datasetPrecursorGas(ds);
+            const gasLabel = gas === 'propane' ? 'C₃H₈' : 'CH₄';
+            const caseCount = typeof ds.caseCount === 'number'
+              ? ds.caseCount
+              : Array.isArray(ds.cases)
+                ? ds.cases.length
+                : null;
+            const hasBoundary = datasetHasDomainBoundary(ds);
+            return `<label class="blind-check-item">
+              <input type="checkbox" name="blind-dataset" value="${escapeHtml(ds.sourceId)}" ${checked ? 'checked' : ''} ${this.blindRunning ? 'disabled' : ''}>
+              <span class="blind-check-label">
+                <strong>${escapeHtml(ds.sourceId)}</strong>
+                <span class="blind-gas-pill blind-gas-${gas}">${gasLabel}</span>
+                ${caseCount != null ? `<span class="blind-meta-pill">${escapeHtml(t('acceptance.blind.casePill', { count: caseCount }))}</span>` : ''}
+                ${typeof ds.spatialReadingCount === 'number' && ds.spatialReadingCount > 0 ? `<span class="blind-meta-pill">${escapeHtml(t('acceptance.blind.spatialPill', { count: ds.spatialReadingCount }))}</span>` : ''}
+                ${hasBoundary ? `<span class="blind-meta-pill blind-boundary-pill">${escapeHtml(t('acceptance.blind.domainBoundaryPill'))}</span>` : ''}
+              </span>
+            </label>`;
+          }).join('')}</div>
+        </div>`
+      : '';
+
+    const presetListHtml = state.presets.length
+      ? `<div class="blind-group">
+          <div class="blind-group-head"><span>${escapeHtml(t('acceptance.blind.presetsHeading'))}</span></div>
+          <div id="blind-preset-list" class="blind-check-grid">${state.presets.map(preset => {
+            const propaneCompat = isPresetPropaneCompatible(preset);
+            const disabledForPropane = state.onlyPropaneSelected && !propaneCompat;
+            const checked = !disabledForPropane && this.blindSelectedPresets.has(preset.id);
+            const titleAttr = !propaneCompat ? ` title="${escapeHtml(t('acceptance.blind.ch4OnlyTooltip'))}"` : '';
+            return `<label class="blind-check-item${disabledForPropane ? ' is-disabled' : ''}"${titleAttr}>
+              <input type="checkbox" name="blind-preset" value="${escapeHtml(preset.id)}" ${checked ? 'checked' : ''} ${this.blindRunning || disabledForPropane ? 'disabled' : ''}>
+              <span class="blind-check-label">
+                <span>${escapeHtml(preset.label || preset.id)}</span>
+                ${!propaneCompat ? `<span class="blind-gas-pill blind-gas-ch4-only">${escapeHtml(t('acceptance.blind.ch4OnlyPill'))}</span>` : ''}
+              </span>
+            </label>`;
+          }).join('')}</div>
+        </div>`
+      : '';
+
+    const propaneHintHtml = state.onlyPropaneSelected
+      ? `<p id="blind-propane-hint" class="field-hint">${escapeHtml(t('acceptance.blind.propaneOnlyHint'))}</p>`
+      : state.mixedGasSelected
+        ? `<p id="blind-propane-hint" class="field-hint">${escapeHtml(t('acceptance.blind.mixedGasHint'))}</p>`
+        : '';
+
+    const statusText = this.currentBlindStatus();
+
+    return `<h3>${escapeHtml(t('acceptance.blind.title'))}</h3>
+      <div class="blind-governance-banner" role="note">${escapeHtml(t('acceptance.blind.governanceBanner'))}</div>
+      ${blindGapLedgerHtml(this.blindCatalogMeta?.gapLedger)}
+      <p class="field-hint">${escapeHtml(this.blindCatalogMeta?.note || t('acceptance.blind.hint'))}</p>
+      <div id="blind-runner-controls" class="blind-runner-controls">
+        ${state.offline ? `<p class="audit-warn blind-offline-banner">${escapeHtml(t('acceptance.blind.offlineRunner'))}</p>` : ''}
+        ${datasetListHtml}
+        ${presetListHtml}
+        ${propaneHintHtml}
+        <label class="toolbar-select">${escapeHtml(t('acceptance.blind.gridLabel'))}
+          <select id="blind-grid" ${this.blindRunning || state.offline ? 'disabled' : ''}>
+            <option value="fast" ${this.blindGrid === 'fast' ? 'selected' : ''}>${escapeHtml(t('acceptance.blind.gridFastOpt'))}</option>
+            <option value="standard" ${this.blindGrid === 'standard' ? 'selected' : ''}>${escapeHtml(t('acceptance.blind.gridStandardOpt'))}</option>
+          </select>
+        </label>
+        <p class="field-hint">${escapeHtml(t('acceptance.blind.gridHint'))}</p>
+        <div class="study-actions">
+          <button type="button" class="button" id="blind-run" ${state.canRun ? '' : 'disabled'}>${escapeHtml(this.blindRunning ? t('acceptance.blind.runningBtn') : t('acceptance.blind.runBtn'))}</button>
+          <button type="button" class="button cancel-action" id="blind-cancel" ${this.blindRunning ? '' : 'hidden'}>${escapeHtml(t('acceptance.blind.abortBtn'))}</button>
+          <button type="button" class="text-button" id="blind-export" ${this.blindResult ? '' : 'hidden'}>${escapeHtml(t('acceptance.blind.exportBtn'))}</button>
+          <button type="button" class="text-button" id="blind-catalog-load" ${this.blindCatalogState === 'loading' || this.blindRunning ? 'disabled' : ''}>${escapeHtml(t(this.blindCatalogState === 'loaded' ? 'acceptance.blind.refreshBtn' : 'acceptance.blind.loadBtn'))}</button>
+        </div>
+        <p id="blind-status" class="field-hint" role="status">${escapeHtml(statusText)}</p>
+      </div>
+      <div id="blind-results-output">${blindValidationResultsHtml(this.blindResult, this.blindCatalog)}</div>
+      <div id="blind-catalog-output">${blindCatalogSummary(this.blindCatalog, this.blindCatalogState)}</div>`;
+  }
+
+  private syncBlindSectionDom(host: HTMLElement | null): void {
+    const section = (host?.isConnected ? host.querySelector<HTMLElement>('#blind-catalog-section') : null)
+      ?? (typeof document !== 'undefined' ? document.querySelector<HTMLElement>('#blind-catalog-section') : null);
+    if (!section) return;
+    const openStates = [...section.querySelectorAll<HTMLDetailsElement>('details')].map(d => d.open);
+    section.innerHTML = this.renderBlindSectionInner();
+    const nextDetails = [...section.querySelectorAll<HTMLDetailsElement>('details')];
+    if (openStates.length === nextDetails.length) {
+      openStates.forEach((isOpen, idx) => { nextDetails[idx].open = isOpen; });
+    }
+    this.bindBlindSection(section);
+  }
+
+  private bindBlindSection(section: HTMLElement): void {
+    section.querySelector<HTMLButtonElement>('#blind-select-all')?.addEventListener('click', () => {
+      if (this.blindRunning) return;
+      for (const ds of this.blindCatalog ?? []) this.blindSelectedDatasets.add(ds.sourceId);
+      if (this.blindSelectedPresets.size === 0) {
+        for (const p of this.blindPresets) this.blindSelectedPresets.add(p.id);
+      }
+      this.syncBlindSectionDom(section.parentElement);
+    });
+    section.querySelector<HTMLButtonElement>('#blind-clear-all')?.addEventListener('click', () => {
+      if (this.blindRunning) return;
+      this.blindSelectedDatasets.clear();
+      this.syncBlindSectionDom(section.parentElement);
+    });
+    section.querySelectorAll<HTMLInputElement>('input[name="blind-dataset"]').forEach(cb => {
+      cb.addEventListener('change', () => {
+        if (cb.checked) this.blindSelectedDatasets.add(cb.value);
+        else this.blindSelectedDatasets.delete(cb.value);
+        this.syncBlindSectionDom(section.parentElement);
+      });
+    });
+    section.querySelectorAll<HTMLInputElement>('input[name="blind-preset"]').forEach(cb => {
+      cb.addEventListener('change', () => {
+        if (cb.checked) this.blindSelectedPresets.add(cb.value);
+        else this.blindSelectedPresets.delete(cb.value);
+        const runBtn = section.querySelector<HTMLButtonElement>('#blind-run');
+        if (runBtn) runBtn.disabled = !this.computeBlindSelectionState().canRun;
+      });
+    });
+    section.querySelector<HTMLSelectElement>('#blind-grid')?.addEventListener('change', event => {
+      const val = (event.currentTarget as HTMLSelectElement).value;
+      this.blindGrid = val === 'standard' ? 'standard' : 'fast';
+    });
+    section.querySelector<HTMLButtonElement>('#blind-catalog-load')?.addEventListener('click', () => {
+      if (this.blindCatalogState === 'loading' || this.blindRunning) return;
+      void (async () => {
+        this.blindCatalogState = 'loading';
+        this.syncBlindSectionDom(section.parentElement);
+        await this.loadBlindCatalog();
+        this.syncBlindSectionDom(section.parentElement);
+      })();
+    });
+    section.querySelector<HTMLButtonElement>('#blind-cancel')?.addEventListener('click', () => {
+      this.blindController?.abort();
+    });
+    section.querySelector<HTMLButtonElement>('#blind-export')?.addEventListener('click', () => {
+      if (!this.blindResult) return;
+      const gridTag = this.blindResult.gridResolution || this.blindGrid;
+      downloadJson(`cvi-blind-validation-${gridTag}-${new Date().toISOString().slice(0, 10)}.json`, this.blindResult);
+    });
+    section.querySelector<HTMLButtonElement>('#blind-run')?.addEventListener('click', () => {
+      if (this.blindRunning) return;
+      const sel = this.computeBlindSelectionState();
+      if (!sel.canRun) {
+        this.blindStatusKey = 'acceptance.blind.statusSelectPrompt';
+        this.blindStatusParams = undefined;
+        this.blindRawStatus = '';
+        this.syncBlindSectionDom(section.parentElement);
+        return;
+      }
+      const datasetIds = sel.selectedDatasets.map(d => d.sourceId);
+      const modelPresets = sel.effectiveSelectedPresets.map(p => p.id);
+      const grid = this.blindGrid;
+      const controller = new AbortController();
+      this.blindController = controller;
+      this.blindRunning = true;
+      this.blindStatusKey = 'acceptance.blind.statusRunning';
+      this.blindStatusParams = {
+        datasets: datasetIds.length,
+        presets: modelPresets.length,
+        grid,
+      };
+      this.blindRawStatus = '';
+      this.syncBlindSectionDom(section.parentElement);
+      void (async () => {
+        try {
+          const res = await runBlindValidation({ datasetIds, modelPresets, grid }, controller.signal);
+          this.blindResult = res;
+          this.blindStatusKey = 'acceptance.blind.statusDone';
+          this.blindStatusParams = { sec: Number(res.elapsedSec ?? 0).toFixed(2) };
+          this.blindRawStatus = '';
+        } catch (err) {
+          if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+            this.blindStatusKey = 'acceptance.blind.statusAborted';
+            this.blindStatusParams = undefined;
+            this.blindRawStatus = '';
+          } else {
+            this.blindStatusKey = undefined;
+            this.blindStatusParams = undefined;
+            this.blindRawStatus = err instanceof Error ? err.message : String(err);
+          }
+        } finally {
+          this.blindRunning = false;
+          this.blindController = undefined;
+          this.syncBlindSectionDom(section.parentElement);
+        }
+      })();
+    });
+  }
+
+  async refreshLocaleCatalogs(host: HTMLElement | null): Promise<void> {
+    if (this.isOfflineFile()) return;
+    const gen = ++this.localeRefreshGen;
+    const shouldRefreshBench = Boolean(this.catalog);
+    const shouldRefreshBlind = this.blindCatalogState === 'loaded';
+    if (!shouldRefreshBench && !shouldRefreshBlind) return;
+
+    const [benchRes, blindRes] = await Promise.allSettled([
+      shouldRefreshBench ? requestStudy<Matrix>('/api/validation/benchmarks') : Promise.resolve(undefined),
+      shouldRefreshBlind ? fetchBlindCatalog() : Promise.resolve(undefined),
+    ]);
+    if (gen !== this.localeRefreshGen) return;
+
+    if (benchRes.status === 'fulfilled' && benchRes.value) {
+      const fresh = benchRes.value;
+      this.catalog = fresh;
+      if (this.validation) {
+        const freshById = new Map(fresh.quantitativeCases.map(c => [c.id, c]));
+        this.validation.quantitativeCases = this.validation.quantitativeCases.map(row => {
+          const match = freshById.get(row.id);
+          return match ? { ...row, knownGap: match.knownGap } : row;
+        });
+        if (fresh.li2008Source) {
+          this.validation.li2008Source = fresh.li2008Source;
+          if (this.validation.li2008Transfer?.source) {
+            this.validation.li2008Transfer = {
+              ...this.validation.li2008Transfer,
+              source: { ...this.validation.li2008Transfer.source, knownGap: fresh.li2008Source.knownGap },
+            };
+          }
+        }
+        if (fresh.contextualPapers) {
+          this.validation.contextualPapers = fresh.contextualPapers;
+        }
+      }
+      const liveMatrix = (host?.isConnected ? host.querySelector<HTMLElement>('#matrix-output') : null)
+        ?? (typeof document !== 'undefined' ? document.querySelector<HTMLElement>('#matrix-output') : null);
+      if (liveMatrix && this.catalog) {
+        const openStates = [...liveMatrix.querySelectorAll<HTMLDetailsElement>('details')].map(d => d.open);
+        liveMatrix.innerHTML = validationTable(this.catalog, this.validation, this.validationGrid);
+        const nextDetails = [...liveMatrix.querySelectorAll<HTMLDetailsElement>('details')];
+        if (openStates.length === nextDetails.length) {
+          openStates.forEach((isOpen, idx) => { nextDetails[idx].open = isOpen; });
+        }
+      }
+    }
+
+    if (blindRes.status === 'fulfilled' && blindRes.value) {
+      const normalized = normalizeBlindCatalogResponse(blindRes.value);
+      this.blindCatalogMeta = normalized;
+      this.blindCatalog = normalized.datasets;
+      this.blindPresets = normalized.frozenModelPresets ?? [];
+      this.syncBlindSectionDom(host);
+    }
   }
 
   render(host: HTMLElement, sim: Simulation | null, arrangement: ArrangementObject[] | null): void {
@@ -393,12 +730,7 @@ export class StudiesPanel {
         </div><div id="matrix-output">${this.catalog ? validationTable(this.catalog, this.validation, this.validationGrid) : ''}</div>
         <button type="button" class="text-button" id="matrix-export" ${this.validation ? '' : 'hidden'}>${escapeHtml(t('studies.panel.exportBench'))}</button></section>
       <section class="blind-catalog-box" id="blind-catalog-section">
-        <h3>${escapeHtml(t('acceptance.blind.title'))}</h3>
-        <p class="field-hint">${escapeHtml(t('acceptance.blind.hint'))}</p>
-        <div class="study-actions">
-          <button type="button" class="text-button" id="blind-catalog-load">${escapeHtml(t(this.blindCatalogState === 'loaded' ? 'acceptance.blind.refreshBtn' : 'acceptance.blind.loadBtn'))}</button>
-        </div>
-        <div id="blind-catalog-output">${blindCatalogSummary(this.blindCatalog, this.blindCatalogState)}</div>
+        ${this.renderBlindSectionInner()}
       </section>
       ${diagnosticCurves(sim)}
       ${sim?.diagnostics?.preformProfiles?.length ? `<details><summary>${escapeHtml(t('studies.panel.preformSummary'))}</summary>
@@ -517,26 +849,16 @@ export class StudiesPanel {
       const output = currentHost('#matrix-output');
       if (output && catalog) output.innerHTML = validationTable(catalog, this.validation, this.validationGrid);
     });
-    const syncBlindCatalogDom = () => {
-      const out = currentHost('#blind-catalog-output');
-      if (out) out.innerHTML = blindCatalogSummary(this.blindCatalog, this.blindCatalogState);
-      const btn = currentHost('#blind-catalog-load');
-      if (btn) {
-        btn.textContent = t(this.blindCatalogState === 'loaded' ? 'acceptance.blind.refreshBtn' : 'acceptance.blind.loadBtn');
-        btn.toggleAttribute('disabled', this.blindCatalogState === 'loading');
-      }
-    };
-    const refreshBlindCatalog = async () => {
-      if (this.blindCatalogState === 'loading') return;
-      this.blindCatalogState = 'loading';
-      syncBlindCatalogDom();
-      await this.loadBlindCatalog();
-      syncBlindCatalogDom();
-    };
-    if (this.blindCatalogState === 'idle') void refreshBlindCatalog();
-    currentHost('#blind-catalog-load')?.addEventListener('click', () => {
-      void refreshBlindCatalog();
-    });
+    const blindSection = currentHost('#blind-catalog-section');
+    if (blindSection) this.bindBlindSection(blindSection);
+    if (this.blindCatalogState === 'idle') {
+      void (async () => {
+        this.blindCatalogState = 'loading';
+        this.syncBlindSectionDom(host);
+        await this.loadBlindCatalog();
+        this.syncBlindSectionDom(host);
+      })();
+    }
     currentHost('#matrix-export')?.addEventListener('click', () => {
       if (!this.validation) return;
       const data = { gridResolution: this.validationGrid, macroSteps: 4, ...this.validation };
@@ -853,18 +1175,40 @@ export class StudiesPanel {
   }
 
   private async loadBlindCatalog(): Promise<BlindCatalogDataset[] | undefined> {
-    if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    if (this.isOfflineFile()) {
       this.blindCatalog = undefined;
+      this.blindCatalogMeta = undefined;
+      this.blindPresets = [];
       this.blindCatalogState = 'offline';
       return undefined;
     }
     try {
-      const raw = await requestStudy<unknown>('/api/validation/blind-catalog');
-      this.blindCatalog = normalizeBlindCatalog(raw);
+      // GET /api/validation/blind-catalog via fetchBlindCatalog()
+      const raw = await fetchBlindCatalog();
+      const normalized = normalizeBlindCatalogResponse(raw);
+      this.blindCatalogMeta = normalized;
+      this.blindCatalog = normalized.datasets;
+      this.blindPresets = normalized.frozenModelPresets ?? [];
       this.blindCatalogState = 'loaded';
+      if (!this.blindSelectionInitialized) {
+        this.blindSelectedDatasets = new Set(normalized.datasets.map(d => d.sourceId));
+        this.blindSelectedPresets = new Set(this.blindPresets.map(p => p.id));
+        this.blindSelectionInitialized = true;
+      } else {
+        const validDatasetIds = new Set(normalized.datasets.map(d => d.sourceId));
+        const validPresetIds = new Set(this.blindPresets.map(p => p.id));
+        for (const id of [...this.blindSelectedDatasets]) {
+          if (!validDatasetIds.has(id)) this.blindSelectedDatasets.delete(id);
+        }
+        for (const id of [...this.blindSelectedPresets]) {
+          if (!validPresetIds.has(id)) this.blindSelectedPresets.delete(id);
+        }
+      }
       return this.blindCatalog;
     } catch {
       this.blindCatalog = undefined;
+      this.blindCatalogMeta = undefined;
+      this.blindPresets = [];
       this.blindCatalogState = 'offline';
       return undefined;
     }

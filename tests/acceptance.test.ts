@@ -18,12 +18,22 @@ import {
   RECOMMENDED_INLET_VELOCITY_MS,
   auditSummary,
   blindCatalogSummary,
+  blindGapLedgerHtml,
+  blindValidationResultsHtml,
   boundaryAuditSummary,
+  datasetHasDomainBoundary,
+  datasetPrecursorGas,
   fiberOrientationOptions,
+  formatBoundaryWarnings,
+  formatSolverWarnings,
+  formatValidationAccuracy,
+  formatValidationIssues,
   inletVelocityOnModeSwitch,
+  isPresetPropaneCompatible,
   kineticsModelOptions,
   microstructureModelOptions,
   normalizeBlindCatalog,
+  normalizeBlindCatalogResponse,
   parseFiberOrientation,
   parseKineticsModel,
   parseMicrostructureModel,
@@ -42,6 +52,11 @@ import {
   type Matrix,
 } from '../src/ui/acceptance.ts';
 import { generateEngineeringReportHtml } from '../src/ui/report.ts';
+import {
+  auditCampaignDraft,
+  renderCampaignFitSummary,
+  renderCampaignPreflightHtml,
+} from '../src/ui/campaign-audit.ts';
 
 before(() => setLocale('zh-CN'));
 after(() => setLocale('en'));
@@ -1417,4 +1432,269 @@ test('M4 UI controls, deadlock-free texture coupling, studies API wiring, blind 
 
   assert.ok(client.includes("hasNonDefaultM4Options(config)"));
   assert.ok(client.includes("t('client.offline.m4')"));
+});
+
+test('M5 blindValidationResultsHtml handles M4 legacy shapes, M5 displaySummary/displayCases, propane skipped rows, and zero score-cell/Pass', () => {
+  const catalog = normalizeBlindCatalogResponse({
+    split: 'blind',
+    scored: false,
+    frozenParameters: true,
+    zeroFitting: true,
+    frozenModelPresets: [
+      { id: 'legacy', label: 'Legacy', microstructureModel: 'legacy', kineticsModel: 'legacy', supportedGases: ['methane', 'propane'] },
+      { id: 'm3-lh-pathway', label: 'M3 Pathway', microstructureModel: 'ts-bosanquet', kineticsModel: 'm3-lh-pathway', supportedGases: ['methane'] },
+    ],
+    datasets: [
+      { sourceId: 'jeong2019-kicet', precursorGas: 'methane', substrate: '2.5D PAN felt', caseCount: 2, split: 'blind' },
+      { sourceId: 'park1994-krict-propane', precursorGas: 'propane', substrate: 'Carbon felt', caseCount: 8, split: 'blind', missingItems: ['reactor wall profile'] },
+      { sourceId: 'benzinger1998-1999-part23', precursorGas: 'methane', substrate: 'Al2O3 ceramic foam (domain-boundary)', caseCount: 10, split: 'blind' },
+    ],
+    gapLedger: {
+      cumulativeCases: 45,
+      independentLabCases: 35,
+      fibrousIndependentCases: 33,
+      cumulativeSpatialReadings: 125,
+      fibrousSpatialReadings: 80,
+      propaneCases: 15,
+      targets: [
+        { id: 'cases', required: 30, achieved: 45, status: 'met', detail: '45 >= 30' },
+        { id: 'multi_layer_furnace', required: 3, achieved: 0, status: 'open', detail: 'Needs multi-layer industrial data' },
+        { id: 'large_tube', required: 3, achieved: 0, status: 'open', detail: 'Needs large-tube data' },
+        { id: 'industrial_blind', required: 10, achieved: 0, status: 'open', detail: 'Needs 10 industrial blind runs' },
+      ],
+    },
+  });
+
+  assert.equal(datasetPrecursorGas(catalog.datasets[0]), 'methane');
+  assert.equal(datasetPrecursorGas(catalog.datasets[1]), 'propane');
+  assert.equal(isPresetPropaneCompatible(catalog.frozenModelPresets![0]), true);
+  assert.equal(isPresetPropaneCompatible(catalog.frozenModelPresets![1]), false);
+  assert.equal(datasetHasDomainBoundary(catalog.datasets[0]), false);
+  assert.equal(datasetHasDomainBoundary(catalog.datasets[2]), true);
+
+  const ledgerZh = withLocale('zh-CN', () => blindGapLedgerHtml(catalog.gapLedger));
+  assert.match(ledgerZh, /45\/30 案例/);
+  assert.match(ledgerZh, /125\/100 空间读数/);
+  assert.match(ledgerZh, /15 丙烷案例/);
+  assert.match(ledgerZh, /multi_layer_furnace: 0\/3 · 仍空缺/);
+  assert.match(ledgerZh, /industrial_blind: 0\/10 · 仍空缺/);
+  assert.doesNotMatch(ledgerZh, /score-cell|达标|\bPass\b/);
+
+  const mixedRunHtml = withLocale('zh-CN', () => blindValidationResultsHtml({
+    protocol: 'Phase-M5-Independent-Blind-Validation-Frozen-Models',
+    split: 'blind',
+    scored: false,
+    scorecard: null,
+    frozenParameters: true,
+    zeroFitting: true,
+    gridResolution: 'fast',
+    elapsedSec: 3.21,
+    results: {
+      'jeong2019-kicet': {
+        sourceId: 'jeong2019-kicet',
+        split: 'blind',
+        presets: [{
+          modelPreset: 'legacy',
+          P5: { meanGrowthNmH: 20.4, inletSideNmH: 21, centerNmH: 20, outletSideNmH: 19, targetMeanNmH: 18.0, relErrorPct: 13.3, failedSteps: 0, elapsedSec: 0.4 },
+          P100: { meanGrowthNmH: 162.1, inletSideNmH: 165, centerNmH: 162, outletSideNmH: 160, targetMeanNmH: 179.7, relErrorPct: -9.8, failedSteps: 1, elapsedSec: 0.5 },
+          predictedRatioP100OverP5: 7.95,
+          targetRatioP100OverP5: 9.98,
+        }],
+      },
+      'park1994-krict-propane': {
+        sourceId: 'park1994-krict-propane',
+        split: 'blind',
+        metadata: {
+          ...catalog.datasets[1],
+          referenceSummary: { frozenAuditHighlights: { honestGap: 'Propane H-stoichiometry sensitivity remains open' } },
+        },
+        presets: [
+          {
+            modelPreset: 'legacy',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'rhoRmse', label: 'ρ RMSE', value: 0.145, unit: 'g/cm³' },
+                { key: 'mape', label: 'MAPE', value: 18.2, unit: '%' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 0.02,
+              elapsedSec: 1.25,
+            },
+            displayCases: [{
+              caseId: 'PK-1',
+              condition: '1050 °C · 10 kPa · C₃H₈',
+              metricLabel: 'ρ',
+              observed: '1.42 g/cm³',
+              predicted: '1.58 g/cm³',
+              error: '+11.3%',
+              failedSteps: 0,
+              carbonImbalancePct: 0.02,
+              outOfWindow: true,
+            }],
+          },
+          {
+            modelPreset: 'm3-lh-pathway',
+            skipped: true,
+            skipCode: 'PRESET_METHANE_ONLY',
+            skipReason: 'Methane only',
+          },
+        ],
+      },
+    },
+  }, catalog.datasets));
+
+  assert.match(mixedRunHtml, /split=blind/);
+  assert.match(mixedRunHtml, /scorecard=null/);
+  assert.match(mixedRunHtml, /jeong2019-kicet/);
+  assert.match(mixedRunHtml, /20\.4 \/ 18\.0/);
+  assert.match(mixedRunHtml, /class="audit-warn"[\s\S]*legacy/);
+  assert.match(mixedRunHtml, /park1994-krict-propane/);
+  assert.match(mixedRunHtml, /已跳过 — M3 动力学预设仅支持甲烷（丙烷数据集）/);
+  assert.match(mixedRunHtml, /Propane H-stoichiometry sensitivity remains open/);
+  assert.match(mixedRunHtml, /reactor wall profile/);
+  assert.match(mixedRunHtml, /窗口外/);
+  assert.doesNotMatch(mixedRunHtml, /score-cell|达标|\bPass\b/);
+
+  const mixedRunEn = withLocale('en', () => blindValidationResultsHtml({
+    protocol: 'Phase-M5-Independent-Blind-Validation-Frozen-Models',
+    split: 'blind',
+    scored: false,
+    scorecard: null,
+    frozenParameters: true,
+    zeroFitting: true,
+    gridResolution: 'fast',
+    elapsedSec: 2.0,
+    datasets: [{
+      sourceId: 'nam2020-vast',
+      split: 'blind',
+      results: [{
+        modelPreset: 'ts-bosanquet',
+        allCasesRhoRmseGcm3: 0.0312,
+        allCasesDeltaRhoMapePct: 24.5,
+        openPoreRhoRmseGcm3: 0.0185,
+        openPoreDeltaRhoMapePct: 14.2,
+        cases: [{
+          caseId: 'C1-P6.6-T1100', T_C: 1100, P_kPa: 6.6,
+          rhoExp: 1.642, rhoPred: 1.638, deltaRhoExp: 0.038, deltaRhoPred: 0.034,
+          deltaRhoRelErrPct: -10.5, failedSteps: 0, elapsedSec: 0.2,
+        }],
+      }],
+    }],
+  }));
+  assert.equal(/[\u4e00-\u9fff]/.test(mixedRunEn), false, 'English blind results must have zero CJK');
+  assert.match(mixedRunEn, /0\.0312/);
+  assert.match(mixedRunEn, /C1-P6\.6-T1100/);
+  assert.doesNotMatch(mixedRunEn, /score-cell|\bPass\b|达标/);
+});
+
+test('M5 FurnaceCampaign pre-flight catches case-insensitive runId duplicates, cross-split specimen/batch leakage, warnings, and renders CI95', () => {
+  // 1. Clean strict-ready campaign
+  const clean = auditCampaignDraft({
+    schemaVersion: 'cvi-campaign-v1',
+    campaignId: 'plant-01',
+    isSynthetic: false,
+    provenance: { gasFlowBasis: 'STP-273.15K-101.325kPa' },
+    runId: 'F01-Train-1',
+    specimenIds: ['SPEC-A1'],
+    batchId: 'BATCH-1',
+    config: { diameter: 600, height: 900, thickness: 25, pressure: 10, gas: 'methane', fraction: 45, flow: 15 },
+    points: [{ timeHours: 40, meanDensity: 0.9 }],
+    holdoutRuns: [{
+      runId: 'F01-Holdout-1',
+      specimenIds: ['SPEC-B1'],
+      batchId: 'BATCH-2',
+      config: { diameter: 600, height: 900, thickness: 25, pressure: 10, gas: 'methane', fraction: 45, flow: 15 },
+      points: [{ timeHours: 40, meanDensity: 0.92 }],
+    }],
+  });
+  assert.equal(clean.valid, true);
+  assert.equal(clean.blockingErrors.length, 0);
+  assert.equal(clean.warnings.length, 0);
+  assert.equal(clean.trainRunCount, 1);
+  assert.equal(clean.holdoutRunCount, 1);
+
+  // 2. Duplicate runId (case/whitespace), cross-split specimenIds & batchId leakage, non-STP basis, missing geometry
+  const bad = auditCampaignDraft({
+    runId: 'Furnace-01',
+    isSynthetic: true,
+    specimenIds: ['Specimen-X'],
+    batchId: 'Lot-9',
+    provenance: { gasFlowBasis: 'NTP-20C' },
+    config: { hours: 10, temperature: 1050 },
+    points: [{ timeHours: 10, meanDensity: 0.5 }],
+    holdoutRuns: [{
+      runId: '  furnace-01 ',
+      specimenIds: ['specimen-x'],
+      batchId: ' lot-9 ',
+      config: { hours: 10, temperature: 1060 },
+      points: [{ timeHours: 10, meanDensity: 0.52 }],
+    }],
+  });
+  assert.equal(bad.valid, false);
+  const errKeys = bad.blockingErrors.map(e => e.key);
+  assert.ok(errKeys.includes('campaign.preflight.dupRunId'));
+  assert.ok(errKeys.includes('campaign.preflight.specimenLeakage'));
+  assert.ok(errKeys.includes('campaign.preflight.batchLeakage'));
+  const warnKeys = bad.warnings.map(w => w.key);
+  assert.ok(warnKeys.includes('campaign.preflight.nonStpBasis'));
+  assert.ok(warnKeys.includes('campaign.preflight.missingConfigKeys'));
+
+  // 3. Empty holdoutRuns warns without blocking Pydantic submission
+  const noHoldout = auditCampaignDraft({
+    runId: 'Train-Only',
+    config: { diameter: 600, height: 900, thickness: 25, pressure: 10, gas: 'methane', fraction: 45, flow: 15 },
+    points: [{ timeHours: 20, meanDensity: 0.6 }],
+    holdoutRuns: [],
+  });
+  assert.equal(noHoldout.valid, true);
+  assert.ok(noHoldout.warnings.some(w => w.key === 'campaign.preflight.noHoldout'));
+  assert.ok(noHoldout.warnings.some(w => w.key === 'campaign.preflight.missingProvenance'));
+
+  const preflightZh = withLocale('zh-CN', () => renderCampaignPreflightHtml(bad));
+  assert.match(preflightZh, /合成演示数据集/);
+  assert.match(preflightZh, /重复 runId/);
+  assert.match(preflightZh, /specimenIds 试样泄漏/);
+  assert.match(preflightZh, /batchId 炉批泄漏/);
+
+  const fitZh = withLocale('zh-CN', () => renderCampaignFitSummary({
+    converged: true,
+    identifiable: true,
+    parameters: { kineticScale: 1.05, surfaceActivationScale: 0.98 },
+    ci95: { kineticScale: [0.95, 1.15], surfaceActivationScale: null },
+    intakeAudit: {
+      valid: true, strictReady: true, isSynthetic: false, trainRunCount: 2, holdoutRunCount: 1,
+      errorCodes: [], errors: [], warningCodes: [], warnings: [],
+    },
+    training: [{ runId: 'T1', meanAbsGainErrorPct: 1.8, flowBalancePassed: true, speciesOk: true, carbonOk: true, carbonImbalancePct: 0.08 }],
+    holdout: [{ runId: 'H1', meanAbsGainErrorPct: 4.2, flowBalancePassed: true, speciesOk: false, speciesFailedSteps: 1, carbonOk: false, carbonImbalancePct: 1.75 }],
+  }));
+  assert.match(fitZh, /95% 置信区间/);
+  assert.match(fitZh, /\[0\.9500, 1\.150\]/);
+  assert.match(fitZh, /不可用/);
+  assert.match(fitZh, /满足严格工业入库要求/);
+  assert.match(fitZh, /组分已收敛/);
+  assert.match(fitZh, /组分未收敛（失败 1 步）/);
+  assert.match(fitZh, /碳差 1\.75%/);
+
+  // Verify interactive blind runner DOM & CSS hooks are present
+  const root = resolve(import.meta.dirname, '..');
+  const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
+  const css = readFileSync(resolve(root, 'src/ui/studies.css'), 'utf8');
+  assert.ok(studies.includes('id="blind-dataset-list"'));
+  assert.ok(studies.includes('id="blind-preset-list"'));
+  assert.ok(studies.includes('id="blind-grid"'));
+  assert.ok(studies.includes('id="blind-run"'));
+  assert.ok(studies.includes('id="blind-cancel"'));
+  assert.ok(studies.includes('id="blind-export"'));
+  assert.ok(studies.includes('id="blind-status"'));
+  assert.ok(studies.includes('refreshLocaleCatalogs('));
+  assert.ok(css.includes('.blind-governance-banner'));
+  assert.ok(css.includes('.blind-check-grid'));
+  assert.ok(css.includes('overflow-x: auto'));
+
+  // Sanity-check structured formatters work cleanly in zh-CN too
+  assert.equal(withLocale('zh-CN', () => formatBoundaryWarnings(null)).length, 0);
+  assert.equal(withLocale('zh-CN', () => formatValidationAccuracy(null)), '');
+  assert.equal(withLocale('zh-CN', () => formatValidationIssues(null)).length, 0);
+  assert.equal(withLocale('zh-CN', () => formatSolverWarnings(null)).length, 0);
 });

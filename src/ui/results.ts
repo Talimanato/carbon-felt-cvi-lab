@@ -333,6 +333,24 @@ export interface CalibrationFormState {
   literatureError?: string;
 }
 
+const NOT_FITTED_ITEM_KEYS: Record<string, MessageKey> = {
+  'activation energies': 'cal.notFittedItem.activationEnergies',
+  '活化能': 'cal.notFittedItem.activationEnergies',
+  'gas-phase cracking rates': 'cal.notFittedItem.gasCrackingRates',
+  '气相裂解速率': 'cal.notFittedItem.gasCrackingRates',
+  'effective diffusivity correlations': 'cal.notFittedItem.effectiveDiffusivity',
+  '有效扩散率关联式': 'cal.notFittedItem.effectiveDiffusivity',
+  'reactor inlet geometry': 'cal.notFittedItem.reactorInletGeometry',
+  '反应器入口几何': 'cal.notFittedItem.reactorInletGeometry',
+};
+
+export function formatCalibrationNotFitted(items: string[]): string[] {
+  return items.map(item => {
+    const key = NOT_FITTED_ITEM_KEYS[item.trim().toLowerCase()] ?? NOT_FITTED_ITEM_KEYS[item.trim()];
+    return key ? t(key) : item;
+  });
+}
+
 export function calibrationPanel(result: CalibrationResult | null, state: CalibrationFormState, literature?: any): string {
   const metricOptions: Array<[CalibrationMetric, MessageKey, string]> = [
     ['massGainG', 'cal.metric.massGainG', 'g'],
@@ -374,7 +392,7 @@ export function calibrationPanel(result: CalibrationResult | null, state: Calibr
       </table></div>
       <details class="validation-details"><summary>${escapeHtml(t('cal.detailsSummary'))}</summary>
         <ul>${result.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('')}</ul>
-        <p>${escapeHtml(t('cal.notFitted', { items: result.modelMeaning.notFitted.join(t('cal.listSep')) }))}</p>
+        <p>${escapeHtml(t('cal.notFitted', { items: formatCalibrationNotFitted(result.modelMeaning.notFitted).join(t('cal.listSep')) }))}</p>
       </details>
       <div class="compare-actions"><button type="button" id="apply-calibration" class="button primary-action">${icon('check')}<span>${escapeHtml(t('cal.applyBtn'))}</span></button></div>`;
   }

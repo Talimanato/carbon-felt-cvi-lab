@@ -1,6 +1,9 @@
 import SimulationWorker from '#simulation-worker';
 import type { ArrangementObject } from './arrangement';
 import type {
+  BlindCatalogResponse,
+  BlindValidationRunRequest,
+  BlindValidationRunResponse,
   CalibrationMetric,
   CalibrationResult,
   Config,
@@ -14,7 +17,11 @@ import type {
   TwinReplayResult,
   WorkerPhaseKey,
 } from './model';
-import { t } from './i18n.ts';
+import { getLocale, t } from './i18n.ts';
+
+export function apiHeaders(extra?: Record<string, string>): Record<string, string> {
+  return { 'Accept-Language': getLocale(), ...extra };
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -139,8 +146,8 @@ export function decodeBase64Float32(b64: string): Float32Array {
 
 export async function requestStudy<T>(path: string, data?: object, signal?: AbortSignal): Promise<T> {
   const resp = await fetch(path, data
-    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data), signal }
-    : { signal });
+    ? { method: 'POST', headers: apiHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(data), signal }
+    : { headers: apiHeaders(), signal });
   if (!resp.ok) throw await parseApiError(resp, t('client.studyFailed', { status: resp.status }));
   if (!resp.headers.get('content-type')?.includes('application/json')) throw new Error(t('client.needBackend'));
   return resp.json() as Promise<T>;
@@ -180,7 +187,7 @@ async function pollJob<T>(
 ): Promise<JobStatus<T>> {
   if (!/^[\da-f]{32}$/.test(jobId)) throw new Error(t('client.invalidJobId'));
   const path = '/api/jobs/' + jobId;
-  const cancel = () => { void fetch(path, { method: 'DELETE', keepalive: true }).catch(() => undefined); };
+  const cancel = () => { void fetch(path, { method: 'DELETE', headers: apiHeaders(), keepalive: true }).catch(() => undefined); };
   remember?.(jobId);
   signal.addEventListener('abort', cancel, { once: true });
   if (signal.aborted) cancel();
@@ -254,8 +261,13 @@ function hydrateBackendSimulation(raw: any): Simulation {
 
   return {
     engine: 'python-fvm-coupled',
+    artifactId: raw.artifactId,
+    sootRisk: raw.sootRisk,
+    mechanics: raw.mechanics,
     solverModeUsed: raw.solverModeUsed,
     solverWarnings: Array.isArray(raw.solverWarnings) ? raw.solverWarnings : [],
+    solverWarningCodes: Array.isArray(raw.solverWarningCodes) ? raw.solverWarningCodes : undefined,
+    solverWarningEntries: Array.isArray(raw.solverWarningEntries) ? raw.solverWarningEntries : undefined,
     solverReductions: Array.isArray(raw.solverReductions) ? raw.solverReductions : [],
     elapsedMs: raw.elapsedMs,
     config: raw.config,
@@ -328,7 +340,7 @@ export async function checkBackendHealth(): Promise<BackendHealthStatus> {
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 1600);
-    const resp = await fetch('/api/health', { signal: controller.signal });
+    const resp = await fetch('/api/health', { headers: apiHeaders(), signal: controller.signal });
     window.clearTimeout(timer);
     if (!resp.ok) return { online: false };
     const data = await resp.json();
@@ -355,7 +367,7 @@ export async function fetchAuthStatus(): Promise<AuthStatus> {
     return { authRequired: false, googleConfigured: false, authenticated: false, user: null };
   }
   try {
-    const resp = await fetch('/api/auth/me', { credentials: 'same-origin' });
+    const resp = await fetch('/api/auth/me', { headers: apiHeaders(), credentials: 'same-origin' });
     if (!resp.ok) return { authRequired: false, googleConfigured: false, authenticated: false, user: null };
     const data = await resp.json();
     return {
@@ -370,7 +382,7 @@ export async function fetchAuthStatus(): Promise<AuthStatus> {
 }
 
 export async function logoutUser(): Promise<void> {
-  await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+  await fetch('/api/auth/logout', { method: 'POST', headers: apiHeaders(), credentials: 'same-origin' });
 }
 
 export async function listBackgroundJobs(limit = 30): Promise<PersistedJobSummary[]> {
@@ -389,6 +401,7 @@ export async function fetchBackgroundJobResult(
 export async function cancelBackgroundJob(jobId: string): Promise<void> {
   const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
     method: 'DELETE',
+    headers: apiHeaders(),
     credentials: 'same-origin',
   });
   if (!resp.ok) throw await parseApiError(resp, t('client.cancelJobFailed'));
@@ -511,7 +524,7 @@ export async function calculate(
     try {
       const resp = await fetch('/api/simulate/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: apiHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ config, arrangement }),
         signal,
       });
@@ -556,7 +569,7 @@ export async function calculate(
       try {
         const resp2 = await fetch('/api/simulate', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: apiHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ config, arrangement }),
           signal,
         });
@@ -629,7 +642,7 @@ export async function runCalibration(
   }));
   const resp = await fetch('/api/calibrate', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ config, arrangement, points, useFastSurrogate: true }),
     signal,
   });
@@ -664,7 +677,7 @@ export async function runSweep(
   const body = JSON.stringify({ config, arrangement, parameter, minValue, maxValue, steps });
   const resp = await fetch('/api/sweep/stream', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body,
     signal,
   });
@@ -672,7 +685,7 @@ export async function runSweep(
   if (resp.status === 404) {
     const syncResp = await fetch('/api/sweep', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: apiHeaders({ 'Content-Type': 'application/json' }),
       body,
       signal,
     });
@@ -700,17 +713,53 @@ export async function runSweep(
 export async function runLiteratureValidation(fitSharedScale: boolean): Promise<any> {
   const response = await fetch(`/api/validation/run`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ fitSharedScale, gridResolution: 'standard', macroSteps: 2 }),
   });
   if (!response.ok) throw await parseApiError(response, t('client.litValFailed'));
   return response.json();
 }
 
+export async function fetchBlindCatalog(signal?: AbortSignal): Promise<BlindCatalogResponse> {
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    throw new Error(t('client.blindOffline'));
+  }
+  const resp = await fetch('/api/validation/blind-catalog', {
+    headers: apiHeaders(),
+    signal,
+  });
+  if (!resp.ok) throw await parseApiError(resp, t('client.blindCatalogFailed', { status: resp.status }));
+  if (!resp.headers.get('content-type')?.includes('application/json')) throw new Error(t('client.needBackend'));
+  return resp.json() as Promise<BlindCatalogResponse>;
+}
+
+export async function runBlindValidation(
+  req: BlindValidationRunRequest,
+  signal?: AbortSignal,
+): Promise<BlindValidationRunResponse> {
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    throw new Error(t('client.blindOffline'));
+  }
+  if (signal?.aborted) {
+    const abortErr = new Error(t('client.blindCancelled'));
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+  const resp = await fetch('/api/validation/blind', {
+    method: 'POST',
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(req),
+    signal,
+  });
+  if (!resp.ok) throw await parseApiError(resp, t('client.blindRunFailed', { status: resp.status }));
+  if (!resp.headers.get('content-type')?.includes('application/json')) throw new Error(t('client.needBackend'));
+  return resp.json() as Promise<BlindValidationRunResponse>;
+}
+
 export async function exportOpenFoamCase(config: Config, arrangement?: ArrangementObject[]): Promise<Blob> {
   const response = await fetch('/api/openfoam/export-case', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ config, arrangement }),
   });
   if (!response.ok) throw await parseApiError(response, t('client.openfoamExportFailed'));
@@ -764,6 +813,9 @@ export async function listTwinRuns(): Promise<Array<{ id: string; name: string; 
 }
 
 export async function deleteTwinRun(runId: string): Promise<void> {
-  const resp = await fetch(`/api/twin/runs/${encodeURIComponent(runId)}`, { method: 'DELETE' });
+  const resp = await fetch(`/api/twin/runs/${encodeURIComponent(runId)}`, {
+    method: 'DELETE',
+    headers: apiHeaders(),
+  });
   if (!resp.ok) throw await parseApiError(resp, t('client.deleteTwinFailed'));
 }

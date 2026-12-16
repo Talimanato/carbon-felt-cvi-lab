@@ -1,4 +1,13 @@
 import type {
+  BlindCatalogDataset,
+  BlindCatalogResponse,
+  BlindDisplayCase,
+  BlindGapLedger,
+  BlindPrecursorGas,
+  BlindPresetMetadata,
+  BlindPresetRunRow,
+  BlindDatasetRunResult,
+  BlindValidationRunResponse,
   BoundaryAudit,
   FiberOrientation,
   InletAreaBasis,
@@ -7,17 +16,22 @@ import type {
   KineticsModel,
   MicrostructureModel,
   NumericalAudit,
+  Simulation,
   SiteSaturation,
   SpeciesConvergenceMode,
   SpeciesConvergenceStep,
   SpeciesConvergenceSummary,
   SpeciesStopReason,
+  StructuredWarningEntry,
   SubstepConservationMode,
   TextureDensityModel,
   ThermalBoundaryMode,
+  ValidationMetadata,
 } from '../model.ts';
 import { escapeHtml } from './dom.ts';
 import { t, type MessageKey } from '../i18n.ts';
+
+export type { BlindCatalogDataset };
 
 type Metric = { value: number | null; limit: number; stretch: number; passed: boolean | null };
 type Audit = NumericalAudit;
@@ -231,6 +245,203 @@ function formatFlux(value: number | null | undefined): string {
   return Math.abs(value) >= 1e4 || Math.abs(value) < 1e-3 ? value.toExponential(3) : value.toPrecision(4);
 }
 
+function formatUnsignedFixed(value: unknown, digits: number): string {
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(digits) : String(value ?? '');
+}
+
+function formatSignedFixed(value: unknown, digits: number): string {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return String(value ?? '');
+  return `${n >= 0 ? '+' : ''}${n.toFixed(digits)}`;
+}
+
+const STATIC_BOUNDARY_WARN_KEYS: Record<string, MessageKey> = {
+  BOUNDARY_INLET_BLOCKED: 'acceptance.boundary.warn.BOUNDARY_INLET_BLOCKED',
+  BOUNDARY_INLET_FALLBACK_RELOCATED: 'acceptance.boundary.warn.BOUNDARY_INLET_FALLBACK_RELOCATED',
+};
+
+function formatBoundaryWarningEntry(entry: StructuredWarningEntry, fallback?: string): string {
+  const p = entry.params ?? {};
+  switch (entry.code) {
+    case 'BOUNDARY_INLET_BLOCKED':
+      return t('acceptance.boundary.warn.BOUNDARY_INLET_BLOCKED');
+    case 'BOUNDARY_INLET_OCCLUDED':
+      return t('acceptance.boundary.warn.BOUNDARY_INLET_OCCLUDED', {
+        occludedPct: formatUnsignedFixed(p.occludedPct, 1),
+        openAreaMm2: formatUnsignedFixed(p.openAreaMm2, 2),
+      });
+    case 'BOUNDARY_AREA_MISMATCH':
+      return t('acceptance.boundary.warn.BOUNDARY_AREA_MISMATCH', {
+        openAreaMm2: formatUnsignedFixed(p.openAreaMm2, 2),
+        nominalAreaMm2: formatUnsignedFixed(p.nominalAreaMm2, 2),
+        diffPct: formatSignedFixed(p.diffPct, 1),
+      });
+    case 'BOUNDARY_OUTLET_TANGENTIAL':
+      return t('acceptance.boundary.warn.BOUNDARY_OUTLET_TANGENTIAL', {
+        tangentialPct: formatUnsignedFixed(p.tangentialPct, 1),
+      });
+    case 'BOUNDARY_B6A_VOL_RELAX': {
+      const stepIndex = Number(p.stepIndex ?? 0);
+      const prefix = Number.isFinite(stepIndex) && stepIndex >= 1
+        ? t('acceptance.boundary.warn.stepPrefix', { stepIndex: Math.trunc(stepIndex) })
+        : '';
+      return t('acceptance.boundary.warn.BOUNDARY_B6A_VOL_RELAX', {
+        prefix,
+        diffPct: formatSignedFixed(p.diffPct, 3),
+      });
+    }
+    case 'BOUNDARY_INLET_TEMP_NONUNIFORM':
+      return t('acceptance.boundary.warn.BOUNDARY_INLET_TEMP_NONUNIFORM', {
+        minK: formatUnsignedFixed(p.minK, 1),
+        maxK: formatUnsignedFixed(p.maxK, 1),
+      });
+    case 'BOUNDARY_FLOW_MASS_FLUX_ERR':
+      return t('acceptance.boundary.warn.BOUNDARY_FLOW_MASS_FLUX_ERR', {
+        errPct: formatSignedFixed(p.errPct, 3),
+      });
+    case 'BOUNDARY_SPECIES_CARBON_FLUX_ERR':
+      return t('acceptance.boundary.warn.BOUNDARY_SPECIES_CARBON_FLUX_ERR', {
+        errPct: formatSignedFixed(p.errPct, 3),
+      });
+    case 'BOUNDARY_INLET_FALLBACK_RELOCATED':
+      return t('acceptance.boundary.warn.BOUNDARY_INLET_FALLBACK_RELOCATED');
+    default:
+      return fallback ?? entry.code;
+  }
+}
+
+export function formatBoundaryWarnings(audit?: BoundaryAudit | null): string[] {
+  if (!audit) return [];
+  if (audit.warningEntries?.length) {
+    return audit.warningEntries.map((entry, idx) => formatBoundaryWarningEntry(entry, audit.warnings?.[idx]));
+  }
+  if (audit.warningCodes?.length) {
+    return audit.warningCodes.map((code, idx) => {
+      const staticKey = STATIC_BOUNDARY_WARN_KEYS[code];
+      return staticKey ? t(staticKey) : (audit.warnings?.[idx] ?? code);
+    });
+  }
+  return audit.warnings ?? [];
+}
+
+const VALIDATION_ACCURACY_KEYS: Record<string, MessageKey> = {
+  'multi-factor-calibrated': 'acceptance.validation.accuracy.multi',
+  'single-factor-calibrated': 'acceptance.validation.accuracy.single',
+  'manual-adjusted-unvalidated': 'acceptance.validation.accuracy.manual',
+  'uncalibrated-nominal-model': 'acceptance.validation.accuracy.nominal',
+};
+
+export function formatValidationAccuracy(validation?: ValidationMetadata | null): string {
+  if (!validation) return '';
+  const baseKey = VALIDATION_ACCURACY_KEYS[validation.quantitativeStatus];
+  if (!baseKey) return validation.accuracyStatement ?? '';
+  const base = t(baseKey);
+  const hasWindowIssues = Boolean(validation.windowIssueEntries?.length || validation.windowIssueCodes?.length || validation.windowIssues?.length);
+  const isTrendOnly = validation.literatureConfidence === 'trend-only'
+    || (validation.literatureConfidence !== 'within-case-envelope' && hasWindowIssues);
+  return isTrendOnly ? `${base}${t('acceptance.validation.accuracy.trendSuffix')}` : base;
+}
+
+const STATIC_WINDOW_ISSUE_KEYS: Record<string, MessageKey> = {
+  WINDOW_SCHEDULE: 'acceptance.window.WINDOW_SCHEDULE',
+  WINDOW_IMPORTED_MESH: 'acceptance.window.WINDOW_IMPORTED_MESH',
+  WINDOW_SURFACE_RADIATION: 'acceptance.window.WINDOW_SURFACE_RADIATION',
+  WINDOW_TWO_SCALE: 'acceptance.window.WINDOW_TWO_SCALE',
+  WINDOW_BIMODAL_PORE: 'acceptance.window.WINDOW_BIMODAL_PORE',
+  WINDOW_SITE_SAT_LOCAL: 'acceptance.window.WINDOW_SITE_SAT_LOCAL',
+  WINDOW_SITE_SAT_FEED: 'acceptance.window.WINDOW_SITE_SAT_FEED',
+  WINDOW_TEXTURE_LEGACY: 'acceptance.window.WINDOW_TEXTURE_LEGACY',
+  WINDOW_M3_TS_BOSANQUET: 'acceptance.window.WINDOW_M3_TS_BOSANQUET',
+  WINDOW_M3_RIKVOLD_STELL: 'acceptance.window.WINDOW_M3_RIKVOLD_STELL',
+  WINDOW_M3_LH_SATURATED: 'acceptance.window.WINDOW_M3_LH_SATURATED',
+  WINDOW_M3_LH_PATHWAY: 'acceptance.window.WINDOW_M3_LH_PATHWAY',
+  WINDOW_M4_THERMAL_DANCKWERTS: 'acceptance.window.WINDOW_M4_THERMAL_DANCKWERTS',
+  WINDOW_M4_TEXTURE_ZHANG2002: 'acceptance.window.WINDOW_M4_TEXTURE_ZHANG2002',
+  WINDOW_M4_MOLAR_EXPANSION: 'acceptance.window.WINDOW_M4_MOLAR_EXPANSION',
+  WINDOW_M3_KINETICS_PLUS_M4_TEXTURE: 'acceptance.window.WINDOW_M3_KINETICS_PLUS_M4_TEXTURE',
+  WINDOW_M3_KINETICS_PLUS_LEGACY_TEXTURE: 'acceptance.window.WINDOW_M3_KINETICS_PLUS_LEGACY_TEXTURE',
+  WINDOW_CUSTOM_MECHANISM: 'acceptance.window.WINDOW_CUSTOM_MECHANISM',
+  WINDOW_ANISOTROPIC_TRANSPORT: 'acceptance.window.WINDOW_ANISOTROPIC_TRANSPORT',
+  WINDOW_NON_METHANE_OR_NON_RESISTANCE: 'acceptance.window.WINDOW_NON_METHANE_OR_NON_RESISTANCE',
+  WINDOW_TEMP_RANGE: 'acceptance.window.WINDOW_TEMP_RANGE',
+  WINDOW_PRESSURE_RANGE: 'acceptance.window.WINDOW_PRESSURE_RANGE',
+  WINDOW_POROSITY_RANGE: 'acceptance.window.WINDOW_POROSITY_RANGE',
+  WINDOW_DURATION_RANGE: 'acceptance.window.WINDOW_DURATION_RANGE',
+  WINDOW_3D_RESISTANCE_NO_HEATER: 'acceptance.window.WINDOW_3D_RESISTANCE_NO_HEATER',
+};
+
+function formatWindowIssueEntry(entry: StructuredWarningEntry, fallback?: string): string {
+  const staticKey = STATIC_WINDOW_ISSUE_KEYS[entry.code];
+  if (staticKey) return t(staticKey);
+  const p = entry.params ?? {};
+  if (entry.code === 'WINDOW_M3_FIBER_ORIENTATION') {
+    return t('acceptance.window.WINDOW_M3_FIBER_ORIENTATION', { orientation: String(p.orientation ?? '') });
+  }
+  if (entry.code === 'WINDOW_M4_SUBSTEP_CONSERVATION') {
+    return t('acceptance.window.WINDOW_M4_SUBSTEP_CONSERVATION', { mode: String(p.mode ?? '') });
+  }
+  return fallback ?? entry.code;
+}
+
+export function formatValidationIssues(validation?: ValidationMetadata | null): string[] {
+  if (!validation) return [];
+  if (validation.windowIssueEntries?.length) {
+    return validation.windowIssueEntries.map((entry, idx) => formatWindowIssueEntry(entry, validation.windowIssues?.[idx]));
+  }
+  if (validation.windowIssueCodes?.length) {
+    return validation.windowIssueCodes.map((code, idx) => {
+      const staticKey = STATIC_WINDOW_ISSUE_KEYS[code];
+      return staticKey ? t(staticKey) : (validation.windowIssues?.[idx] ?? code);
+    });
+  }
+  return validation.windowIssues ?? [];
+}
+
+const STATIC_SOLVER_WARN_KEYS: Record<string, MessageKey> = {
+  SOLVER_ISOTHERMAL_CONTROL: 'acceptance.solverWarn.SOLVER_ISOTHERMAL_CONTROL',
+  SOLVER_3D_RESISTANCE_NO_HEATER: 'acceptance.solverWarn.SOLVER_3D_RESISTANCE_NO_HEATER',
+};
+
+function formatSolverWarningEntry(entry: StructuredWarningEntry, fallback?: string): string {
+  const staticKey = STATIC_SOLVER_WARN_KEYS[entry.code];
+  if (staticKey) return t(staticKey);
+  const p = entry.params ?? {};
+  if (entry.code === 'SOLVER_AXISYMMETRIC_REDUCTION') {
+    const rawIds = Array.isArray(p.ids)
+      ? p.ids.map(String)
+      : typeof p.ids === 'string' && p.ids
+        ? [p.ids]
+        : [];
+    const totalCount = Number(p.totalCount ?? rawIds.length);
+    let names = rawIds.slice(0, 4).join(', ');
+    if (Number.isFinite(totalCount) && totalCount > 4) {
+      names += t('acceptance.solverWarn.moreItems', { count: Math.trunc(totalCount) });
+    }
+    return t('acceptance.solverWarn.SOLVER_AXISYMMETRIC_REDUCTION', { names });
+  }
+  if (entry.code === 'SOLVER_SUBCELL_STRIP') {
+    const depthNum = Number(p.depthMm);
+    const depthMm = Number.isFinite(depthNum) ? String(Number(depthNum.toPrecision(6))) : String(p.depthMm ?? '');
+    return t('acceptance.solverWarn.SOLVER_SUBCELL_STRIP', { depthMm });
+  }
+  return fallback ?? entry.code;
+}
+
+export function formatSolverWarnings(sim?: Pick<Simulation, 'solverWarnings' | 'solverWarningCodes' | 'solverWarningEntries'> | null): string[] {
+  if (!sim) return [];
+  if (sim.solverWarningEntries?.length) {
+    return sim.solverWarningEntries.map((entry, idx) => formatSolverWarningEntry(entry, sim.solverWarnings?.[idx]));
+  }
+  if (sim.solverWarningCodes?.length) {
+    return sim.solverWarningCodes.map((code, idx) => {
+      const staticKey = STATIC_SOLVER_WARN_KEYS[code];
+      return staticKey ? t(staticKey) : (sim.solverWarnings?.[idx] ?? code);
+    });
+  }
+  return sim.solverWarnings ?? [];
+}
+
 export function boundaryAuditSummary(audit?: BoundaryAudit | null, title = t('acceptance.boundary.defaultTitle')): string {
   if (!audit) return '';
   const std = audit.slmStandard;
@@ -268,7 +479,7 @@ export function boundaryAuditSummary(audit?: BoundaryAudit | null, title = t('ac
       : '';
   const blockageKey = BLOCKAGE_KEYS[g.blockageStatus];
   const blockageLabel = blockageKey ? t(blockageKey) : g.blockageStatus;
-  const warningsHtml = (audit.warnings ?? []).map(w => `<p class="audit-warn">${escapeHtml(w)}</p>`).join('');
+  const warningsHtml = formatBoundaryWarnings(audit).map(w => `<p class="audit-warn">${escapeHtml(w)}</p>`).join('');
   return `<section class="audit-summary boundary-audit">
     <h4>${escapeHtml(title)}</h4>
     <p class="field-hint">${t('acceptance.boundary.stpLine', {
@@ -690,8 +901,9 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
           : transferAdaptive && speciesConv
             ? `<p class="field-hint">${escapeHtml(label)} ${escapeHtml(speciesConvergenceShortStatus(speciesConv))}${speciesConv.maxUpdateNorm != null ? escapeHtml(t('acceptance.transfer.maxNorm', { val: formatMetric(speciesConv.maxUpdateNorm) })) : ''}</p>`
             : '';
+        const boundaryWarnCount = formatBoundaryWarnings(row.boundaryAudit).length;
         const boundaryDetails = row.boundaryAudit
-          ? `<details class="case-row"><summary><span>${escapeHtml(t('acceptance.transfer.boundarySummary', { label }))}</span>${row.boundaryAudit.warnings?.length ? `<span class="audit-warn">${escapeHtml(t('acceptance.transfer.boundaryWarns', { count: row.boundaryAudit.warnings.length }))}</span>` : `<b>${escapeHtml(t('acceptance.transfer.boundaryOk'))}</b>`}</summary>${boundaryAuditSummary(row.boundaryAudit, t('acceptance.transfer.boundaryTitle', { label }))}</details>`
+          ? `<details class="case-row"><summary><span>${escapeHtml(t('acceptance.transfer.boundarySummary', { label }))}</span>${boundaryWarnCount ? `<span class="audit-warn">${escapeHtml(t('acceptance.transfer.boundaryWarns', { count: boundaryWarnCount }))}</span>` : `<b>${escapeHtml(t('acceptance.transfer.boundaryOk'))}</b>`}</summary>${boundaryAuditSummary(row.boundaryAudit, t('acceptance.transfer.boundaryTitle', { label }))}</details>`
           : '';
         return speciesBanner + carbonWarn + instWarn + comparison(t('acceptance.transfer.meanDensity', { label }), row.curve, speciesFailed)
           + row.profiles.map(group => comparison(t('acceptance.transfer.profileLabel', { label, hours: Number(group.timeHours) }), group, speciesFailed)).join('')
@@ -808,28 +1020,6 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
     </details>` : ''}`;
 }
 
-export interface BlindCatalogDataset {
-  sourceId: string;
-  paper?: string;
-  title?: string;
-  doi?: string;
-  lab?: string;
-  furnace?: string;
-  specimens?: string | string[] | number;
-  material?: string;
-  fixture?: string;
-  gasBasis?: string;
-  tpHistory?: string;
-  measurementMethod?: string;
-  uncertainty?: string;
-  digitizedFlag?: boolean;
-  missingItems?: string | string[];
-  duplicateCheck?: string;
-  split?: string;
-  caseCount?: number;
-  cases?: unknown[];
-}
-
 export function normalizeBlindCatalog(raw: unknown): BlindCatalogDataset[] {
   if (Array.isArray(raw)) return raw as BlindCatalogDataset[];
   if (raw && typeof raw === 'object') {
@@ -839,6 +1029,47 @@ export function normalizeBlindCatalog(raw: unknown): BlindCatalogDataset[] {
     if (Array.isArray(obj.items)) return obj.items as BlindCatalogDataset[];
   }
   return [];
+}
+
+export function normalizeBlindCatalogResponse(raw: unknown): BlindCatalogResponse {
+  const datasets = normalizeBlindCatalog(raw);
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  return {
+    status: typeof obj.status === 'string' ? obj.status : 'ok',
+    protocol: typeof obj.protocol === 'string' ? obj.protocol : undefined,
+    catalogVersion: typeof obj.catalogVersion === 'string' ? obj.catalogVersion : undefined,
+    split: typeof obj.split === 'string' ? obj.split : 'blind',
+    scored: false,
+    scorecard: null,
+    frozenParameters: true,
+    zeroFitting: true,
+    datasetCount: typeof obj.datasetCount === 'number' ? obj.datasetCount : datasets.length,
+    note: typeof obj.note === 'string' ? obj.note : undefined,
+    frozenModelPresets: Array.isArray(obj.frozenModelPresets) ? (obj.frozenModelPresets as BlindPresetMetadata[]) : [],
+    datasets,
+    excludedCandidates: Array.isArray(obj.excludedCandidates)
+      ? (obj.excludedCandidates as Array<{ paper: string; doi?: string; reason: string }>)
+      : undefined,
+    gapLedger: obj.gapLedger && typeof obj.gapLedger === 'object' ? (obj.gapLedger as BlindGapLedger) : undefined,
+  };
+}
+
+export function datasetPrecursorGas(ds: Pick<BlindCatalogDataset, 'precursorGas' | 'precursor' | 'gasBasis' | 'sourceId'>): BlindPrecursorGas {
+  if (ds.precursorGas === 'propane' || ds.precursorGas === 'methane') return ds.precursorGas;
+  const probe = `${ds.precursor ?? ''} ${ds.gasBasis ?? ''} ${ds.sourceId ?? ''}`;
+  return /propane|c3h8|c₃h₈/i.test(probe) ? 'propane' : 'methane';
+}
+
+export function isPresetPropaneCompatible(preset: Pick<BlindPresetMetadata, 'kineticsModel' | 'supportedGases'>): boolean {
+  if (Array.isArray(preset.supportedGases)) {
+    return preset.supportedGases.includes('propane');
+  }
+  return preset.kineticsModel === 'legacy';
+}
+
+export function datasetHasDomainBoundary(ds: Pick<BlindCatalogDataset, 'substrate' | 'material'>): boolean {
+  const probe = `${ds.substrate ?? ''} ${ds.material ?? ''}`;
+  return /domain[- ]boundary|al2o3|al₂o₃|alumina|ceramic foam|empty[- ]wall|annular wall/i.test(probe);
 }
 
 function formatBlindField(value: unknown): string {
@@ -855,6 +1086,25 @@ function formatBlindField(value: unknown): string {
   return '';
 }
 
+export function blindGapLedgerHtml(ledger?: BlindGapLedger | null): string {
+  if (!ledger) return '';
+  const targetPills = (ledger.targets ?? [])
+    .filter(item => item.status === 'open' || !/case|spatial|propane/i.test(item.id))
+    .map(item => {
+      const statusText = item.status === 'met' ? t('acceptance.blind.gapStatusMet') : t('acceptance.blind.gapStatusOpen');
+      return `<span class="blind-gap-pill" data-status="${escapeHtml(item.status)}" title="${escapeHtml(item.detail)}">${escapeHtml(item.id)}: ${escapeHtml(String(item.achieved))}/${escapeHtml(String(item.required))} · ${escapeHtml(statusText)}</span>`;
+    }).join('');
+  return `<div class="blind-gap-ledger">
+    <strong>${escapeHtml(t('acceptance.blind.gapTitle'))}</strong>
+    <div class="blind-gap-pills">
+      <span class="blind-gap-pill" data-status="${ledger.cumulativeCases >= 30 ? 'met' : 'open'}">${escapeHtml(t('acceptance.blind.gapCases', { achieved: ledger.cumulativeCases, required: 30 }))}</span>
+      <span class="blind-gap-pill" data-status="${ledger.cumulativeSpatialReadings >= 100 ? 'met' : 'open'}">${escapeHtml(t('acceptance.blind.gapSpatial', { achieved: ledger.cumulativeSpatialReadings, required: 100 }))}</span>
+      <span class="blind-gap-pill" data-status="${ledger.propaneCases > 0 ? 'met' : 'open'}">${escapeHtml(t('acceptance.blind.gapPropane', { achieved: ledger.propaneCases }))}</span>
+      ${targetPills}
+    </div>
+  </div>`;
+}
+
 export function blindCatalogSummary(
   datasets: BlindCatalogDataset[] | null | undefined,
   state: 'idle' | 'loading' | 'loaded' | 'offline',
@@ -866,11 +1116,11 @@ export function blindCatalogSummary(
   return `<p class="field-hint">${escapeHtml(t('acceptance.blind.count', { count: datasets.length }))}</p>
     <div class="case-list">${datasets.map(ds => {
       const id = formatBlindField(ds.sourceId) || '—';
-      const title = formatBlindField(ds.paper) || formatBlindField(ds.title);
+      const title = formatBlindField(ds.citation) || formatBlindField(ds.paper) || formatBlindField(ds.title);
       const doi = formatBlindField(ds.doi);
       const labFurnace = [formatBlindField(ds.lab), formatBlindField(ds.furnace)].filter(Boolean).join(' · ');
-      const matSpec = [formatBlindField(ds.material), formatBlindField(ds.specimens)].filter(Boolean).join(' · ');
-      const gasTp = [formatBlindField(ds.gasBasis), formatBlindField(ds.tpHistory)].filter(Boolean).join(' · ');
+      const matSpec = [formatBlindField(ds.substrate) || formatBlindField(ds.material), formatBlindField(ds.specimens)].filter(Boolean).join(' · ');
+      const gasTp = [formatBlindField(ds.precursor) || formatBlindField(ds.gasBasis), formatBlindField(ds.tpHistory)].filter(Boolean).join(' · ');
       const methodParts = [
         formatBlindField(ds.measurementMethod),
         ds.digitizedFlag === true
@@ -893,8 +1143,415 @@ export function blindCatalogSummary(
           ${matSpec ? `<dt>${escapeHtml(t('acceptance.blind.dtMaterial'))}</dt><dd>${escapeHtml(matSpec)}</dd>` : ''}
           ${gasTp ? `<dt>${escapeHtml(t('acceptance.blind.dtGasTp'))}</dt><dd>${escapeHtml(gasTp)}</dd>` : ''}
           ${methodParts ? `<dt>${escapeHtml(t('acceptance.blind.dtMethod'))}</dt><dd>${escapeHtml(methodParts)}</dd>` : ''}
+          ${typeof ds.spatialReadingCount === 'number' ? `<dt>${escapeHtml(t('acceptance.blind.dtSpatial'))}</dt><dd>${ds.spatialReadingCount}</dd>` : ''}
           ${dupSplit ? `<dt>${escapeHtml(t('acceptance.blind.dtOverlap'))}</dt><dd>${escapeHtml(dupSplit)}</dd>` : ''}
         </dl>
       </details>`;
     }).join('')}</div>`;
+}
+
+function normalizeBlindRunDatasets(result: BlindValidationRunResponse): BlindDatasetRunResult[] {
+  if (Array.isArray(result.datasets) && result.datasets.length) {
+    return result.datasets;
+  }
+  if (Array.isArray(result.results)) {
+    return result.results;
+  }
+  if (result.results && typeof result.results === 'object') {
+    const record = result.results as Record<string, BlindDatasetRunResult>;
+    const orderedKeys = [
+      ...(result.datasetIds ?? []).filter(id => Object.hasOwn(record, id)),
+      ...Object.keys(record).filter(id => !(result.datasetIds ?? []).includes(id)),
+    ];
+    return orderedKeys.map(key => ({ ...record[key], sourceId: record[key].sourceId || key }));
+  }
+  return [];
+}
+
+function blindRowFailedSteps(row: BlindPresetRunRow): number {
+  if (row.displaySummary?.failedSteps != null) return row.displaySummary.failedSteps;
+  if (typeof row.failedSteps === 'number') return row.failedSteps;
+  if (row.P5 || row.P100) {
+    return Number(row.P5?.failedSteps ?? 0) + Number(row.P100?.failedSteps ?? 0);
+  }
+  if (Array.isArray(row.cases)) {
+    return row.cases.reduce((sum, item) => sum + Number(item?.failedSteps ?? 0), 0);
+  }
+  return 0;
+}
+
+function blindRowElapsedSec(row: BlindPresetRunRow): number | null {
+  if (row.displaySummary?.elapsedSec != null) return row.displaySummary.elapsedSec;
+  if (typeof row.elapsedSec === 'number') return row.elapsedSec;
+  if (row.P5 || row.P100) {
+    const a = Number(row.P5?.elapsedSec);
+    const b = Number(row.P100?.elapsedSec);
+    if (Number.isFinite(a) || Number.isFinite(b)) return (Number.isFinite(a) ? a : 0) + (Number.isFinite(b) ? b : 0);
+  }
+  if (Array.isArray(row.cases) && row.cases.length) {
+    const vals = row.cases.map(item => Number(item?.elapsedSec)).filter(Number.isFinite);
+    if (vals.length) return vals.reduce((s, v) => s + v, 0);
+  }
+  return null;
+}
+
+function formatBlindSkipReason(row: BlindPresetRunRow): string {
+  if (row.skipCode === 'PRESET_METHANE_ONLY') return t('acceptance.blind.skipMethaneOnly');
+  return row.skipReason || t('acceptance.blind.skippedGeneric');
+}
+
+function formatBlindSummaryValue(val: unknown): string {
+  if (val == null) return '—';
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return '—';
+    return Math.abs(val) >= 100 ? val.toFixed(1) : Math.abs(val) >= 10 ? val.toFixed(2) : Number(val.toFixed(4)).toString();
+  }
+  return String(val);
+}
+
+function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
+  const activeRows = presetRows.filter(r => !r.skipped);
+  if (!activeRows.length) {
+    return `<div class="table-wrap" tabindex="0"><table>
+      <thead><tr><th>${escapeHtml(t('acceptance.blind.colPreset'))}</th><th>${escapeHtml(t('acceptance.blind.colStatus'))}</th></tr></thead>
+      <tbody>${presetRows.map(row => `<tr><th scope="row">${escapeHtml(row.modelPreset)}</th><td class="blind-skipped-cell">${escapeHtml(formatBlindSkipReason(row))}</td></tr>`).join('')}</tbody>
+    </table></div>`;
+  }
+
+  const firstActive = activeRows[0];
+  const hasDisplaySummary = activeRows.some(r => r.displaySummary?.primaryMetrics?.length);
+  if (hasDisplaySummary) {
+    const metricSchema = activeRows.find(r => r.displaySummary?.primaryMetrics?.length)!.displaySummary!.primaryMetrics;
+    const showCarbon = activeRows.some(r => r.displaySummary?.maxCarbonImbalancePct != null);
+    const totalCols = 1 + metricSchema.length + (showCarbon ? 1 : 0) + 2;
+    const headers = [
+      t('acceptance.blind.colPreset'),
+      ...metricSchema.map(m => (m.unit ? `${m.label} (${m.unit})` : m.label)),
+      ...(showCarbon ? [t('acceptance.blind.colMaxCarbon')] : []),
+      t('acceptance.blind.colFailedSteps'),
+      t('acceptance.blind.colElapsed'),
+    ];
+    return `<div class="table-wrap" tabindex="0"><table>
+      <thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>
+      <tbody>${presetRows.map(row => {
+        if (row.skipped) {
+          return `<tr><th scope="row">${escapeHtml(row.modelPreset)}</th><td colspan="${totalCols - 1}" class="blind-skipped-cell">${escapeHtml(formatBlindSkipReason(row))}</td></tr>`;
+        }
+        const failed = blindRowFailedSteps(row);
+        const elapsed = blindRowElapsedSec(row);
+        const metrics = row.displaySummary?.primaryMetrics ?? [];
+        const metricCells = metricSchema.map((col, idx) => {
+          const found = metrics.find(m => m.key === col.key) ?? metrics[idx];
+          return `<td>${escapeHtml(found ? formatBlindSummaryValue(found.value) : '—')}</td>`;
+        }).join('');
+        const carbonCell = showCarbon
+          ? `<td>${row.displaySummary?.maxCarbonImbalancePct == null ? '—' : formatPct(row.displaySummary.maxCarbonImbalancePct, 2)}</td>`
+          : '';
+        return `<tr${failed > 0 ? ' class="audit-warn"' : ''}>
+          <th scope="row">${escapeHtml(row.modelPreset)}</th>
+          ${metricCells}${carbonCell}
+          <td>${failed}</td>
+          <td>${elapsed == null ? '—' : elapsed.toFixed(2)}</td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table></div>`;
+  }
+
+  // Legacy M4 jeong2019 shape
+  if (firstActive.P5 || firstActive.P100) {
+    const headers = [
+      t('acceptance.blind.colPreset'),
+      t('acceptance.blind.colP5Rate'),
+      t('acceptance.blind.colP100Rate'),
+      t('acceptance.blind.colP100P5Ratio'),
+      t('acceptance.blind.colFailedSteps'),
+      t('acceptance.blind.colElapsed'),
+    ];
+    return `<div class="table-wrap" tabindex="0"><table>
+      <thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>
+      <tbody>${presetRows.map(row => {
+        if (row.skipped) {
+          return `<tr><th scope="row">${escapeHtml(row.modelPreset)}</th><td colspan="${headers.length - 1}" class="blind-skipped-cell">${escapeHtml(formatBlindSkipReason(row))}</td></tr>`;
+        }
+        const failed = blindRowFailedSteps(row);
+        const elapsed = blindRowElapsedSec(row);
+        const p5 = row.P5 ? `${formatFixed(row.P5.meanGrowthNmH, 1)} / ${formatFixed(row.P5.targetMeanNmH, 1)}` : '—';
+        const p100 = row.P100 ? `${formatFixed(row.P100.meanGrowthNmH, 1)} / ${formatFixed(row.P100.targetMeanNmH, 1)}` : '—';
+        const ratio = row.predictedRatioP100OverP5 != null ? `${formatFixed(row.predictedRatioP100OverP5, 2)}×` : '—';
+        return `<tr${failed > 0 ? ' class="audit-warn"' : ''}>
+          <th scope="row">${escapeHtml(row.modelPreset)}</th>
+          <td>${escapeHtml(p5)}</td><td>${escapeHtml(p100)}</td><td>${escapeHtml(ratio)}</td>
+          <td>${failed}</td><td>${elapsed == null ? '—' : elapsed.toFixed(2)}</td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table></div>`;
+  }
+
+  // Legacy M4 nam2020 shape
+  if (firstActive.allCasesRhoRmseGcm3 !== undefined) {
+    const headers = [
+      t('acceptance.blind.colPreset'),
+      t('acceptance.blind.colAllRhoRmse'),
+      t('acceptance.blind.colAllDeltaMape'),
+      t('acceptance.blind.colOpenRhoRmse'),
+      t('acceptance.blind.colOpenDeltaMape'),
+      t('acceptance.blind.colFailedSteps'),
+    ];
+    return `<div class="table-wrap" tabindex="0"><table>
+      <thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>
+      <tbody>${presetRows.map(row => {
+        if (row.skipped) {
+          return `<tr><th scope="row">${escapeHtml(row.modelPreset)}</th><td colspan="${headers.length - 1}" class="blind-skipped-cell">${escapeHtml(formatBlindSkipReason(row))}</td></tr>`;
+        }
+        const failed = blindRowFailedSteps(row);
+        return `<tr${failed > 0 ? ' class="audit-warn"' : ''}>
+          <th scope="row">${escapeHtml(row.modelPreset)}</th>
+          <td>${formatFixed(row.allCasesRhoRmseGcm3, 4)}</td>
+          <td>${formatFixed(row.allCasesDeltaRhoMapePct, 2)}</td>
+          <td>${formatFixed(row.openPoreRhoRmseGcm3, 4)}</td>
+          <td>${formatFixed(row.openPoreDeltaRhoMapePct, 2)}</td>
+          <td>${failed}</td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table></div>`;
+  }
+
+  // Legacy M4 benzinger1998-1999-part23 shape
+  if (firstActive.part2MeanAbsEndErrPct !== undefined || firstActive.part3PureMeanAbsEndErrPct !== undefined) {
+    const headers = [
+      t('acceptance.blind.colPreset'),
+      t('acceptance.blind.colPart2EndErr'),
+      t('acceptance.blind.colPart2TrRmse'),
+      t('acceptance.blind.colPart3EndErr'),
+      t('acceptance.blind.colPart3TrRmse'),
+      t('acceptance.blind.colFailedSteps'),
+    ];
+    return `<div class="table-wrap" tabindex="0"><table>
+      <thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>
+      <tbody>${presetRows.map(row => {
+        if (row.skipped) {
+          return `<tr><th scope="row">${escapeHtml(row.modelPreset)}</th><td colspan="${headers.length - 1}" class="blind-skipped-cell">${escapeHtml(formatBlindSkipReason(row))}</td></tr>`;
+        }
+        const failed = blindRowFailedSteps(row);
+        return `<tr${failed > 0 ? ' class="audit-warn"' : ''}>
+          <th scope="row">${escapeHtml(row.modelPreset)}</th>
+          <td>${formatFixed(row.part2MeanAbsEndErrPct, 2)}</td>
+          <td>${formatFixed(row.part2MeanTransientDmRmse, 4)}</td>
+          <td>${formatFixed(row.part3PureMeanAbsEndErrPct, 2)}</td>
+          <td>${formatFixed(row.part3PureMeanTransientDmRmse, 4)}</td>
+          <td>${failed}</td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table></div>`;
+  }
+
+  // Generic numeric summary introspection fallback
+  const ignoredKeys = new Set([
+    'modelPreset', 'microstructureModel', 'kineticsModel', 'skipped', 'skipCode', 'skipReason',
+    'failedSteps', 'elapsedSec', 'cases', 'displayCases', 'displaySummary',
+  ]);
+  const numericKeys = Object.keys(firstActive)
+    .filter(k => !ignoredKeys.has(k) && typeof firstActive[k] === 'number')
+    .slice(0, 4);
+  const headers = [
+    t('acceptance.blind.colPreset'),
+    ...numericKeys,
+    t('acceptance.blind.colFailedSteps'),
+    t('acceptance.blind.colElapsed'),
+  ];
+  return `<div class="table-wrap" tabindex="0"><table>
+    <thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>
+    <tbody>${presetRows.map(row => {
+      if (row.skipped) {
+        return `<tr><th scope="row">${escapeHtml(row.modelPreset)}</th><td colspan="${headers.length - 1}" class="blind-skipped-cell">${escapeHtml(formatBlindSkipReason(row))}</td></tr>`;
+      }
+      const failed = blindRowFailedSteps(row);
+      const elapsed = blindRowElapsedSec(row);
+      return `<tr${failed > 0 ? ' class="audit-warn"' : ''}>
+        <th scope="row">${escapeHtml(row.modelPreset)}</th>
+        ${numericKeys.map(k => `<td>${escapeHtml(formatBlindSummaryValue(row[k]))}</td>`).join('')}
+        <td>${failed}</td>
+        <td>${elapsed == null ? '—' : elapsed.toFixed(2)}</td>
+      </tr>`;
+    }).join('')}</tbody>
+  </table></div>`;
+}
+
+type NormalizedBlindCaseRow = {
+  preset: string;
+  caseId: string;
+  condition: string;
+  observed: string;
+  predicted: string;
+  error: string;
+  failedSteps: number;
+  carbonImbalancePct?: number | null;
+  outOfWindow?: boolean;
+};
+
+function collectBlindCaseRows(presetRows: BlindPresetRunRow[]): NormalizedBlindCaseRow[] {
+  const out: NormalizedBlindCaseRow[] = [];
+  for (const row of presetRows) {
+    if (row.skipped) continue;
+    if (row.displayCases?.length) {
+      for (const dc of row.displayCases as BlindDisplayCase[]) {
+        out.push({
+          preset: row.modelPreset,
+          caseId: dc.caseId,
+          condition: dc.condition,
+          observed: dc.observed,
+          predicted: dc.predicted,
+          error: dc.errorUnit ? `${dc.error} ${dc.errorUnit}` : dc.error,
+          failedSteps: dc.failedSteps ?? 0,
+          carbonImbalancePct: dc.carbonImbalancePct,
+          outOfWindow: dc.outOfWindow,
+        });
+      }
+      continue;
+    }
+    if (row.P5 || row.P100) {
+      for (const [cid, cond, item] of [
+        ['P5', '5% CH₄ / 95% H₂ · 1200 °C · 1.33 kPa', row.P5],
+        ['P100', '100% CH₄ · 1200 °C · 1.33 kPa', row.P100],
+      ] as const) {
+        if (!item) continue;
+        const profile = item.inletSideNmH != null || item.centerNmH != null || item.outletSideNmH != null
+          ? ` (${formatFixed(item.inletSideNmH, 1)} / ${formatFixed(item.centerNmH, 1)} / ${formatFixed(item.outletSideNmH, 1)})`
+          : '';
+        out.push({
+          preset: row.modelPreset,
+          caseId: cid,
+          condition: cond,
+          observed: `${formatFixed(item.targetMeanNmH, 1)} nm/h`,
+          predicted: `${formatFixed(item.meanGrowthNmH, 1)} nm/h${profile}`,
+          error: formatPct(item.relErrorPct, 2, true),
+          failedSteps: Number(item.failedSteps ?? 0),
+          carbonImbalancePct: item.carbonImbalancePct ?? null,
+        });
+      }
+      continue;
+    }
+    if (Array.isArray(row.cases)) {
+      for (const c of row.cases) {
+        if (!c || typeof c !== 'object') continue;
+        const caseId = String(c.caseId ?? c.id ?? '—');
+        if (c.rhoExp != null && c.rhoPred != null) {
+          out.push({
+            preset: row.modelPreset,
+            caseId,
+            condition: `${formatFixed(c.T_C, 0)} °C · ${formatFixed(c.P_kPa, 1)} kPa`,
+            observed: `ρ=${formatFixed(c.rhoExp, 3)} (Δ${formatFixed(c.deltaRhoExp, 3)})`,
+            predicted: `ρ=${formatFixed(c.rhoPred, 3)} (Δ${formatFixed(c.deltaRhoPred, 3)})`,
+            error: formatPct(c.deltaRhoRelErrPct, 2, true),
+            failedSteps: Number(c.failedSteps ?? 0),
+            carbonImbalancePct: c.carbonImbalancePct ?? null,
+          });
+        } else if (c.endDmExp != null && c.endDmPred != null) {
+          out.push({
+            preset: row.modelPreset,
+            caseId,
+            condition: `${c.series ?? ''} · ${formatFixed(c.pCh4Kpa, 1)}/${formatFixed(c.pTotKpa, 1)} kPa · ${c.hours ?? '—'} h`,
+            observed: `Δm/m₀=${formatFixed(c.endDmExp, 4)}`,
+            predicted: `Δm/m₀=${formatFixed(c.endDmPred, 4)}`,
+            error: `${formatPct(c.endRelErrPct, 2, true)} (RMSE ${formatFixed(c.transientDmRmse, 4)})`,
+            failedSteps: Number(c.failedSteps ?? 0),
+            carbonImbalancePct: c.carbonImbalancePct ?? null,
+          });
+        } else {
+          out.push({
+            preset: row.modelPreset,
+            caseId,
+            condition: String(c.condition ?? c.sweep ?? '—'),
+            observed: formatBlindSummaryValue(c.observed ?? c.target ?? c.exp),
+            predicted: formatBlindSummaryValue(c.predicted ?? c.pred),
+            error: c.relErrorPct != null ? formatPct(c.relErrorPct, 2, true) : formatBlindSummaryValue(c.error),
+            failedSteps: Number(c.failedSteps ?? 0),
+            carbonImbalancePct: c.carbonImbalancePct ?? null,
+            outOfWindow: Boolean(c.outOfWindow),
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function blindValidationResultsHtml(
+  result: BlindValidationRunResponse | null | undefined,
+  catalog?: BlindCatalogDataset[] | null,
+): string {
+  if (!result) return '';
+  const dsResults = normalizeBlindRunDatasets(result);
+  if (!dsResults.length) return '';
+
+  const provenanceHtml = `<div class="blind-provenance-strip">
+    <span>${escapeHtml(t('acceptance.blind.provProtocol', { protocol: result.protocol || 'Independent-Blind-Frozen' }))}</span>
+    <span>${escapeHtml(t('acceptance.blind.provFlags'))}</span>
+    <span>${escapeHtml(t('acceptance.blind.provGridElapsed', { grid: result.gridResolution || 'fast', sec: formatFixed(result.elapsedSec, 2) }))}</span>
+  </div>`;
+
+  const cardsHtml = dsResults.map(dsRes => {
+    const meta = dsRes.metadata ?? catalog?.find(c => c.sourceId === dsRes.sourceId);
+    const gas = meta ? datasetPrecursorGas(meta) : datasetPrecursorGas({ sourceId: dsRes.sourceId });
+    const gasTag = gas === 'propane' ? 'C₃H₈' : 'CH₄';
+    const shortTitle = meta ? (formatBlindField(meta.citation) || formatBlindField(meta.paper) || formatBlindField(meta.title)) : '';
+    const presetRows = dsRes.presets ?? dsRes.results ?? [];
+    const evaluatedCount = presetRows.filter(r => !r.skipped).length;
+    const skippedCount = presetRows.filter(r => r.skipped).length;
+    const countBadge = skippedCount > 0
+      ? t('acceptance.blind.cardPresetCounts', { evaluated: evaluatedCount, skipped: skippedCount })
+      : t('acceptance.blind.cardPresetEvaluated', { evaluated: evaluatedCount });
+
+    const caseRows = collectBlindCaseRows(presetRows);
+    const casesHtml = caseRows.length
+      ? `<details class="blind-cases-details">
+          <summary>${escapeHtml(t('acceptance.blind.casesSummary', { count: caseRows.length }))}</summary>
+          <div class="table-wrap" tabindex="0"><table>
+            <thead><tr>
+              <th>${escapeHtml(t('acceptance.blind.colPreset'))}</th>
+              <th>${escapeHtml(t('acceptance.blind.colCaseId'))}</th>
+              <th>${escapeHtml(t('acceptance.blind.colCondition'))}</th>
+              <th>${escapeHtml(t('acceptance.blind.colObserved'))}</th>
+              <th>${escapeHtml(t('acceptance.blind.colPredicted'))}</th>
+              <th>${escapeHtml(t('acceptance.blind.colError'))}</th>
+              <th>${escapeHtml(t('acceptance.blind.colAudit'))}</th>
+            </tr></thead>
+            <tbody>${caseRows.map(cr => {
+              const auditParts = [
+                `fail:${cr.failedSteps}`,
+                cr.carbonImbalancePct != null ? `C:${formatPct(cr.carbonImbalancePct, 2)}` : '',
+                cr.outOfWindow ? t('acceptance.blind.outOfWindowTag') : '',
+              ].filter(Boolean).join(' · ');
+              return `<tr${cr.failedSteps > 0 ? ' class="audit-warn"' : ''}>
+                <th scope="row">${escapeHtml(cr.preset)}</th>
+                <td>${escapeHtml(cr.caseId)}</td>
+                <td>${escapeHtml(cr.condition)}</td>
+                <td>${escapeHtml(cr.observed)}</td>
+                <td>${escapeHtml(cr.predicted)}</td>
+                <td>${escapeHtml(cr.error)}</td>
+                <td>${escapeHtml(auditParts)}</td>
+              </tr>`;
+            }).join('')}</tbody>
+          </table></div>
+        </details>`
+      : '';
+
+    const refSummary = meta?.referenceSummary as Record<string, unknown> | undefined;
+    const highlights = refSummary?.frozenAuditHighlights as Record<string, unknown> | undefined;
+    const honestGap = formatBlindField(highlights?.honestGap ?? refSummary?.honestGap);
+    const missingItems = formatBlindField(meta?.missingItems);
+
+    return `<details class="case-row blind-result-card" open>
+      <summary>
+        <span><strong>${escapeHtml(dsRes.sourceId)}</strong>${shortTitle ? ` · ${escapeHtml(shortTitle)}` : ''} <span class="blind-gas-pill blind-gas-${gas}">${gasTag}</span> <span class="blind-meta-pill">split=${escapeHtml(dsRes.split ?? 'blind')}</span></span>
+        <b>${escapeHtml(countBadge)}</b>
+      </summary>
+      ${blindPresetAggregateTable(presetRows)}
+      ${casesHtml}
+      ${honestGap ? `<p class="field-hint blind-honest-gap"><strong>${escapeHtml(t('acceptance.blind.honestGapLabel'))}</strong>${escapeHtml(honestGap)}</p>` : ''}
+      ${missingItems ? `<p class="field-hint"><strong>${escapeHtml(t('acceptance.blind.missingItemsLabel'))}</strong>${escapeHtml(missingItems)}</p>` : ''}
+    </details>`;
+  }).join('');
+
+  return `${provenanceHtml}<div class="blind-results-list">${cardsHtml}</div>`;
 }

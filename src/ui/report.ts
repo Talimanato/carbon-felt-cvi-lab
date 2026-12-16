@@ -13,6 +13,8 @@ import {
   THERMAL_BOUNDARY_MODE_LABELS,
   auditSummary,
   boundaryAuditSummary,
+  formatValidationAccuracy,
+  formatValidationIssues,
   isSpeciesConvergenceFailed,
 } from './acceptance.ts';
 
@@ -159,6 +161,7 @@ export function generateEngineeringReportHtml(
       </section>`
     : '';
 
+  const validationIssues = formatValidationIssues(result.validation);
   const validationSection = result.validation
     ? `<section class="card">
         <h2>${escapeHtml(t('report.valTitle'))}</h2>
@@ -170,8 +173,8 @@ export function generateEngineeringReportHtml(
                 : t('report.valUncal'))}</strong></div>
           <div class="cfg-row"><span>${escapeHtml(t('report.valKineticScale'))}</span><strong>${result.validation.kineticScale.toFixed(3)}×</strong></div>
         </div>
-        <p>${escapeHtml(result.validation.accuracyStatement)}</p>
-        ${result.validation.windowIssues?.length ? `<ul>${result.validation.windowIssues.map(issue => `<li>${escapeHtml(issue)}</li>`).join('')}</ul>` : ''}
+        <p>${escapeHtml(formatValidationAccuracy(result.validation))}</p>
+        ${validationIssues.length ? `<ul>${validationIssues.map(issue => `<li>${escapeHtml(issue)}</li>`).join('')}</ul>` : ''}
       </section>`
     : '';
   const provenance = result.provenance;

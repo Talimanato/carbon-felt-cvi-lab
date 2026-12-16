@@ -45,8 +45,14 @@ import {
   THERMAL_BOUNDARY_MODE_LABELS,
   auditSummary,
   blindCatalogSummary,
+  blindGapLedgerHtml,
+  blindValidationResultsHtml,
   boundaryAuditSummary,
   fiberOrientationOptions,
+  formatBoundaryWarnings,
+  formatSolverWarnings,
+  formatValidationAccuracy,
+  formatValidationIssues,
   kineticsModelOptions,
   liBoundaries,
   microstructureModelOptions,
@@ -66,11 +72,17 @@ import {
   calibrationPanel,
   chart,
   comparison,
+  formatCalibrationNotFitted,
   layerTable,
   profileChart,
   sensorTable,
   sweepPanel,
 } from '../src/ui/results.ts';
+import {
+  auditCampaignDraft,
+  renderCampaignFitSummary,
+  renderCampaignPreflightHtml,
+} from '../src/ui/campaign-audit.ts';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
@@ -845,4 +857,333 @@ test('validateConfig, constrainArrangement, and offline worker refusals localize
     setLocale('en');
     hooks.deregister();
   }
+});
+
+test('M5 Accept-Language header injection on all client APIs and offline refusal for blind endpoints', async () => {
+  const root = resolve(import.meta.dirname, '..');
+  const clientSrc = readFileSync(resolve(root, 'src/simulation-client.ts'), 'utf8');
+  const fetchMatches = [...clientSrc.matchAll(/\bfetch\(/g)];
+  assert.ok(fetchMatches.length >= 16, `Expected >= 16 fetch() calls in simulation-client.ts, found ${fetchMatches.length}`);
+  for (const m of fetchMatches) {
+    const snippet = clientSrc.slice(m.index!, m.index! + 240);
+    assert.ok(snippet.includes('apiHeaders('), `Every fetch() in simulation-client.ts must use apiHeaders(): ${snippet}`);
+  }
+
+  const mainSrc = readFileSync(resolve(root, 'src/main.ts'), 'utf8');
+  assert.ok(mainSrc.includes('/api/auth/google/login?lang=${encodeURIComponent(getLocale())}'));
+  assert.ok(mainSrc.includes('studies.refreshLocaleCatalogs('));
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker {}',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+
+  const savedFetch = globalThis.fetch;
+  const seenHeaders: Array<{ url: string; acceptLang: string | undefined }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const hdrs = init?.headers as Record<string, string> | undefined;
+    seenHeaders.push({ url: String(input), acceptLang: hdrs?.['Accept-Language'] });
+    return new Response(JSON.stringify({ status: 'ok', split: 'blind', scored: false, scorecard: null, frozenParameters: true, zeroFitting: true, datasets: [], results: {}, elapsedSec: 0.1, protocol: 'M5' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const client = await import('../src/simulation-client.ts');
+    setLocale('en');
+    assert.deepEqual(client.apiHeaders({ 'Content-Type': 'application/json' }), {
+      'Accept-Language': 'en',
+      'Content-Type': 'application/json',
+    });
+    await client.fetchBlindCatalog();
+    await client.runBlindValidation({ datasetIds: ['jeong2019-kicet'], modelPresets: ['legacy'], grid: 'fast' });
+
+    setLocale('zh-CN');
+    assert.equal(client.apiHeaders()['Accept-Language'], 'zh-CN');
+    await client.fetchBlindCatalog();
+    await client.requestStudy('/api/validation/benchmarks');
+
+    assert.deepEqual(seenHeaders, [
+      { url: '/api/validation/blind-catalog', acceptLang: 'en' },
+      { url: '/api/validation/blind', acceptLang: 'en' },
+      { url: '/api/validation/blind-catalog', acceptLang: 'zh-CN' },
+      { url: '/api/validation/benchmarks', acceptLang: 'zh-CN' },
+    ]);
+
+    // Explicit file:// offline refusal must reject without invoking fetch
+    const callsBeforeOffline = seenHeaders.length;
+    const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', {
+      value: { location: { protocol: 'file:', href: 'file:///Users/test/dist-offline/index.html', search: '', pathname: '/Users/test/dist-offline/index.html', hash: '' } },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      setLocale('en');
+      await assert.rejects(() => client.fetchBlindCatalog(), err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'fetchBlindCatalog offline en');
+        return /offline|backend/i.test(err.message);
+      });
+      await assert.rejects(() => client.runBlindValidation({ datasetIds: ['jeong2019-kicet'], modelPresets: ['legacy'], grid: 'fast' }), err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'runBlindValidation offline en');
+        return /offline|backend/i.test(err.message);
+      });
+      setLocale('zh-CN');
+      await assert.rejects(() => client.fetchBlindCatalog(), /离线单文件模式不支持独立盲测/);
+      await assert.rejects(() => client.runBlindValidation({ datasetIds: ['jeong2019-kicet'], modelPresets: ['legacy'], grid: 'fast' }), /离线单文件模式不支持独立盲测/);
+    } finally {
+      if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow);
+      else delete (globalThis as Record<string, unknown>).window;
+    }
+    assert.equal(seenHeaders.length, callsBeforeOffline, 'file:// offline refusal must not invoke fetch()');
+  } finally {
+    globalThis.fetch = savedFetch;
+    setLocale('en');
+    hooks.deregister();
+  }
+});
+
+test('M5 0ms structured-code re-localization translates all boundary, validation, solver warnings & calibration notFitted cleanly with zero CJK in en', () => {
+  const allBoundaryEntries = [
+    { code: 'BOUNDARY_INLET_BLOCKED', params: {} },
+    { code: 'BOUNDARY_INLET_OCCLUDED', params: { occludedPct: 35.4, openAreaMm2: 180.25 } },
+    { code: 'BOUNDARY_AREA_MISMATCH', params: { openAreaMm2: 240.1, nominalAreaMm2: 263.89, diffPct: -9.0 } },
+    { code: 'BOUNDARY_OUTLET_TANGENTIAL', params: { tangentialPct: 18.5 } },
+    { code: 'BOUNDARY_B6A_VOL_RELAX', params: { stepIndex: 0, diffPct: 0.083 } },
+    { code: 'BOUNDARY_B6A_VOL_RELAX', params: { stepIndex: 2, diffPct: -0.125 } },
+    { code: 'BOUNDARY_INLET_TEMP_NONUNIFORM', params: { minK: 300.0, maxK: 412.5 } },
+    { code: 'BOUNDARY_FLOW_MASS_FLUX_ERR', params: { errPct: 0.214 } },
+    { code: 'BOUNDARY_SPECIES_CARBON_FLUX_ERR', params: { errPct: -0.189 } },
+    { code: 'BOUNDARY_INLET_FALLBACK_RELOCATED', params: {} },
+  ];
+  const boundaryAudit: BoundaryAudit = {
+    slmStandard: { temperatureK: 273.15, pressureKpa: 101.325, gasConstantJMolK: 8.314462618, molarVolumeLPerMol: 22.41397 },
+    controlMode: 'flow',
+    inletVelocityTemperatureBasis: 'hot-setpoint',
+    inletAreaBasis: 'open-grid',
+    route: 'bottom',
+    solverModeUsed: 'axisymmetric',
+    isothermal: false,
+    geometry: {
+      nominalApertureBasis: 'circle', nominalApertureAreaMm2: 263.89, unoccludedGridAreaMm2: 240.1,
+      openGridAreaMm2: 240.1, outletOpenGridAreaMm2: 240.1, inletCellCount: 4, outletCellCount: 4,
+      inletRegionCounts: { GAS: 4 }, openVsNominalAreaPct: -9.0, occludedAreaFraction: 0.354,
+      blockageStatus: 'partially-occluded', inletFallbackRelocated: true,
+    },
+    thermalState: {
+      setpointTempK: 1323, inletTempMeanK: 350, inletTempMinK: 300, inletTempMaxK: 412.5,
+      inletTempHarmonicK: 345, outletTempMeanK: 1320, inletTempUniform: false,
+    },
+    flowAndVelocity: {
+      specifiedFlowSlm: 15, specifiedVelocityMs: null, effectiveFlowSlm: 15,
+      actualInletVelocityMs: 0.2, hotEquivalentVelocityOpenGridMs: 0.9, hotEquivalentVelocityNominalMs: 0.85,
+      hotToActualVelocityRatio: 4.5,
+    },
+    fluxConservation: {
+      analyticalMolarFlowMolS: 0.01, analyticalCarbonMolarFlowMolS: 0.005, analyticalMassFlowKgS: 0.0002,
+      discreteFlowMassInflowKgS: 0.0002, discreteFlowMassRelErrPct: 0.214,
+      discreteFlowVolumetricInflowM3S: 0.0001, discreteSpeciesVolumetricInflowM3S: 0.0001,
+      flowVsSpeciesInletVolRelDiffPct: 0.083, discreteSpeciesCarbonInflowMolS: 0.005,
+      discreteSpeciesCarbonRelErrPct: -0.189, outletNormalVolumetricOutflowM3S: 0.0004,
+      outletNetDivergenceOutflowM3S: 0.0005, outletTangentialFlowFractionPct: 18.5,
+    },
+    // Intentionally raw Chinese warnings to prove 0ms structured-code re-localization overrides stale prose
+    warnings: allBoundaryEntries.map(() => '陈旧中文提示'),
+    warningCodes: allBoundaryEntries.map(e => e.code),
+    warningEntries: allBoundaryEntries,
+  };
+
+  const allWindowCodes = [
+    'WINDOW_SCHEDULE', 'WINDOW_IMPORTED_MESH', 'WINDOW_SURFACE_RADIATION', 'WINDOW_TWO_SCALE',
+    'WINDOW_BIMODAL_PORE', 'WINDOW_SITE_SAT_LOCAL', 'WINDOW_SITE_SAT_FEED', 'WINDOW_TEXTURE_LEGACY',
+    'WINDOW_M3_TS_BOSANQUET', 'WINDOW_M3_RIKVOLD_STELL', 'WINDOW_M3_FIBER_ORIENTATION',
+    'WINDOW_M3_LH_SATURATED', 'WINDOW_M3_LH_PATHWAY', 'WINDOW_M4_THERMAL_DANCKWERTS',
+    'WINDOW_M4_SUBSTEP_CONSERVATION', 'WINDOW_M4_TEXTURE_ZHANG2002', 'WINDOW_M4_MOLAR_EXPANSION',
+    'WINDOW_M3_KINETICS_PLUS_M4_TEXTURE', 'WINDOW_M3_KINETICS_PLUS_LEGACY_TEXTURE',
+    'WINDOW_CUSTOM_MECHANISM', 'WINDOW_ANISOTROPIC_TRANSPORT', 'WINDOW_NON_METHANE_OR_NON_RESISTANCE',
+    'WINDOW_TEMP_RANGE', 'WINDOW_PRESSURE_RANGE', 'WINDOW_POROSITY_RANGE', 'WINDOW_DURATION_RANGE',
+    'WINDOW_3D_RESISTANCE_NO_HEATER',
+  ];
+  const windowEntries = allWindowCodes.map(code => ({
+    code,
+    params: code === 'WINDOW_M3_FIBER_ORIENTATION'
+      ? { orientation: 'planar-xy' }
+      : code === 'WINDOW_M4_SUBSTEP_CONSERVATION'
+        ? { mode: 'pfr-damped' }
+        : {},
+  }));
+  const validation = {
+    quantitativeStatus: 'uncalibrated-nominal-model',
+    kineticScale: 1,
+    accuracyStatement: '旧中文说明',
+    literatureConfidence: 'trend-only' as const,
+    windowIssues: allWindowCodes.map(() => '旧中文窗口告警'),
+    windowIssueCodes: allWindowCodes,
+    windowIssueEntries: windowEntries,
+    requiredForPaperReproduction: [],
+  };
+  const solverSim = {
+    solverWarnings: ['旧中文求解器告警1', '旧中文求解器告警2', '旧中文求解器告警3', '旧中文求解器告警4'],
+    solverWarningCodes: [
+      'SOLVER_ISOTHERMAL_CONTROL',
+      'SOLVER_AXISYMMETRIC_REDUCTION',
+      'SOLVER_SUBCELL_STRIP',
+      'SOLVER_3D_RESISTANCE_NO_HEATER',
+    ],
+    solverWarningEntries: [
+      { code: 'SOLVER_ISOTHERMAL_CONTROL', params: {} },
+      { code: 'SOLVER_AXISYMMETRIC_REDUCTION', params: { ids: ['h1', 'h2', 'h3', 'h4', 'h5'], totalCount: 5 } },
+      { code: 'SOLVER_SUBCELL_STRIP', params: { depthMm: 2.0 } },
+      { code: 'SOLVER_3D_RESISTANCE_NO_HEATER', params: {} },
+    ],
+  };
+
+  withLocale('en', () => {
+    const bEn = formatBoundaryWarnings(boundaryAudit);
+    assert.equal(bEn.length, allBoundaryEntries.length);
+    for (const line of bEn) assertNoCjk(line, 'formatBoundaryWarnings en');
+    assert.ok(bEn[4].includes('+0.083%'));
+    assert.ok(bEn[5].startsWith('Step 2: ') && bEn[5].includes('-0.125%'));
+    assertNoCjk(boundaryAuditSummary(boundaryAudit), 'boundaryAuditSummary en structured');
+
+    const accEn = formatValidationAccuracy(validation);
+    assertNoCjk(accEn, 'formatValidationAccuracy en');
+    assert.ok(accEn.includes('nominal') && accEn.includes('trend analysis'));
+
+    const wEn = formatValidationIssues(validation);
+    assert.equal(wEn.length, 27);
+    for (const line of wEn) assertNoCjk(line, 'formatValidationIssues en');
+    assert.ok(wEn.some(s => s.includes('planar-xy')));
+    assert.ok(wEn.some(s => s.includes('pfr-damped')));
+
+    const sEn = formatSolverWarnings(solverSim);
+    assert.equal(sEn.length, 4);
+    for (const line of sEn) assertNoCjk(line, 'formatSolverWarnings en');
+    assert.ok(sEn[1].includes('h1, h2, h3, h4') && sEn[1].includes('5 total'));
+    assert.ok(sEn[2].includes('2 mm'));
+
+    const sim = simulate(validateConfig({ ...DEFAULT, hours: 10 }));
+    sim.validation = validation;
+    sim.diagnostics = { ...(sim.diagnostics as NonNullable<typeof sim.diagnostics>), boundaryAudit };
+    assertNoCjk(generateEngineeringReportHtml(sim, 0), 'engineering report with stale zh strings + structured entries');
+
+    const notFittedEn = formatCalibrationNotFitted(['活化能', '气相裂解速率', 'effective diffusivity correlations', '反应器入口几何']);
+    for (const item of notFittedEn) assertNoCjk(item, 'formatCalibrationNotFitted en');
+    assert.ok(notFittedEn.includes('activation energies'));
+  });
+
+  withLocale('zh-CN', () => {
+    const bZh = formatBoundaryWarnings(boundaryAudit);
+    assert.ok(bZh[5].startsWith('第 2 步') && bZh[5].includes('-0.125%'));
+    assert.ok(CJK_RE.test(formatValidationAccuracy(validation)));
+    assert.equal(formatValidationIssues(validation).length, 27);
+    assert.ok(formatSolverWarnings(solverSim)[1].includes('等 5 件'));
+    const notFittedZh = formatCalibrationNotFitted(['activation energies', 'gas-phase cracking rates', 'effective diffusivity correlations', 'reactor inlet geometry']);
+    assert.deepEqual(notFittedZh, ['活化能', '气相裂解速率', '有效扩散率关联式', '反应器入口几何']);
+  });
+});
+
+test('M5 blind runner outputs and campaign audit/CI95 render with zero CJK in en and localize cleanly in zh-CN', () => {
+  const blindHtmlEn = withLocale('en', () =>
+    blindGapLedgerHtml({
+      cumulativeCases: 45,
+      independentLabCases: 35,
+      fibrousIndependentCases: 33,
+      cumulativeSpatialReadings: 125,
+      fibrousSpatialReadings: 80,
+      propaneCases: 15,
+      targets: [
+        { id: 'cases', required: 30, achieved: 45, status: 'met', detail: '45 verified cases' },
+        { id: 'multi_layer', required: 3, achieved: 0, status: 'open', detail: 'Needs partner furnace data' },
+      ],
+    }) + blindValidationResultsHtml({
+      protocol: 'Phase-M5-Independent-Blind-Validation',
+      split: 'blind',
+      scored: false,
+      scorecard: null,
+      frozenParameters: true,
+      zeroFitting: true,
+      gridResolution: 'fast',
+      elapsedSec: 1.42,
+      results: {
+        'park1994-krict-propane': {
+          sourceId: 'park1994-krict-propane',
+          split: 'blind',
+          presets: [
+            {
+              modelPreset: 'legacy',
+              displaySummary: {
+                primaryMetrics: [{ key: 'rmse', label: 'Density RMSE', value: 0.142, unit: 'g/cm³' }],
+                failedSteps: 0,
+                maxCarbonImbalancePct: 0.45,
+                elapsedSec: 0.91,
+              },
+              displayCases: [{
+                caseId: 'P1',
+                condition: '1050 °C, 10 kPa, C3H8',
+                metricLabel: 'Bulk Density',
+                observed: '1.42 g/cm³',
+                predicted: '1.56 g/cm³',
+                error: '+9.9%',
+                failedSteps: 0,
+                carbonImbalancePct: 0.45,
+              }],
+            },
+            {
+              modelPreset: 'm3-lh-pathway',
+              skipped: true,
+              skipCode: 'PRESET_METHANE_ONLY',
+              skipReason: 'Methane only',
+            },
+          ],
+        },
+      },
+    }),
+  );
+  assertNoCjk(blindHtmlEn, 'blindValidationResultsHtml + blindGapLedgerHtml en');
+  assert.doesNotMatch(blindHtmlEn, /score-cell|\bPass\b|达标/);
+
+  const draft = auditCampaignDraft({
+    runId: 'Run-01',
+    isSynthetic: true,
+    config: { hours: 2, temperature: 1050 },
+    points: [{ timeHours: 2, meanDensity: 0.25 }],
+    specimenIds: ['SP-1'],
+    batchId: 'B-1',
+    holdoutRuns: [{
+      runId: ' run-01 ',
+      config: { hours: 2, temperature: 1060 },
+      points: [{ timeHours: 2, meanDensity: 0.26 }],
+      specimenIds: ['sp-1'],
+      batchId: 'b-1',
+    }],
+  });
+  assert.equal(draft.valid, false);
+  const preflightEn = withLocale('en', () => renderCampaignPreflightHtml(draft));
+  assertNoCjk(preflightEn, 'renderCampaignPreflightHtml en');
+
+  const fitEn = withLocale('en', () => renderCampaignFitSummary({
+    converged: true,
+    identifiable: true,
+    parameters: { kineticScale: 1.1234 },
+    ci95: { kineticScale: [1.02, 1.24] },
+    intakeAudit: {
+      valid: true, strictReady: false, isSynthetic: true, trainRunCount: 1, holdoutRunCount: 1,
+      errorCodes: [], errors: [], warningCodes: ['INTAKE_SYNTHETIC_DATA'], warnings: ['Synthetic data'],
+    },
+    training: [{ runId: 'A', meanAbsGainErrorPct: 2.1, flowBalancePassed: true, speciesOk: true, carbonOk: true, carbonImbalancePct: 0.12 }],
+    holdout: [{ runId: 'B', meanAbsGainErrorPct: 3.4, flowBalancePassed: true, speciesOk: false, speciesFailedSteps: 2, carbonOk: false, carbonImbalancePct: 2.34 }],
+  }));
+  assertNoCjk(fitEn, 'renderCampaignFitSummary en');
+  assert.ok(fitEn.includes('[1.020, 1.240]'));
 });

@@ -83,6 +83,9 @@ import { generateEngineeringReportHtml } from './ui/report';
 import { StudiesPanel } from './ui/studies';
 import {
   carbonStatus,
+  formatBoundaryWarnings,
+  formatSolverWarnings,
+  formatValidationAccuracy,
   inletVelocityOnModeSwitch,
   isSpeciesConvergenceFailed,
   kineticsModelOptions,
@@ -855,11 +858,11 @@ function updateDiagnosticsStrip(): void {
           : result?.validation
             ? t('results.diagUncal')
             : '';
-      const boundaryWarnings = d.boundaryAudit?.warnings ?? [];
+      const boundaryWarnings = formatBoundaryWarnings(d.boundaryAudit);
       const boundaryTag = boundaryWarnings.length ? t('results.diagBoundaryWarns', { count: boundaryWarnings.length }) : '';
       convEl.textContent = `${base}${ecviSuffix}${boundaryTag}${validationTag}`;
-      const titleParts = [result?.validation?.accuracyStatement, ...boundaryWarnings].filter(Boolean);
-      if (titleParts.length) convEl.title = titleParts.join('\n');
+      const titleParts = [formatValidationAccuracy(result?.validation), ...boundaryWarnings].filter(Boolean);
+      convEl.title = titleParts.join('\n');
       convEl.classList.toggle('is-ok', !anyFailed);
       convEl.classList.toggle('is-warn', anyFailed);
     } else {
@@ -1452,7 +1455,7 @@ function updateResultMeta(): void {
   resultMeta.textContent = (isHit
     ? `${engineTag} · ${t('main.cacheHit')}`
     : `${engineTag} · ${elapsedLabel}`) + reductionLabel;
-  resultMeta.title = sim.solverWarnings?.join('\n') ?? '';
+  resultMeta.title = formatSolverWarnings(sim).join('\n');
 }
 
 function clearCurrentResultForConfigChange(): void {
@@ -3129,7 +3132,7 @@ function renderAuthSlot(auth: AuthStatus): void {
     return;
   }
   const googleSvg = '<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7Z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.8-2.1-6.8-5H1.2v3.1A12 12 0 0 0 12 24Z"/><path fill="#FBBC05" d="M5.2 14.2a7.2 7.2 0 0 1 0-4.4V6.7H1.2a12 12 0 0 0 0 10.6l4-3.1Z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.4.6 4.6 1.8l3.5-3.5C18 1.2 15.2 0 12 0 7.3 0 3.2 2.7 1.2 6.7l4 3.1c1-2.9 3.6-5 6.8-5Z"/></svg>';
-  slot.innerHTML = `<a class="button auth-google-btn" href="/api/auth/google/login">${googleSvg}<span>${escapeHtml(t('auth.googleLogin'))}</span></a>`;
+  slot.innerHTML = `<a class="button auth-google-btn" href="/api/auth/google/login?lang=${encodeURIComponent(getLocale())}">${googleSvg}<span>${escapeHtml(t('auth.googleLogin'))}</span></a>`;
 }
 
 function updateJobsBadge(jobs: PersistedJobSummary[]): void {
@@ -3420,6 +3423,9 @@ function refreshLocaleUi(): void {
   updateDiagnosticsStrip();
   updateFrame();
   renderResults({ rebuildCompareFields: true, preserveStudiesInputs: true });
+  if (latestHealth.online) {
+    void studies.refreshLocaleCatalogs(view === 'studies' ? element('#results-content') : null);
+  }
   if (jobsDialog.open) void refreshJobsList();
   if (activePlacementText) {
     const baseText = activePlacementText();

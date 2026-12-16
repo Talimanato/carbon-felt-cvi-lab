@@ -8,7 +8,7 @@ import {
   runOptimization,
 } from '../simulation-client';
 import { escapeHtml } from './dom';
-import { getLocale, t, type MessageKey } from '../i18n.ts';
+import { t, type MessageKey } from '../i18n.ts';
 
 const SAMPLE_PLC_CSV = `time_h,temp_zone1_C,temp_zone2_C,temp_zone3_C,pressure_kPa,flow_SLM,ch4_pct
 0,920,930,925,10,12,40
@@ -98,6 +98,12 @@ function renderParetoChart(res: OptimizationResult): string {
     </table></div>`;
 }
 
+function formatTwinRowLabel(raw: string): string {
+  const m = /^(?:碳毡第\s*(\d+)\s*层|Felt Layer\s+(\d+))$/.exec(raw.trim());
+  if (m) return t('prod.twin.feltLayer', { n: m[1] || m[2] });
+  return raw;
+}
+
 function renderTwinReplay(res: TwinReplayResult | null): string {
   if (!res) return '';
   const cal = res.suggestedCalibration
@@ -116,7 +122,7 @@ function renderTwinReplay(res: TwinReplayResult | null): string {
     ${cal}
     ${res.rows.length ? `<div class="table-wrap"><table>
       <thead><tr><th>${escapeHtml(t('prod.twin.colPos'))}</th><th>${escapeHtml(t('prod.twin.colPred'))}</th><th>${escapeHtml(t('prod.twin.colObs'))}</th><th>${escapeHtml(t('prod.twin.colErr'))}</th></tr></thead>
-      <tbody>${res.rows.map(r => `<tr><td>${escapeHtml(r.label)}</td><td>${r.predicted.toFixed(3)}</td><td>${r.observed.toFixed(3)}</td><td>${r.error >= 0 ? '+' : ''}${r.error.toFixed(3)}</td></tr>`).join('')}</tbody>
+      <tbody>${res.rows.map(r => `<tr><td>${escapeHtml(formatTwinRowLabel(r.label))}</td><td>${r.predicted.toFixed(3)}</td><td>${r.observed.toFixed(3)}</td><td>${r.error >= 0 ? '+' : ''}${r.error.toFixed(3)}</td></tr>`).join('')}</tbody>
     </table></div>` : ''}`;
 }
 
@@ -134,7 +140,9 @@ export class ProductionPanels {
   renderMarkup(sim: Simulation | null): string {
     const activeMech = this.mechanics ?? sim?.mechanics ?? null;
     const sootRec = sim?.sootRisk
-      ? (getLocale() === 'en' ? t(`prod.sootRecommendation.${sim.sootRisk.level}`) : sim.sootRisk.recommendation)
+      ? (['low', 'moderate', 'high'].includes(sim.sootRisk.level)
+        ? t(`prod.sootRecommendation.${sim.sootRisk.level}`)
+        : sim.sootRisk.recommendation)
       : '';
     const sootBadge = sim?.sootRisk
       ? `<p class="field-hint"><span class="risk-pill risk-${sim.sootRisk.level}">${escapeHtml(t('prod.sootRisk', { level: riskLabel(sim.sootRisk.level), index: sim.sootRisk.riskIndex.toFixed(2) }))}</span> ${escapeHtml(sootRec)}</p>`

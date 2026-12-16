@@ -60,6 +60,11 @@ export type InletVelocityTemperatureBasis = 'inlet' | 'hot-setpoint';
 export type InletAreaBasis = 'open-grid' | 'nominal';
 export type InletBlockageStatus = 'open' | 'partially-occluded' | 'blocked';
 
+export interface StructuredWarningEntry {
+  code: string;
+  params?: Record<string, string | number | string[] | undefined>;
+}
+
 export interface BoundaryAudit {
   slmStandard: {
     temperatureK: number;
@@ -121,6 +126,8 @@ export interface BoundaryAudit {
     outletTangentialFlowFractionPct: number | null;
   };
   warnings: string[];
+  warningCodes?: string[];
+  warningEntries?: StructuredWarningEntry[];
 }
 
 export interface SpeciesConvergenceStep {
@@ -499,6 +506,8 @@ export interface ValidationMetadata {
   kineticScaleSource?: KineticScaleSource;
   accuracyStatement: string;
   windowIssues?: string[];
+  windowIssueCodes?: string[];
+  windowIssueEntries?: StructuredWarningEntry[];
   literatureConfidence?: 'trend-only' | 'within-case-envelope';
   literatureChecks?: Array<{
     benchmarkId: string;
@@ -604,6 +613,8 @@ export interface Simulation {
   mechanics?: MechanicsReport;
   solverModeUsed?: 'axisymmetric' | '3d';
   solverWarnings?: string[];
+  solverWarningCodes?: string[];
+  solverWarningEntries?: StructuredWarningEntry[];
   solverReductions?: Array<{ id: string; kind: string; role: string; shape: string }>;
   elapsedMs?: number;
   config: Config;
@@ -706,6 +717,184 @@ export interface CalibrationResult {
     notFitted: string[];
     validity: string;
   };
+  warnings: string[];
+}
+
+export type BlindPrecursorGas = 'methane' | 'propane';
+export type BlindGridResolution = 'fast' | 'standard' | 'fine';
+
+export interface BlindPresetMetadata {
+  id: string;
+  label: string;
+  microstructureModel: MicrostructureModel;
+  kineticsModel: KineticsModel;
+  supportedGases?: BlindPrecursorGas[];
+}
+
+export interface BlindGapTarget {
+  id: string;
+  required: number | string;
+  achieved: number | string;
+  status: 'met' | 'open';
+  detail: string;
+}
+
+export interface BlindGapLedger {
+  cumulativeCases: number;
+  independentLabCases: number;
+  fibrousIndependentCases: number;
+  cumulativeSpatialReadings: number;
+  fibrousSpatialReadings: number;
+  propaneCases: number;
+  targets: BlindGapTarget[];
+}
+
+export interface BlindCatalogDataset {
+  sourceId: string;
+  citation?: string;
+  paper?: string;
+  title?: string;
+  doi?: string;
+  lab?: string;
+  labLineage?: string;
+  furnace?: string;
+  substrate?: string;
+  precursor?: string;
+  precursorGas?: BlindPrecursorGas;
+  supportedPresets?: string[];
+  specimens?: string | string[] | number;
+  material?: string;
+  fixture?: string;
+  gasBasis?: string;
+  tpHistory?: string;
+  measurementMethod?: string;
+  uncertainty?: string;
+  digitizedFlag?: boolean;
+  missingItems?: string | string[];
+  duplicateCheck?: string;
+  split?: string;
+  caseCount?: number;
+  spatialReadingCount?: number;
+  cases?: unknown[];
+  referenceSummary?: Record<string, unknown>;
+}
+
+export interface BlindCatalogResponse {
+  status?: string;
+  protocol?: string;
+  catalogVersion?: string;
+  split: string;
+  scored: boolean;
+  scorecard?: null;
+  frozenParameters: boolean;
+  zeroFitting: boolean;
+  datasetCount?: number;
+  note?: string;
+  frozenModelPresets?: BlindPresetMetadata[];
+  datasets: BlindCatalogDataset[];
+  excludedCandidates?: Array<{ paper: string; doi?: string; reason: string }>;
+  gapLedger?: BlindGapLedger;
+}
+
+export interface BlindValidationRunRequest {
+  datasetIds: string[];
+  modelPresets: string[];
+  grid: 'fast' | 'standard';
+}
+
+export interface BlindDisplayMetric {
+  key: string;
+  label: string;
+  value: number | string;
+  unit: string;
+}
+
+export interface BlindDisplaySummary {
+  primaryMetrics: BlindDisplayMetric[];
+  failedSteps: number;
+  maxCarbonImbalancePct?: number | null;
+  elapsedSec: number;
+}
+
+export interface BlindDisplayCase {
+  caseId: string;
+  condition: string;
+  metricLabel: string;
+  observed: string;
+  predicted: string;
+  error: string;
+  errorUnit?: string;
+  failedSteps: number;
+  carbonImbalancePct?: number | null;
+  elapsedSec?: number;
+  outOfWindow?: boolean;
+}
+
+export interface BlindPresetRunRow {
+  modelPreset: string;
+  microstructureModel?: string;
+  kineticsModel?: string;
+  skipped?: boolean;
+  skipCode?: string;
+  skipReason?: string;
+  failedSteps?: number;
+  elapsedSec?: number;
+  displaySummary?: BlindDisplaySummary | null;
+  displayCases?: BlindDisplayCase[];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cases?: any[];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  P5?: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  P100?: any;
+  predictedRatioP100OverP5?: number;
+  targetRatioP100OverP5?: number;
+  allCasesRhoRmseGcm3?: number;
+  allCasesRhoMaeGcm3?: number;
+  allCasesDeltaRhoMapePct?: number;
+  openPoreRhoRmseGcm3?: number;
+  openPoreDeltaRhoMapePct?: number;
+  part2MeanAbsEndErrPct?: number | null;
+  part2MeanTransientDmRmse?: number | null;
+  part3PureMeanAbsEndErrPct?: number | null;
+  part3PureMeanTransientDmRmse?: number | null;
+  [key: string]: unknown;
+}
+
+export interface BlindDatasetRunResult {
+  sourceId: string;
+  split?: string;
+  metadata?: BlindCatalogDataset;
+  groundTruth?: Record<string, unknown>;
+  presets?: BlindPresetRunRow[];
+  results?: BlindPresetRunRow[];
+}
+
+export interface BlindValidationRunResponse {
+  status?: string;
+  protocol: string;
+  split: string;
+  scored: boolean;
+  scorecard: null;
+  frozenParameters: boolean;
+  zeroFitting: boolean;
+  gridResolution: string;
+  datasetIds?: string[];
+  modelPresets?: string[];
+  elapsedSec: number;
+  results?: Record<string, BlindDatasetRunResult> | BlindDatasetRunResult[];
+  datasets?: BlindDatasetRunResult[];
+}
+
+export interface CampaignIntakeAudit {
+  valid: boolean;
+  strictReady: boolean;
+  isSynthetic: boolean;
+  trainRunCount: number;
+  holdoutRunCount: number;
+  errorCodes: string[];
+  errors: string[];
+  warningCodes: string[];
   warnings: string[];
 }
 
