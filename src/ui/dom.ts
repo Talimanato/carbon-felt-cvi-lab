@@ -1,3 +1,5 @@
+import { t } from '../i18n.ts';
+
 const icons = {
   cube: '<path d="m12 3 9 5v8l-9 5-9-5V8Z"/><path d="m3 8 9 5 9-5M12 13v8M7.5 5.5l9 5"/>',
   play: '<path d="m9 5 11 7-11 7Z"/>',
@@ -41,6 +43,6 @@ export function escapeHtml(value: string): string {
 }
 export function element<T extends HTMLElement = HTMLElement>(selector: string): T {
   const result = document.querySelector<T>(selector);
-  if (!result) throw new Error(`缺少界面元素 ${selector}`);
+  if (!result) throw new Error(t('dom.missingElement', { selector }));
   return result;
 }

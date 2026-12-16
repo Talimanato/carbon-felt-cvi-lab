@@ -1,5 +1,6 @@
-import type { GridResolution } from "../model.ts";
-import { escapeHtml } from "./dom.ts";
+import type { GridResolution } from '../model.ts';
+import { escapeHtml } from './dom.ts';
+import { getLocale, t } from '../i18n.ts';
 
 export interface MeshStudy {
   grids: Array<{
@@ -20,30 +21,31 @@ export interface MeshStudy {
 }
 
 const metrics = [
-  ['meanDensity', '平均密度 (g/cm³)', 4],
-  ['uniformity', '均匀性 (%)', 2],
-  ['crustingRatio', '结壳比 (×)', 3],
+  ['meanDensity', 'mesh.meanDensity', 4],
+  ['uniformity', 'mesh.uniformity', 2],
+  ['crustingRatio', 'mesh.crustingRatio', 3],
 ] as const;
 
 export function meshStudyTable(study: MeshStudy): string {
   const statusLabel: Record<string, string> = {
-    oscillatory: '振荡，无法估计',
-    undetermined: '无法估计',
-    'flow-balance-failed': '流量平衡未达标',
-    'species-convergence-failed': '组分未收敛，无法估计',
+    oscillatory: t('mesh.status.oscillatory'),
+    undetermined: t('mesh.status.undetermined'),
+    'flow-balance-failed': t('mesh.status.flow-balance-failed'),
+    'species-convergence-failed': t('mesh.status.species-convergence-failed'),
   };
+  const locale = getLocale();
   const hasSpeciesFailure = metrics.some(([key]) => study.metrics[key]?.status === 'species-convergence-failed');
-  return `${hasSpeciesFailure ? '<p class="audit-warn">存在网格档位组分未收敛，Richardson GCI 不可用。</p>' : ''}
-    <div class="table-wrap" tabindex="0" role="region" aria-label="网格研究数据"><table class="mesh-study-table">
-    <thead><tr><th>终态指标</th>${study.grids.map(grid => `<th>${grid.resolution}<br>${grid.shape.join(' × ')}</th>`).join('')}<th>细网格 GCI</th></tr></thead>
-    <tbody><tr><th scope="row">计算单元数</th>${study.grids.map(grid => `<td>${grid.cellCount.toLocaleString()}</td>`).join('')}<td>—</td></tr>
-    ${metrics.map(([key, label, digits]) => {
+  return `${hasSpeciesFailure ? `<p class="audit-warn">${escapeHtml(t('mesh.speciesFailBanner'))}</p>` : ''}
+    <div class="table-wrap" tabindex="0" role="region" aria-label="${escapeHtml(t('mesh.tableAria'))}"><table class="mesh-study-table">
+    <thead><tr><th>${escapeHtml(t('mesh.colMetric'))}</th>${study.grids.map(grid => `<th>${grid.resolution}<br>${grid.shape.join(' × ')}</th>`).join('')}<th>${escapeHtml(t('mesh.colGci'))}</th></tr></thead>
+    <tbody><tr><th scope="row">${escapeHtml(t('mesh.cellCount'))}</th>${study.grids.map(grid => `<td>${grid.cellCount.toLocaleString(locale)}</td>`).join('')}<td>—</td></tr>
+    ${metrics.map(([key, labelKey, digits]) => {
       const estimate = study.metrics[key];
       const isFailure = estimate.status === 'species-convergence-failed' || estimate.status === 'flow-balance-failed';
       const cell = estimate.status === 'estimated'
         ? `${estimate.relativePct?.toPrecision(3) ?? '—'}%<br>[${estimate.interval!.map(v => v.toFixed(digits)).join(', ')}]`
-        : (statusLabel[estimate.status] ?? escapeHtml(estimate.status));
-      return `<tr><th scope="row">${label}</th>${study.grids.map(grid => `<td>${grid[key].toFixed(digits)}</td>`).join('')}
+        : escapeHtml(statusLabel[estimate.status] ?? estimate.status);
+      return `<tr><th scope="row">${escapeHtml(t(labelKey))}</th>${study.grids.map(grid => `<td>${grid[key].toFixed(digits)}</td>`).join('')}
         <td${isFailure ? ' class="audit-warn"' : ''}>${cell}</td></tr>`;
     }).join('')}</tbody></table></div>`;
 }

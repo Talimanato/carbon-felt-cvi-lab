@@ -1,13 +1,21 @@
 import loadOcct from 'occt-import-js';
 import wasmUrl from 'occt-import-js/dist/occt-import-js.wasm?url';
 
+export type StepWorkerErrorCode = 'noSolid' | 'triangleLimit' | 'readFailed';
+
 self.onmessage = async (event: MessageEvent<{ data: ArrayBuffer; up: string }>) => {
   try {
     const occt = await loadOcct({ locateFile: () => wasmUrl });
     const result = occt.ReadStepFile(new Uint8Array(event.data.data), { linearUnit: 'millimeter' });
-    if (!result.success || !result.meshes?.length) throw new Error('STEP 文件未生成可用实体。');
+    if (!result.success || !result.meshes?.length) {
+      self.postMessage({ errorCode: 'noSolid' satisfies StepWorkerErrorCode });
+      return;
+    }
     const vertexCount = result.meshes.reduce((total, mesh) => total + mesh.index.array.length, 0);
-    if (vertexCount < 12 || vertexCount > 15000) throw new Error('STEP 须为闭合实体，最多 5000 个三角面。');
+    if (vertexCount < 12 || vertexCount > 15000) {
+      self.postMessage({ errorCode: 'triangleLimit' satisfies StepWorkerErrorCode });
+      return;
+    }
 
     const { up } = event.data;
     const positions: number[] = [];
@@ -31,6 +39,9 @@ self.onmessage = async (event: MessageEvent<{ data: ArrayBuffer; up: string }>) 
     const vertices = positions.map((coordinate, i) => Math.round((coordinate - center[i % 3]) * 1e6) / 1e6);
     self.postMessage({ vertices });
   } catch (error) {
-    self.postMessage({ error: error instanceof Error ? error.message : '无法读取 STEP 实体。' });
+    self.postMessage({
+      errorCode: 'readFailed' satisfies StepWorkerErrorCode,
+      error: error instanceof Error ? error.message : undefined,
+    });
   }
 };

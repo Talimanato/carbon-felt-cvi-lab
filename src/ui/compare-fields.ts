@@ -1,15 +1,20 @@
-import { FIELD_LABELS, fieldFrame, probeField, type Point, type Scalar } from '../field-data';
-import type { Simulation } from '../model';
+import { FIELD_LABELS, fieldFrame, probeField, type Point, type Scalar } from '../field-data.ts';
+import type { Simulation } from '../model.ts';
+import { getLocale, t } from '../i18n.ts';
+import { escapeHtml } from './dom.ts';
 
-export const compareFields = `<details class="compare-fields"><summary>同步场对比</summary>
-  <div class="study-actions"><label>物理量 <select data-field>
-    ${Object.entries(FIELD_LABELS).map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}
+export function compareFieldsMarkup(): string {
+  const panels = [t('compare.panelA'), t('compare.panelB'), t('compare.panelDiff')];
+  return `<details class="compare-fields"><summary>${escapeHtml(t('compare.fieldsSummary'))}</summary>
+  <div class="study-actions"><label>${escapeHtml(t('compare.fieldsQty'))} <select data-field>
+    ${Object.entries(FIELD_LABELS).map(([key, label]) => `<option value="${key}">${escapeHtml(label)}</option>`).join('')}
   </select></label>
-  <label>剖面 <select data-plane><option value="xy">XY 纵剖</option><option value="zy">ZY 侧剖</option><option value="xz">XZ 横剖</option></select></label></div>
+  <label>${escapeHtml(t('compare.fieldsPlane'))} <select data-plane><option value="xy">${escapeHtml(t('viewport.sliceXY'))}</option><option value="zy">${escapeHtml(t('viewport.sliceZY'))}</option><option value="xz">${escapeHtml(t('viewport.sliceXZ'))}</option></select></label></div>
   <p data-scale class="field-hint" role="status"></p>
   <div class="compare-field-panels">
-    ${['对照 A', '当前 B', '差值 B − A'].map(label => `<figure><figcaption>${label}</figcaption><canvas width="72" height="72" aria-label="${label}"></canvas></figure>`).join('')}
+    ${panels.map(label => `<figure><figcaption>${escapeHtml(label)}</figcaption><canvas width="72" height="72" aria-label="${escapeHtml(label)}"></canvas></figure>`).join('')}
   </div></details>`;
+}
 
 const size = 72;
 
@@ -41,7 +46,7 @@ export function updateComparisonFields(host: HTMLElement, a: Simulation, b: Simu
   const frameA = fieldFrame(a, sharedHour);
   const frameB = fieldFrame(b, sharedHour);
   if (!frameA || !frameB || !frameA.fields[field] || !frameB.fields[field]) {
-    legend.textContent = '两次运行都需要提供所选三维场。';
+    legend.textContent = t('compare.fieldsUnavailable');
     canvases.forEach(canvas => { canvas.hidden = true; });
     return;
   }
@@ -67,8 +72,16 @@ export function updateComparisonFields(host: HTMLElement, a: Simulation, b: Simu
   const values = [...valuesA, ...valuesB].filter(Number.isFinite);
   const min = Math.min(...values), max = Math.max(...values);
   const delta = Math.max(1e-10, ...differences.filter(Number.isFinite).map(Math.abs));
-  const time = sharedHour.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
-  legend.textContent = `${time} h · ${width} × ${extent} mm · ${FIELD_LABELS[field]} · A/B ${min.toPrecision(3)} 至 ${max.toPrecision(3)} · 差值 ±${delta.toPrecision(3)}`;
+  const time = sharedHour.toLocaleString(getLocale(), { maximumFractionDigits: 2 });
+  legend.textContent = t('compare.fieldsLegend', {
+    time,
+    width,
+    extent,
+    field: FIELD_LABELS[field],
+    min: min.toPrecision(3),
+    max: max.toPrecision(3),
+    delta: delta.toPrecision(3),
+  });
   canvases.forEach(canvas => { canvas.hidden = false; });
   paint(canvases[0], valuesA, min, max);
   paint(canvases[1], valuesB, min, max);

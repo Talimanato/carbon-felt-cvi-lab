@@ -1,4 +1,4 @@
-import { simulate, type Config } from './model';
+import { simulate, type Config, type WorkerPhaseKey } from './model';
 import { generateArrangement } from './arrangement';
 import type { ArrangementObject } from './arrangement';
 import { applyVoxelDensification } from './physics/couple';
@@ -10,35 +10,43 @@ import { createSensorReadings } from './physics/sensors';
 import { normalizeVelocityForTransport, precursorInletValue, solveSpeciesTransport, workerTransportScaling } from './physics/transport';
 import { boundaryForRoute, voxelizeFurnace } from './physics/voxelize';
 
-type ProgressEmitter = (step: number, phase: string) => void;
+type ProgressEmitter = (step: number, phaseKey: WorkerPhaseKey) => void;
+
+class PortBlockedError extends Error {
+  readonly port: 'inlet' | 'outlet';
+  constructor(port: 'inlet' | 'outlet') {
+    super(`portBlocked:${port}`);
+    this.port = port;
+  }
+}
 
 // Quasi-steady multiphysics sequence from the literature architecture:
 // reactor flow -> precursor advection/diffusion/reaction -> slow densification integration.
 function solveMultiphysics(config: Config, arrangement: ArrangementObject[] | undefined, emitProgress: ProgressEmitter) {
-  emitProgress(4, '体素化炉膛与工装');
+  emitProgress(4, 'voxelize');
   const objects = arrangement ?? generateArrangement(config);
   const grid = voxelizeFurnace(config, 24, 36, 24, objects);
   const boundary = boundaryForRoute(config.route, config);
   const ports = boundaryPorts(grid, boundary);
   for (const key of ['inlet', 'outlet'] as const) {
-    if (!ports[key].length) throw new Error(`${key === 'inlet' ? '进气口' : '出气口'}没有可通流网格单元，请增大开口或移动遮挡构件`);
+    if (!ports[key].length) throw new PortBlockedError(key);
   }
   const electromagnetic = solveElectromagneticField(config, grid, objects);
-  emitProgress(8, '求解热场与电磁耦合');
+  emitProgress(8, 'thermalEm');
   const thermal = solveThermalField(
     config,
     grid,
     420,
     objects,
     electromagnetic.power,
-    (iteration, total) => emitProgress(8 + (iteration / total) * 22, '求解热场与电磁耦合'),
+    (iteration, total) => emitProgress(8 + (iteration / total) * 22, 'thermalEm'),
   );
   const solver = new LatticeBoltzmannFlow(grid.nx, grid.ny, grid.nz, grid.solid, grid.porous, grid.solidFraction);
-  emitProgress(32, '求解炉内三维流动');
+  emitProgress(32, 'flow');
   for (let i = 0; i < 360; i++) {
     solver.step();
     solver.applyBoundary(boundary, ports);
-    if (i % 24 === 23 || i === 359) emitProgress(32 + ((i + 1) / 360) * 18, '求解炉内三维流动');
+    if (i % 24 === 23 || i === 359) emitProgress(32 + ((i + 1) / 360) * 18, 'flow');
   }
   applyThermalBuoyancy(config, grid, solver.velocity, thermal.temperature);
   solver.applyBoundary(boundary, ports);
@@ -48,24 +56,24 @@ function solveMultiphysics(config: Config, arrangement: ArrangementObject[] | un
     { ...grid, velocity: flow.velocity },
     transportParams.targetMeanSpeed,
   );
-  emitProgress(52, '求解前驱体输运反应');
+  emitProgress(52, 'transport');
   const transport = solveSpeciesTransport({ ...grid, velocity: transportVelocity }, boundary, {
     steps: 260,
     diffusivity: transportParams.diffusivity,
     reaction: transportParams.reaction,
     inletValue: precursorInletValue(config),
-    onIteration: (iteration, total) => emitProgress(52 + (iteration / total) * 18, '求解前驱体输运反应'),
+    onIteration: (iteration, total) => emitProgress(52 + (iteration / total) * 18, 'transport'),
   });
-  emitProgress(72, '积分碳毡增密演化');
+  emitProgress(72, 'densify');
   const voxel = densifyVoxels(
     config,
     grid,
     transport.concentration,
     thermal.temperature,
-    (iteration, total) => emitProgress(72 + (iteration / total) * 24, '积分碳毡增密演化'),
+    (iteration, total) => emitProgress(72 + (iteration / total) * 24, 'densify'),
   );
   const sensors = createSensorReadings(config, grid, flow.velocity, transport.concentration, thermal.temperature);
-  emitProgress(97, '装配三维结果场');
+  emitProgress(97, 'assemble');
   return { grid, flow, voxel, thermal, electromagnetic, sensors };
 }
 
@@ -74,7 +82,7 @@ self.onmessage = (event: MessageEvent<{ id: number; config: Config; arrangement?
   try {
     const config = event.data.config;
     const result = simulate(config);
-    const emitProgress: ProgressEmitter = (step, phase) => {
+    const emitProgress: ProgressEmitter = (step, phaseKey) => {
       const bounded = Math.max(1, Math.min(99, step));
       const frame = result.frames[Math.min(
         result.frames.length - 1,
@@ -91,7 +99,7 @@ self.onmessage = (event: MessageEvent<{ id: number; config: Config; arrangement?
           crustingRatio: result.diagnostics?.crustingRatio ?? 0,
           pressureDropPa: frame?.diagnostics?.pressureDropPa ?? 0,
           feltMeanTempC: frame?.diagnostics?.feltMeanTempC ?? config.temperature,
-          phase,
+          phaseKey,
         },
       });
     };
@@ -107,9 +115,15 @@ self.onmessage = (event: MessageEvent<{ id: number; config: Config; arrangement?
       maxMagnetic: multiphysics.electromagnetic.maxMagnetic };
     result.sensors = multiphysics.sensors;
     result.elapsedMs = performance.now() - startedAt;
-    emitProgress(100, '完成结果装配');
+    emitProgress(100, 'done');
     self.postMessage({ id: event.data.id, result });
   } catch (error) {
-    self.postMessage({ id: event.data.id, error: error instanceof Error ? error.message : '计算失败' });
+    if (error instanceof PortBlockedError) {
+      self.postMessage({ id: event.data.id, errorCode: 'portBlocked', port: error.port });
+    } else if (error instanceof Error && error.message) {
+      self.postMessage({ id: event.data.id, error: error.message });
+    } else {
+      self.postMessage({ id: event.data.id, errorCode: 'failed' });
+    }
   }
 };

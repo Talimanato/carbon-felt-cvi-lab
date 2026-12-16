@@ -1,3 +1,5 @@
+import { t } from '../i18n.ts';
+
 // Minimal D3Q19 lattice-Boltzmann solver for laminar reactor-scale gas flow.
 // Lattice units are deliberate: results are normalized flow topology, not calibrated physical velocities.
 export const Q = 19;
@@ -93,7 +95,7 @@ export class LatticeBoltzmannFlow {
 
   constructor(nx: number, ny: number, nz: number, solid: Uint8Array, porous: Uint8Array,
     solidFraction?: Uint8Array, drag?: Float32Array) {
-    if (solid.length !== nx * ny * nz || porous.length !== solid.length) throw new Error('流场网格标签尺寸不一致');
+    if (solid.length !== nx * ny * nz || porous.length !== solid.length) throw new Error(t('physics.flowMaskSize'));
     this.nx = nx; this.ny = ny; this.nz = nz;
     this.solid = solid; this.porous = porous;
     this.solidFraction = solidFraction;

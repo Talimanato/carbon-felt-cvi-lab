@@ -1,10 +1,14 @@
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { setLocale } from '../src/i18n.ts';
 import { boundaryCoordinates, boundaryPorts, LatticeBoltzmannFlow, type FlowBoundary } from '../src/physics/lbm.ts';
 import { createSensorReadings } from '../src/physics/sensors.ts';
 import { normalizeVelocityForTransport, precursorInletValue, solveSpeciesTransport, workerTransportScaling } from '../src/physics/transport.ts';
 import { boundaryForRoute, voxelizeFurnace } from '../src/physics/voxelize.ts';
 import { DEFAULT, portGeometry, sensorPositions, validateConfig } from '../src/model.ts';
+
+before(() => setLocale('zh-CN'));
+after(() => setLocale('en'));
 
 function flowField(steps = 80) {
   const grid = voxelizeFurnace(DEFAULT, 18, 28, 18);

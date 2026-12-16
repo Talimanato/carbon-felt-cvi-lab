@@ -1,8 +1,12 @@
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { setLocale } from '../src/i18n.ts';
 import { generateArrangement } from '../src/arrangement.ts';
 import { constrainArrangement, copyArrangementHeight, fitArrangementPosition, moveArrangementObject, sanitizeArrangement, updateArrangementForPreset } from '../src/physics/arrangement-edit.ts';
 import { DEFAULT } from '../src/model.ts';
+
+before(() => setLocale('zh-CN'));
+after(() => setLocale('en'));
 
 test('free arrangement edits are clamped inside the furnace', () => {
   const objects = generateArrangement(DEFAULT);

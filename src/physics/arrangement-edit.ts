@@ -1,5 +1,6 @@
 import { generateArrangement, type ArrangementObject } from '../arrangement.ts';
 import type { Config } from '../model.ts';
+import { t } from '../i18n.ts';
 
 export interface ArrangementEditIssue { objectId: string; message: string }
 export interface ArrangementEditResult { objects: ArrangementObject[]; issues: ArrangementEditIssue[] }
@@ -89,7 +90,7 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
         if (item.depth !== undefined) item.depth *= scale;
       }
       horizontal = objectRadius(item);
-      issues.push({ objectId: item.id, message: '预览和求解中的构件水平尺寸已缩放至炉膛内' });
+      issues.push({ objectId: item.id, message: t('arrangementEdit.scaleHorizontal') });
     }
     let vertical = verticalSizeOf(item);
     const maxVertical = Math.max(1, config.height);
@@ -98,7 +99,7 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
       if (item.thickness !== undefined) item.thickness *= scale;
       else if (item.height !== undefined) item.height *= scale;
       vertical = verticalSizeOf(item);
-      issues.push({ objectId: item.id, message: '预览和求解中的构件高度已缩放至炉膛内' });
+      issues.push({ objectId: item.id, message: t('arrangementEdit.scaleVertical') });
     }
     if (maxRadialExtent(item) > radius + 1e-6) {
       const centreRadius = Math.hypot(item.x, item.z);
@@ -114,12 +115,12 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
         }
         item.x *= low; item.z *= low;
       }
-      issues.push({ objectId: item.id, message: '预览和求解中的构件水平位置已限制在炉膛内' });
+      issues.push({ objectId: item.id, message: t('arrangementEdit.clampHorizontal') });
     }
     const maxY = Math.max(0, halfHeight - vertical / 2);
     if (Math.abs(item.y) > maxY) {
       item.y = Math.sign(item.y) * maxY;
-      issues.push({ objectId: item.id, message: '预览和求解中的构件垂直位置已限制在炉膛内' });
+      issues.push({ objectId: item.id, message: t('arrangementEdit.clampVertical') });
     }
     return item;
   });
@@ -130,7 +131,7 @@ export function constrainArrangement(objects: ArrangementObject[], config: Confi
       - Math.max(first.y - verticalSizeOf(first) / 2, second.y - verticalSizeOf(second) / 2);
     const distance = Math.hypot(first.x - second.x, first.z - second.z);
     if (overlapY > 0 && distance < objectRadius(first) + objectRadius(second)) {
-      issues.push({ objectId: second.id, message: '碳毡件之间存在重叠，排布可能不可制造' });
+      issues.push({ objectId: second.id, message: t('arrangementEdit.overlap') });
     }
   }
   return { objects: constrained, issues };

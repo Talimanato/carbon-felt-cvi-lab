@@ -1,10 +1,12 @@
 import type { Config, ProcessSegment } from '../model';
+import { t } from '../i18n.ts';
+import { escapeHtml } from './dom';
 
 const fields = [
-  ['hours', '时长 (h)', 0.01, 500],
-  ['temperature', '目标温度 (°C)', 800, 1300],
-  ['pressure', '绝对压力 (kPa)', 1, 100],
-  ['flow', '标准流量 (SLM)', 0.1, 100],
+  ['hours', 'schedule.hours', 0.01, 500],
+  ['temperature', 'schedule.temperature', 800, 1300],
+  ['pressure', 'schedule.pressure', 1, 100],
+  ['flow', 'schedule.flow', 0.1, 100],
 ] as const;
 
 export function readSchedule(host: HTMLElement): ProcessSegment[] {
@@ -42,32 +44,32 @@ export function renderSchedule(host: HTMLElement, config: Config): void {
   host.innerHTML = config.schedule.map((segment, i) => {
     const isPulse = segment.mode === 'pulse';
     return `<fieldset class="process-row">
-    <legend>工艺段 ${i + 1}</legend>
-    <div class="field-grid">${fields.map(([key, label, low, high]) =>
-      `<label class="field"><span>${label}</span><input type="number" step="any" data-segment-key="${key}" min="${low}" max="${high}" value="${segment[key]}" required></label>`).join('')}</div>
+    <legend>${escapeHtml(t('schedule.segmentTitle', { index: i + 1 }))}</legend>
+    <div class="field-grid">${fields.map(([key, labelKey, low, high]) =>
+      `<label class="field"><span>${escapeHtml(t(labelKey))}</span><input type="number" step="any" data-segment-key="${key}" min="${low}" max="${high}" value="${segment[key]}" required></label>`).join('')}</div>
     <details class="process-operations" ${isPulse || segment.gasFraction != null || segment.targetMeanDensity != null ? 'open' : ''}>
-      <summary>脉冲 P-CVI / 变组分 / 目标停机</summary>
+      <summary>${escapeHtml(t('schedule.pulseSummary'))}</summary>
       <div class="field-grid">
-        <label class="field"><span>工艺模式</span><select data-segment-key="mode">
-          <option value="continuous" ${!isPulse ? 'selected' : ''}>连续等压 ICVI</option>
-          <option value="pulse" ${isPulse ? 'selected' : ''}>脉冲变压 P-CVI</option>
+        <label class="field"><span>${escapeHtml(t('schedule.mode'))}</span><select data-segment-key="mode">
+          <option value="continuous" ${!isPulse ? 'selected' : ''}>${escapeHtml(t('schedule.modeContinuous'))}</option>
+          <option value="pulse" ${isPulse ? 'selected' : ''}>${escapeHtml(t('schedule.modePulse'))}</option>
         </select></label>
-        <label class="field"><span>脉冲次数</span><input type="number" step="1" data-segment-key="pulseCycles" min="0" max="5000" value="${segment.pulseCycles ?? 0}"></label>
-        <label class="field"><span>抽空低压 (kPa)</span><input type="number" step="any" data-segment-key="pulseLowPressureKpa" min="0.05" max="50" value="${segment.pulseLowPressureKpa ?? 0.5}"></label>
-        <label class="field"><span>单次保压 (s)</span><input type="number" step="any" data-segment-key="pulseHoldSeconds" min="1" max="600" value="${segment.pulseHoldSeconds ?? 15}"></label>
-        <label class="field"><span>分段碳源 (%)</span><input type="number" step="any" data-segment-key="gasFraction" min="0" max="100" placeholder="沿用主工况" value="${segment.gasFraction ?? ''}"></label>
-        <label class="field"><span>目标停机密度</span><input type="number" step="0.01" data-segment-key="targetMeanDensity" min="0.2" max="2.1" placeholder="不限" value="${segment.targetMeanDensity ?? ''}"></label>
+        <label class="field"><span>${escapeHtml(t('schedule.pulseCycles'))}</span><input type="number" step="1" data-segment-key="pulseCycles" min="0" max="5000" value="${segment.pulseCycles ?? 0}"></label>
+        <label class="field"><span>${escapeHtml(t('schedule.pulseLowPressure'))}</span><input type="number" step="any" data-segment-key="pulseLowPressureKpa" min="0.05" max="50" value="${segment.pulseLowPressureKpa ?? 0.5}"></label>
+        <label class="field"><span>${escapeHtml(t('schedule.pulseHold'))}</span><input type="number" step="any" data-segment-key="pulseHoldSeconds" min="1" max="600" value="${segment.pulseHoldSeconds ?? 15}"></label>
+        <label class="field"><span>${escapeHtml(t('schedule.gasFraction'))}</span><input type="number" step="any" data-segment-key="gasFraction" min="0" max="100" placeholder="${escapeHtml(t('schedule.gasFractionPlaceholder'))}" value="${segment.gasFraction ?? ''}"></label>
+        <label class="field"><span>${escapeHtml(t('schedule.targetDensity'))}</span><input type="number" step="0.01" data-segment-key="targetMeanDensity" min="0.2" max="2.1" placeholder="${escapeHtml(t('schedule.targetDensityPlaceholder'))}" value="${segment.targetMeanDensity ?? ''}"></label>
       </div>
     </details>
     ${i > 0 ? `<details class="process-operations" ${segment.flip || segment.stripDepthMm ? 'open' : ''}>
-      <summary>段前循环操作</summary>
-      <label class="field"><span>表层去积碳深度 (mm)</span><input type="number" step="any" data-segment-key="stripDepthMm" min="0" max="25" value="${segment.stripDepthMm}"></label>
+      <summary>${escapeHtml(t('schedule.cycleOpsSummary'))}</summary>
+      <label class="field"><span>${escapeHtml(t('schedule.stripDepth'))}</span><input type="number" step="any" data-segment-key="stripDepthMm" min="0" max="25" value="${segment.stripDepthMm}"></label>
       <div class="study-actions">
-        <label><input type="checkbox" data-segment-key="flip" ${segment.flip ? 'checked' : ''}> 翻转碳毡</label>
-        <label><input type="checkbox" data-segment-key="regeometryStrip" ${segment.regeometryStrip ? 'checked' : ''}> 真实几何去壳</label>
+        <label><input type="checkbox" data-segment-key="flip" ${segment.flip ? 'checked' : ''}> ${escapeHtml(t('schedule.flipFelt'))}</label>
+        <label><input type="checkbox" data-segment-key="regeometryStrip" ${segment.regeometryStrip ? 'checked' : ''}> ${escapeHtml(t('schedule.regeometryStrip'))}</label>
       </div>
     </details>` : ''}
-    <div class="study-actions"><label><input type="checkbox" data-segment-key="ramp" ${segment.ramp ? 'checked' : ''}> 渐变到目标温度</label>
-    <button type="button" class="text-button" data-remove-segment="${i}" aria-label="删除工艺段 ${i + 1}">删除</button></div></fieldset>`;
+    <div class="study-actions"><label><input type="checkbox" data-segment-key="ramp" ${segment.ramp ? 'checked' : ''}> ${escapeHtml(t('schedule.rampTemp'))}</label>
+    <button type="button" class="text-button" data-remove-segment="${i}" aria-label="${escapeHtml(t('schedule.removeAria', { index: i + 1 }))}">${escapeHtml(t('schedule.remove'))}</button></div></fieldset>`;
   }).join('');
 }

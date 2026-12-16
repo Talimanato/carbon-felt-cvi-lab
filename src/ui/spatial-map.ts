@@ -2,6 +2,7 @@ import type { ArrangementObject } from '../arrangement.ts';
 import { portGeometry, sensorPositions, type Config, type SensorPoint } from '../model.ts';
 import { fitArrangementPosition, verticalSizeOf } from '../physics/arrangement-edit.ts';
 import { escapeHtml } from './dom.ts';
+import { formatSensorLabel, t } from '../i18n.ts';
 
 export type BlueprintView = 'xy' | 'xz';
 export type BlueprintTarget =
@@ -204,25 +205,25 @@ export class SpatialBlueprint {
       <div class="blueprint-grid">
         <div class="blueprint-card">
           <div class="blueprint-card-head">
-            <span>XY 纵剖图</span>
+            <span data-i18n="spatial.blueprint.xyTitle">${escapeHtml(t('spatial.blueprint.xyTitle'))}</span>
             <span class="blueprint-axis-hint">← X · Y ↑</span>
           </div>
           <div class="blueprint-svg-wrap" data-blueprint-view="xy">
-            <svg viewBox="0 0 ${SVG_W} ${SVG_H}" class="bp-svg" data-bp-svg="xy" role="img" aria-label="炉膛 XY 纵剖图"></svg>
+            <svg viewBox="0 0 ${SVG_W} ${SVG_H}" class="bp-svg" data-bp-svg="xy" role="img" data-i18n-aria="spatial.blueprint.xyAria" aria-label="${escapeHtml(t('spatial.blueprint.xyAria'))}"></svg>
           </div>
         </div>
         <div class="blueprint-card">
           <div class="blueprint-card-head">
-            <span>XZ 俯视图</span>
+            <span data-i18n="spatial.blueprint.xzTitle">${escapeHtml(t('spatial.blueprint.xzTitle'))}</span>
             <span class="blueprint-axis-hint">← X · Z ↓</span>
           </div>
           <div class="blueprint-svg-wrap" data-blueprint-view="xz">
-            <svg viewBox="0 0 ${SVG_W} ${SVG_H}" class="bp-svg" data-bp-svg="xz" role="img" aria-label="炉膛 XZ 俯视图"></svg>
+            <svg viewBox="0 0 ${SVG_W} ${SVG_H}" class="bp-svg" data-bp-svg="xz" role="img" data-i18n-aria="spatial.blueprint.xzAria" aria-label="${escapeHtml(t('spatial.blueprint.xzAria'))}"></svg>
           </div>
         </div>
       </div>
       <div class="blueprint-footer">
-        <span class="blueprint-readout" data-blueprint-readout title="5 mm 吸附 · Alt 1 mm · Shift 锁轴">点击或拖动炉内构件、进出口与测点</span>
+        <span class="blueprint-readout" data-blueprint-readout data-i18n-title="spatial.blueprint.readoutTitle" title="${escapeHtml(t('spatial.blueprint.readoutTitle'))}">${escapeHtml(t('spatial.blueprint.readoutIdle'))}</span>
       </div>`;
     this.xySvg = this.host.querySelector<SVGSVGElement>('svg[data-bp-svg="xy"]');
     this.xzSvg = this.host.querySelector<SVGSVGElement>('svg[data-bp-svg="xz"]');
@@ -259,16 +260,16 @@ export class SpatialBlueprint {
 
   private targetLabel(target: BlueprintTarget | null): string {
     if (!target) return '';
-    if (target.kind === 'inlet') return '进气口';
-    if (target.kind === 'outlet') return '出气口';
-    if (target.kind === 'sensor') return `测点 ${target.id}`;
+    if (target.kind === 'inlet') return t('spatial.inlet');
+    if (target.kind === 'outlet') return t('spatial.outlet');
+    if (target.kind === 'sensor') return t('spatial.blueprint.probeLabel', { label: formatSensorLabel(target.id) });
     return this.objects.find(o => o.id === target.id)?.label ?? target.id;
   }
 
   private updateReadout(target: BlueprintTarget | null, point: BlueprintPoint | null): void {
     if (!this.readoutEl) return;
     if (!target || !point) {
-      this.readoutEl.textContent = '点击或拖动炉内构件、进出口与测点';
+      this.readoutEl.textContent = t('spatial.blueprint.readoutIdle');
       return;
     }
     this.readoutEl.textContent = `${this.targetLabel(target)}  X ${point.x.toFixed(0)} · Y ${point.y.toFixed(0)} · Z ${point.z.toFixed(0)} mm`;
@@ -385,7 +386,8 @@ export class SpatialBlueprint {
     const geom = portGeometry(config, port);
     const { sx, sy } = worldToBlueprint(view, geom, layout);
     const cls = `bp-item bp-port bp-port-${port}${selected ? ' is-selected' : ''}`;
-    const label = port === 'inlet' ? '进' : '出';
+    const label = port === 'inlet' ? t('spatial.inletShort') : t('spatial.outletShort');
+    const portFull = port === 'inlet' ? t('spatial.inlet') : t('spatial.outlet');
     const rPx = Math.max(6, Math.min(18, geom.halfZ * layout.scale));
 
     if (view === 'xy') {
@@ -393,16 +395,16 @@ export class SpatialBlueprint {
       const w = isSide ? 8 : Math.max(14, rPx * 2);
       const h = isSide ? Math.max(14, Math.min(34, geom.halfY * 2 * layout.scale)) : 8;
       return `<g data-bp-kind="${port}" data-bp-id="${port}" class="${cls}">
-        <title>${port === 'inlet' ? '进气口' : '出气口'} (${geom.x.toFixed(0)}, ${geom.y.toFixed(0)}, ${geom.z.toFixed(0)} mm)</title>
+        <title>${escapeHtml(portFull)} (${geom.x.toFixed(0)}, ${geom.y.toFixed(0)}, ${geom.z.toFixed(0)} mm)</title>
         <rect x="${(sx - w / 2).toFixed(1)}" y="${(sy - h / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="3" />
-        <text x="${sx.toFixed(1)}" y="${(sy + (port === 'inlet' ? 11 : -8)).toFixed(1)}" text-anchor="middle" class="bp-port-label">${label}</text>
+        <text x="${sx.toFixed(1)}" y="${(sy + (port === 'inlet' ? 11 : -8)).toFixed(1)}" text-anchor="middle" class="bp-port-label">${escapeHtml(label)}</text>
       </g>`;
     }
 
     return `<g data-bp-kind="${port}" data-bp-id="${port}" class="${cls}">
-      <title>${port === 'inlet' ? '进气口' : '出气口'} (${geom.x.toFixed(0)}, ${geom.y.toFixed(0)}, ${geom.z.toFixed(0)} mm)</title>
+      <title>${escapeHtml(portFull)} (${geom.x.toFixed(0)}, ${geom.y.toFixed(0)}, ${geom.z.toFixed(0)} mm)</title>
       <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${Math.max(5.5, rPx * 0.7).toFixed(1)}" />
-      <text x="${sx.toFixed(1)}" y="${(sy + 3).toFixed(1)}" text-anchor="middle" class="bp-port-label">${label}</text>
+      <text x="${sx.toFixed(1)}" y="${(sy + 3).toFixed(1)}" text-anchor="middle" class="bp-port-label">${escapeHtml(label)}</text>
     </g>`;
   }
 
@@ -414,8 +416,9 @@ export class SpatialBlueprint {
   ): string {
     const { sx, sy } = worldToBlueprint(view, sensor, layout);
     const cls = `bp-item bp-sensor${selected ? ' is-selected' : ''}`;
+    const displayLabel = t('spatial.blueprint.probeLabel', { label: formatSensorLabel(sensor.label) });
     return `<g data-bp-kind="sensor" data-bp-id="${escapeHtml(sensor.label)}" class="${cls}">
-      <title>测点 ${escapeHtml(sensor.label)} (${sensor.x.toFixed(0)}, ${sensor.y.toFixed(0)}, ${sensor.z.toFixed(0)} mm)</title>
+      <title>${escapeHtml(displayLabel)} (${sensor.x.toFixed(0)}, ${sensor.y.toFixed(0)}, ${sensor.z.toFixed(0)} mm)</title>
       <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="8" class="bp-hit" />
       <polygon points="${sx.toFixed(1)},${(sy - 5).toFixed(1)} ${(sx + 5).toFixed(1)},${sy.toFixed(1)} ${sx.toFixed(1)},${(sy + 5).toFixed(1)} ${(sx - 5).toFixed(1)},${sy.toFixed(1)}" />
     </g>`;

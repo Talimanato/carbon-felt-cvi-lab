@@ -1,6 +1,10 @@
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setLocale } from '../src/i18n.ts';
 import { CURRENT_KINETIC_MODEL_VERSION, DEFAULT, LAYOUT_NAMES, createCells, simulate, validateConfig, SECTORS, type Config, type Layout } from '../src/model.ts';
+
+before(() => setLocale('zh-CN'));
+after(() => setLocale('en'));
 
 test('deposited mass matches volume-weighted density gain and never exceeds supplied carbon', () => {
   for (const route of ['bottom', 'top', 'side'] as const) {

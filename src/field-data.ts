@@ -1,15 +1,16 @@
-import type { Simulation, VoxelFields } from './model';
-import { sampleVoxelTrilinear } from './scene';
-import { stagePosition } from './stage-time';
+import type { Simulation, VoxelFields } from './model.ts';
+import { sampleVoxelTrilinear } from './scene.ts';
+import { stagePosition } from './stage-time.ts';
+import { t } from './i18n.ts';
 
 export const FIELD_LABELS = {
-  density: '密度 (g/cm³)',
-  porosity: '孔隙率 (%)',
-  temperature: '温度 (°C)',
-  pressure: '表压 (Pa)',
-  speed: '表观流速 (m/s)',
-  deposition: '沉积质量速率 (kg/m³/h)',
-} as const;
+  get density() { return t('field.density'); },
+  get porosity() { return t('field.porosity'); },
+  get temperature() { return t('field.temperature'); },
+  get pressure() { return t('field.pressure'); },
+  get speed() { return t('field.speed'); },
+  get deposition() { return t('field.deposition'); },
+};
 export type Scalar = keyof typeof FIELD_LABELS;
 export type Point = [number, number, number];
 

@@ -1,5 +1,5 @@
 import type { ArrangementObject } from '../arrangement';
-import { meshStudyTable, type MeshStudy } from "./mesh-study.ts";
+import { meshStudyTable, type MeshStudy } from './mesh-study.ts';
 import type {
   FiberOrientation,
   KineticsModel,
@@ -13,6 +13,7 @@ import { calculateBackgroundStudy, requestStudy } from '../simulation-client';
 import { downloadJson, escapeHtml } from './dom';
 import { ProductionPanels } from './production-panels';
 import { runHistory } from './run-history';
+import { getLocale, t, type MessageKey } from '../i18n.ts';
 import {
   auditSummary,
   boundaryAuditSummary,
@@ -46,15 +47,15 @@ type Uncertainty = {
 };
 
 const inputs = [
-  { name: 'kineticScale', label: '动力学系数', min: 0.02, max: 50 },
-  { name: 'hydrogenInhibitionScale', label: '氢抑制系数', min: 0.1, max: 10 },
-  { name: 'pyrocarbonDensity', label: '热解碳密度 (g/cm³)', min: 1.4, max: 2.25 },
-  { name: 'fiberRadiusUm', label: '纤维半径 (μm)', min: 2, max: 15 },
-  { name: 'initialDensity', label: '初始密度 (g/cm³)', min: 0.1, max: 0.6 },
-  { name: 'temperature', label: '恒定炉温 (°C)', min: 800, max: 1300 },
-  { name: 'diffusivityAxial', label: '炉轴向扩散倍率', min: 0.05, max: 3 },
-  { name: 'surfaceActivationScale', label: '表面活化能倍率', min: 0.5, max: 1.5 },
-  { name: 'poreDiameterLogStd', label: '孔径对数标准差', min: 0, max: 1.5 },
+  { name: 'kineticScale', labelKey: 'studies.input.kineticScale', min: 0.02, max: 50 },
+  { name: 'hydrogenInhibitionScale', labelKey: 'studies.input.hydrogenInhibitionScale', min: 0.1, max: 10 },
+  { name: 'pyrocarbonDensity', labelKey: 'studies.input.pyrocarbonDensity', min: 1.4, max: 2.25 },
+  { name: 'fiberRadiusUm', labelKey: 'studies.input.fiberRadiusUm', min: 2, max: 15 },
+  { name: 'initialDensity', labelKey: 'studies.input.initialDensity', min: 0.1, max: 0.6 },
+  { name: 'temperature', labelKey: 'studies.input.temperature', min: 800, max: 1300 },
+  { name: 'diffusivityAxial', labelKey: 'studies.input.diffusivityAxial', min: 0.05, max: 3 },
+  { name: 'surfaceActivationScale', labelKey: 'studies.input.surfaceActivationScale', min: 0.5, max: 1.5 },
+  { name: 'poreDiameterLogStd', labelKey: 'studies.input.poreDiameterLogStd', min: 0, max: 1.5 },
 ] as const;
 
 type TimeStudy = {
@@ -72,35 +73,39 @@ type TimeStudy = {
 function timeTable(study: TimeStudy): string {
   const speciesFailed = Object.values(study.metrics).some(m => m.status === 'species-convergence-failed')
     || study.runs.some(r => isSpeciesConvergenceFailed(r.audit.speciesConvergence));
+  const metricNames = [t('studies.time.metricDensity'), t('studies.time.metricGain'), t('studies.time.metricCrust')];
   const changes = ['meanDensity', 'massGainG', 'crustingRatio'].map((key, i) => {
     const value = study.metrics[key].lastChangePct;
     const failed = speciesFailed || (value != null && value > study.changeLimitPct);
-    return `<dt>${['密度', '增重', '结壳比'][i]}</dt><dd class="${failed ? 'audit-warn' : ''}">${value == null ? '无法比较' : `${value.toPrecision(3)}%${failed ? (speciesFailed ? ' · 组分未收敛' : ' · 超限') : ''}`}</dd>`;
+    const cellText = value == null
+      ? t('studies.time.cannotCompare')
+      : `${value.toPrecision(3)}%${failed ? (speciesFailed ? t('studies.time.speciesUnconv') : t('studies.time.exceeded')) : ''}`;
+    return `<dt>${escapeHtml(metricNames[i])}</dt><dd class="${failed ? 'audit-warn' : ''}">${escapeHtml(cellText)}</dd>`;
   }).join('');
-  return `${speciesFailed ? '<p class="audit-warn">存在组分未收敛步，时间步收敛性评估不可用。</p>' : ''}
-    <div class="table-wrap"><table><thead><tr><th>步数</th><th>密度 g/cm³</th><th>增重 g</th><th>最大流量差 %</th><th>碳差 %</th><th>最大能量方程差 W</th></tr></thead>
+  return `${speciesFailed ? `<p class="audit-warn">${escapeHtml(t('studies.time.speciesBanner'))}</p>` : ''}
+    <div class="table-wrap"><table><thead><tr><th>${escapeHtml(t('studies.time.colSteps'))}</th><th>${escapeHtml(t('studies.time.colDensity'))}</th><th>${escapeHtml(t('studies.time.colGain'))}</th><th>${escapeHtml(t('studies.time.colFlow'))}</th><th>${escapeHtml(t('studies.time.colCarbon'))}</th><th>${escapeHtml(t('studies.time.colEnergy'))}</th></tr></thead>
     <tbody>${study.runs.map(r => `<tr><th>${r.macroSteps}</th><td>${r.meanDensity.toFixed(5)}</td><td>${r.massGainG.toFixed(3)}</td>
       <td>${r.audit.maxFlowImbalancePct.toPrecision(3)}</td><td>${r.audit.carbonImbalancePct?.toFixed(2) ?? '—'}</td>
-      <td>${r.audit.maxAbsEnergyEquationDefectW == null ? '—（等温）' : r.audit.maxAbsEnergyEquationDefectW.toPrecision(3)}</td></tr>`).join('')}</tbody></table></div>
-    <p>8 → 16 步相对变化 · 目标 ≤ ${study.changeLimitPct}%</p><dl class="audit-values">${changes}</dl>
-    <p>时间步稳定不代表守恒达标。</p>`;
+      <td>${escapeHtml(r.audit.maxAbsEnergyEquationDefectW == null ? t('acceptance.audit.isothermalDash') : r.audit.maxAbsEnergyEquationDefectW.toPrecision(3))}</td></tr>`).join('')}</tbody></table></div>
+    <p>${escapeHtml(t('studies.time.deltaTarget', { limit: study.changeLimitPct }))}</p><dl class="audit-values">${changes}</dl>
+    <p>${escapeHtml(t('studies.time.caveat'))}</p>`;
 }
 
 function uncertaintyChart(study: Uncertainty): string {
   if (study.failedSamples.length) {
-    return `<p role="status">样本 ${study.failedSamples.join('、')} 的流量平衡未达标，分位带与排序不可用。</p>`;
+    return `<p role="status">${escapeHtml(t('studies.unc.failedSamples', { samples: study.failedSamples.join(t('studies.unc.sampleSep')) }))}</p>`;
   }
   const { band } = study;
   const min = Math.min(...band.map(point => point.p5));
   const max = Math.max(...band.map(point => point.p95));
   const last = band.at(-1)!;
-  const row = (label: string, q?: Quantiles) => q ? `<tr><th>${label}</th><td>${q.p2_5.toFixed(4)}</td><td>${q.p50.toFixed(4)}</td><td>${q.p97_5.toFixed(4)}</td></tr>` : '';
+  const row = (label: string, q?: Quantiles) => q ? `<tr><th>${escapeHtml(label)}</th><td>${q.p2_5.toFixed(4)}</td><td>${q.p50.toFixed(4)}</td><td>${q.p97_5.toFixed(4)}</td></tr>` : '';
   const path = (percentile: 'p5' | 'p50' | 'p95', reverse = false) =>
     (reverse ? [...band].reverse() : band)
       .map(point => `${(30 + 257 * point.time / (last.time || 1)).toFixed(2)},${(104 - 89 * (point[percentile] - min) / Math.max(1e-8, max - min)).toFixed(2)}`).join(' ');
   return `<figure class="study-figure">
-    <figcaption>平均密度 (g/cm³) · P5–P95 与中位线 · ${study.sampleCount} 个样本</figcaption>
-    <svg viewBox="0 0 298 128" class="trend-chart" role="img" aria-label="平均密度时间序列及 P5–P95 分位带">
+    <figcaption>${escapeHtml(t('studies.unc.figCaption', { count: study.sampleCount }))}</figcaption>
+    <svg viewBox="0 0 298 128" class="trend-chart" role="img" aria-label="${escapeHtml(t('studies.unc.figAria'))}">
       <line x1="30" y1="104" x2="287" y2="104" class="chart-grid" />
       <polygon points="${path('p5')} ${path('p95', true)}" fill="currentColor" opacity=".22" />
       <polyline points="${path('p50')}" class="line-b" />
@@ -108,22 +113,40 @@ function uncertaintyChart(study: Uncertainty): string {
       <text x="30" y="120">0 h</text><text x="290" y="120" text-anchor="end">${last.time} h</text>
     </svg>
   </figure>
-  <p>终态 P5–P95：${last.p5.toFixed(4)}–${last.p95.toFixed(4)} g/cm³</p>
-  <p>最大碳收支差：${study.maxCarbonImbalancePct?.toFixed(2) ?? '—'}%。以下是有限样本分位数，不代表实炉预测覆盖率。</p>
-  <table><thead><tr><th>终态</th><th>P2.5</th><th>P50</th><th>P97.5</th></tr></thead><tbody>
-    ${row('平均密度 g/cm³', study.finalDensity)}${row('增重 g', study.finalMassGainG)}
-    ${study.finalLayerDensities?.map((q, i) => row(`层 ${i + 1} g/cm³`, q)).join('') ?? ''}</tbody></table>
-  <table><caption>终态密度敏感性 · Spearman 秩相关</caption>
-  <thead><tr><th>参数</th><th>相关系数</th></tr></thead>
-  <tbody>${study.sensitivity.map(row => `<tr><th scope="row">${inputs.find(p => p.name === row.parameter)?.label ?? escapeHtml(row.parameter)}</th><td>${row.spearman?.toFixed(3) ?? '—'}</td></tr>`).join('')}</tbody></table>`;
+  <p>${escapeHtml(t('studies.unc.finalBand', { p5: last.p5.toFixed(4), p95: last.p95.toFixed(4) }))}</p>
+  <p>${escapeHtml(t('studies.unc.maxCarbon', { pct: study.maxCarbonImbalancePct?.toFixed(2) ?? '—' }))}</p>
+  <table><thead><tr><th>${escapeHtml(t('studies.unc.colFinal'))}</th><th>P2.5</th><th>P50</th><th>P97.5</th></tr></thead><tbody>
+    ${row(t('studies.unc.rowDensity'), study.finalDensity)}${row(t('studies.unc.rowGain'), study.finalMassGainG)}
+    ${study.finalLayerDensities?.map((q, i) => row(t('studies.unc.rowLayer', { n: i + 1 }), q)).join('') ?? ''}</tbody></table>
+  <table><caption>${escapeHtml(t('studies.unc.sensCaption'))}</caption>
+  <thead><tr><th>${escapeHtml(t('studies.unc.colParam'))}</th><th>${escapeHtml(t('studies.unc.colCorr'))}</th></tr></thead>
+  <tbody>${study.sensitivity.map(sRow => {
+    const match = inputs.find(p => p.name === sRow.parameter);
+    return `<tr><th scope="row">${escapeHtml(match ? t(match.labelKey) : sRow.parameter)}</th><td>${sRow.spearman?.toFixed(3) ?? '—'}</td></tr>`;
+  }).join('')}</tbody></table>`;
 }
 
-const equationLabels: Record<string, string> = {
-  byproductCarbon: '副产物碳',
-  momentumR: '径向动量', momentumX: 'X 动量', momentumY: 'Y 动量', momentumZ: 'Z 动量',
-  continuity: '连续性', pressureCorrection: '压力修正', energy: '能量', radiation: '辐射',
-  precursor: '前驱体', ethylene: '乙烯', acetylene: '乙炔', pah: '芳烃', hydrogen: '氢气',
+const EQUATION_KEYS: Record<string, MessageKey> = {
+  byproductCarbon: 'studies.eq.byproductCarbon',
+  momentumR: 'studies.eq.momentumR',
+  momentumX: 'studies.eq.momentumX',
+  momentumY: 'studies.eq.momentumY',
+  momentumZ: 'studies.eq.momentumZ',
+  continuity: 'studies.eq.continuity',
+  pressureCorrection: 'studies.eq.pressureCorrection',
+  energy: 'studies.eq.energy',
+  radiation: 'studies.eq.radiation',
+  precursor: 'studies.eq.precursor',
+  ethylene: 'studies.eq.ethylene',
+  acetylene: 'studies.eq.acetylene',
+  pah: 'studies.eq.pah',
+  hydrogen: 'studies.eq.hydrogen',
 };
+
+function equationLabel(key: string): string {
+  const msgKey = EQUATION_KEYS[key];
+  return msgKey ? t(msgKey) : key;
+}
 
 function diagnosticCurves(sim: Simulation | null): string {
   const hasResiduals = Boolean(sim?.diagnostics?.residualHistory?.length);
@@ -134,44 +157,49 @@ function diagnosticCurves(sim: Simulation | null): string {
   const hasBoundaryWarnings = Boolean(boundaryAudit?.warnings?.length);
   const carbonRows = sim?.diagnostics?.carbonBalance ?? [];
   const hasInstCarbon = carbonRows.some(row => row.instantaneousImbalancePct != null);
-  return `<details${hasSpeciesFailure || hasBoundaryWarnings ? ' open' : ''}><summary>边界核对、方程残差、组分收敛与碳平衡</summary>
+  return `<details${hasSpeciesFailure || hasBoundaryWarnings ? ' open' : ''}><summary>${escapeHtml(t('studies.diag.summary'))}</summary>
     ${boundaryAuditSummary(boundaryAudit)}
-    <p class="field-hint">残差为每个耦合步的线性化方程相对 L₂ 残差；组分收敛表记录外迭代非线性更新范数与退出原因。沉积量采用实际增密积分。${sim!.config.couplingMode === 'two-scale'
-      ? '出口采用初始稳态通量与预制体摄碳变化的估计值，初始反应器碳收支差额仍会保留。'
-      : '气相准稳态出口通量独立积分，不用入口减沉积反推。'}</p>
-    ${(sim!.diagnostics?.numericalAudit?.byproductFormedG ?? 0) > 0 ? `<p>甲烷缩减机理 · 乙烯裂解副产物按被动碳输运。生成 ${sim!.diagnostics?.numericalAudit?.byproductFormedG?.toPrecision(5)} g，排出 ${sim!.diagnostics?.numericalAudit?.byproductOutletG?.toPrecision(5)} g（已计入出口）。</p>` : ''}
+    <p class="field-hint">${escapeHtml(t('studies.diag.hintBase'))}${escapeHtml(sim!.config.couplingMode === 'two-scale'
+      ? t('studies.diag.hintTwoScale')
+      : t('studies.diag.hintCoupled'))}</p>
+    ${(sim!.diagnostics?.numericalAudit?.byproductFormedG ?? 0) > 0 ? `<p>${escapeHtml(t('studies.diag.byproduct', {
+      formed: sim!.diagnostics?.numericalAudit?.byproductFormedG?.toPrecision(5) ?? '0',
+      outlet: sim!.diagnostics?.numericalAudit?.byproductOutletG?.toPrecision(5) ?? '0',
+    }))}</p>` : ''}
     ${speciesConvergenceStepTable(speciesSteps)}
-    ${hasResiduals ? `<div class="study-actions"><label>耦合步 <select id="residual-step">
+    ${hasResiduals ? `<div class="study-actions"><label>${escapeHtml(t('studies.diag.coupledStep'))} <select id="residual-step">
       ${sim!.diagnostics!.residualHistory!.map((step, i, arr) => `<option value="${i}" ${i === arr.length - 1 ? 'selected' : ''}>${i} · ${step.timeHours.toFixed(2)} h</option>`).join('')}
-    </select></label><label>方程 <select id="residual-equation"></select></label></div>
+    </select></label><label>${escapeHtml(t('studies.diag.equation'))} <select id="residual-equation"></select></label></div>
     <div id="residual-plot"></div>` : ''}
     ${carbonRows.length ? `<figure class="study-figure" id="carbon-plot"></figure>
-    <div class="table-wrap" tabindex="0" aria-label="碳平衡数据"><table><thead><tr><th>时间 (h)</th><th>入口 (g)</th><th>出口 (g)</th><th>累计沉积 (g)</th><th>去除 (g)</th><th>差额 (g)</th>${hasInstCarbon ? '<th>瞬时碳差 (%)</th>' : ''}</tr></thead>
+    <div class="table-wrap" tabindex="0" aria-label="${escapeHtml(t('studies.diag.carbonTableAria'))}"><table><thead><tr><th>${escapeHtml(t('studies.diag.colTime'))}</th><th>${escapeHtml(t('studies.diag.colInlet'))}</th><th>${escapeHtml(t('studies.diag.colOutlet'))}</th><th>${escapeHtml(t('studies.diag.colDep'))}</th><th>${escapeHtml(t('studies.diag.colRemoved'))}</th><th>${escapeHtml(t('studies.diag.colImbal'))}</th>${hasInstCarbon ? `<th>${escapeHtml(t('studies.diag.colInst'))}</th>` : ''}</tr></thead>
     <tbody>${carbonRows.map(row => `<tr>${[row.timeHours, row.inletG, row.outletG, row.depositedG, row.removedG ?? 0, row.imbalanceG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasInstCarbon ? `<td>${row.instantaneousImbalancePct == null ? '—' : row.instantaneousImbalancePct.toPrecision(3)}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : ''}
-    ${sim!.diagnostics?.stageOperations?.map(row => `<p>${row.timeHours.toFixed(2)} h · ${row.flipped ? '翻转 · ' : ''}${row.stripDepthMm ? `表层 ${row.stripDepthMm} mm 去除沉积碳 ${row.removedG.toPrecision(4)} g` : '原位增密续算'}</p>`).join('') ?? ''}
+    ${sim!.diagnostics?.stageOperations?.map(row => `<p>${row.timeHours.toFixed(2)} h · ${escapeHtml(row.flipped ? t('studies.diag.opFlipped') : '')}${escapeHtml(row.stripDepthMm
+      ? t('studies.diag.opStrip', { depth: row.stripDepthMm, removed: row.removedG.toPrecision(4) })
+      : t('studies.diag.opContinue'))}</p>`).join('') ?? ''}
   </details>`;
 }
 
 export function scalarPlot(points: [number, number][], xLabel: string, yLabel: string, log = false): string {
-  if (!points.length) return '<p class="field-hint">无可绘制数据。</p>';
+  if (!points.length) return `<p class="field-hint">${escapeHtml(t('studies.plot.empty'))}</p>`;
   const xMax = Math.max(1e-12, ...points.map(([x]) => x));
   const yMin = Math.min(...points.map(([, y]) => y));
   const yMax = Math.max(...points.map(([, y]) => y));
   const project = (x: number, y: number) => [54 + 230 * x / xMax, 97 - 76 * (y - yMin) / (yMax - yMin || 1)];
   const fmt = (n: number) => log ? (10 ** n).toExponential(1) : n.toPrecision(3);
-  return `<svg viewBox="0 0 300 130" class="trend-chart" role="img" aria-label="${yLabel}">
-    <text x="55" y="12">${yLabel}</text><line x1="54" y1="97" x2="285" y2="97" class="chart-grid" />
+  return `<svg viewBox="0 0 300 130" class="trend-chart" role="img" aria-label="${escapeHtml(yLabel)}">
+    <text x="55" y="12">${escapeHtml(yLabel)}</text><line x1="54" y1="97" x2="285" y2="97" class="chart-grid" />
     <text x="50" y="25" text-anchor="end">${fmt(yMax)}</text><text x="50" y="100" text-anchor="end">${fmt(yMin)}</text>
-    <text x="284" y="120" text-anchor="end">${xMax.toPrecision(3)} ${xLabel}</text>
+    <text x="284" y="120" text-anchor="end">${xMax.toPrecision(3)} ${escapeHtml(xLabel)}</text>
     <polyline points="${points.map(([x, y]) => project(x, y).join(',')).join(' ')}" class="line-b" />
-    ${points.map(([x, y]) => { const [cx, cy] = project(x, y); return `<circle cx="${cx}" cy="${cy}" r="2" class="chart-point"><title>${x.toPrecision(3)} ${xLabel} · ${fmt(y)}</title></circle>`; }).join('')}
+    ${points.map(([x, y]) => { const [cx, cy] = project(x, y); return `<circle cx="${cx}" cy="${cy}" r="2" class="chart-point"><title>${x.toPrecision(3)} ${escapeHtml(xLabel)} · ${fmt(y)}</title></circle>`; }).join('')}
   </svg>`;
 }
 
 function bindDiagnosticCurves(host: HTMLElement, sim: Simulation | null): void {
   const carbon = host.querySelector<HTMLElement>('#carbon-plot');
   const balances = sim?.diagnostics?.carbonBalance ?? [];
-  if (carbon && balances.length) carbon.innerHTML = scalarPlot(balances.map(row => [row.timeHours, row.imbalanceG]), 'h', '累计碳平衡差额 (g)');
+  if (carbon && balances.length) carbon.innerHTML = scalarPlot(balances.map(row => [row.timeHours, row.imbalanceG]), 'h', t('studies.diag.carbonPlotTitle'));
   const step = host.querySelector<HTMLSelectElement>('#residual-step');
   const equation = host.querySelector<HTMLSelectElement>('#residual-equation');
   const plot = host.querySelector<HTMLElement>('#residual-plot');
@@ -184,12 +212,12 @@ function bindDiagnosticCurves(host: HTMLElement, sim: Simulation | null): void {
   const updatePlot = () => {
     const [group, key] = equation.value.split('/') as ['flow' | 'thermal' | 'species', string];
     const points: [number, number][] = rows()[group].flatMap((row, i) => row[key] == null ? [] : [[i + 1, Math.log10(Math.max(row[key], 1e-16))]]);
-    plot.innerHTML = scalarPlot(points, '次迭代', '相对残差 · 对数刻度', true);
+    plot.innerHTML = scalarPlot(points, t('studies.diag.residualX'), t('studies.diag.residualY'), true);
   };
   const updateOptions = () => {
     const previous = equation.value;
     equation.replaceChildren(...Object.entries(rows()).flatMap(([group, runs]) =>
-      [...new Set(runs.flatMap(Object.keys))].map(key => new Option(equationLabels[key] ?? key, group + '/' + key)),
+      [...new Set(runs.flatMap(Object.keys))].map(key => new Option(equationLabel(key), group + '/' + key)),
     ));
     if ([...equation.options].some(option => option.value === previous)) equation.value = previous;
     updatePlot();
@@ -216,11 +244,19 @@ export class StudiesPanel {
   private validationRunning = false;
   private uncertainty?: Uncertainty;
   private timeStudy?: TimeStudy;
-  private message = '';
+  private messageKey?: MessageKey;
+  private messageParams?: Record<string, string | number>;
+  private rawMessage = '';
   readonly production = new ProductionPanels();
   mesh?: MeshStudy;
   meshFor(sim: Simulation): MeshStudy | undefined {
     return this.boundResult === sim ? this.mesh : undefined;
+  }
+
+  private currentMessage(allowed: boolean): string {
+    if (this.messageKey) return t(this.messageKey, this.messageParams);
+    if (this.rawMessage) return this.rawMessage;
+    return allowed ? '' : t('studies.panel.needOnline');
   }
 
   render(host: HTMLElement, sim: Simulation | null, arrangement: ArrangementObject[] | null): void {
@@ -240,128 +276,151 @@ export class StudiesPanel {
     const speciesRtol = this.validationSpeciesRtol;
     const speciesMaxIter = this.validationSpeciesMaxIter;
     const speciesRelaxation = this.validationSpeciesRelaxation;
+    const locale = getLocale();
+    const gridChoices: Array<[string, MessageKey]> = [
+      ['fast', 'studies.panel.gridFast'],
+      ['standard', 'studies.panel.gridStandard'],
+      ['fine', 'studies.panel.gridFine'],
+    ];
     host.innerHTML = `<div class="study-stack">
       <div class="study-status">
-        <p id="study-message" role="status">${escapeHtml(this.message || (allowed ? '' : '完成在线 FVM 求解后可研究当前工况。'))}</p>
-        <button type="button" class="button cancel-action" id="study-cancel" ${this.controller ? '' : 'hidden'}>中止研究</button>
+        <p id="study-message" role="status">${escapeHtml(this.currentMessage(allowed))}</p>
+        <button type="button" class="button cancel-action" id="study-cancel" ${this.controller ? '' : 'hidden'}>${escapeHtml(t('studies.panel.cancel'))}</button>
       </div>
       ${auditSummary(sim?.diagnostics?.numericalAudit)}
-      <section class="benchmark-panel"><h3>文献基准 · 固定指标</h3>
-        <label class="toolbar-select">表面反应
+      <section class="benchmark-panel"><h3>${escapeHtml(t('studies.panel.benchTitle'))}</h3>
+        <label class="toolbar-select">${escapeHtml(t('studies.panel.sitesLabel'))}
           <select id="matrix-sites" ${this.validationRunning ? 'disabled' : ''}>
             ${siteModelOptions(this.validationSites)}
           </select>
         </label>
-        <label class="toolbar-select">微结构模型（M3）
+        <label class="toolbar-select">${escapeHtml(t('studies.panel.microLabel'))}
           <select id="matrix-microstructure" ${this.validationRunning ? 'disabled' : ''}>
             ${microstructureModelOptions(this.validationMicrostructure)}
           </select>
         </label>
-        <label class="toolbar-select">动力学模型（M3）
+        <label class="toolbar-select">${escapeHtml(t('studies.panel.kineticsLabel'))}
           <select id="matrix-kinetics" ${this.validationRunning ? 'disabled' : ''}>
             ${kineticsModelOptions(this.validationKinetics)}
           </select>
         </label>
-        <label class="toolbar-select">纤维取向张量
+        <label class="toolbar-select">${escapeHtml(t('studies.panel.fiberLabel'))}
           <select id="matrix-fiber-orientation" ${this.validationRunning ? 'disabled' : ''}>
             ${fiberOrientationOptions(this.validationFiberOrientation)}
           </select>
         </label>
-        <label class="toolbar-select">组分收敛
+        <label class="toolbar-select">${escapeHtml(t('studies.panel.speciesModeLabel'))}
           <select id="matrix-species-mode" ${this.validationRunning ? 'disabled' : ''}>
-            <option value="fixed" ${!isAdaptive ? 'selected' : ''}>固定迭代（默认）</option>
-            <option value="adaptive" ${isAdaptive ? 'selected' : ''}>非线性自适应（试算）</option>
+            <option value="fixed" ${!isAdaptive ? 'selected' : ''}>${escapeHtml(t('solver.speciesConv.fixed'))}</option>
+            <option value="adaptive" ${isAdaptive ? 'selected' : ''}>${escapeHtml(t('solver.speciesConv.adaptive'))}</option>
           </select>
         </label>
         <div id="matrix-adaptive-settings" class="study-actions matrix-adaptive-settings" ${isAdaptive ? '' : 'hidden'}>
           <label class="toolbar-select">rtol
             <input id="matrix-species-rtol" type="number" min="1e-6" max="0.1" step="any" value="${speciesRtol}" ${this.validationRunning || !isAdaptive ? 'disabled' : ''}>
           </label>
-          <label class="toolbar-select">迭代上限
+          <label class="toolbar-select">${escapeHtml(t('studies.panel.maxIterLabel'))}
             <input id="matrix-species-max-iter" type="number" min="2" max="128" step="1" value="${speciesMaxIter}" ${this.validationRunning || !isAdaptive ? 'disabled' : ''}>
           </label>
-          <label class="toolbar-select">滞后欠松弛 ω（推荐 0.7）
+          <label class="toolbar-select">${escapeHtml(t('solver.speciesRelax'))}
             <input id="matrix-species-relaxation" type="number" min="0.2" max="1" step="any" value="${speciesRelaxation}" ${this.validationRunning || !isAdaptive ? 'disabled' : ''}>
           </label>
         </div>
-        <p class="field-hint">仅名义表面反应、legacy 微结构/动力学、各向同性取向与固定迭代的标准网格结果计入固定验收；M3 动力学与表面反应试算互斥。</p>
+        <p class="field-hint">${escapeHtml(t('studies.panel.benchHint'))}</p>
         <label><input id="matrix-transfer" type="checkbox" ${this.validation?.li2008Transfer ? 'checked' : ''}
-          ${this.validationRunning ? 'disabled' : ''}> 加跑 Li 2008 跨工况复核（另算 2 组，不计分）</label>
+          ${this.validationRunning ? 'disabled' : ''}> ${escapeHtml(t('studies.panel.transferCheck'))}</label>
         <div id="matrix-settings" ${this.validation?.li2008Transfer ? '' : 'hidden'}>
-        <label class="toolbar-select">加跑边界
+        <label class="toolbar-select">${escapeHtml(t('studies.panel.boundaryLabel'))}
           <select id="matrix-boundary" ${this.validationRunning ? 'disabled' : ''}>
-            ${Object.entries(liBoundaries).map(([value, label]) => `<option value="${value}" ${value === (this.validation?.li2008Transfer?.boundary ?? 'proxy') ? 'selected' : ''}>${label}</option>`).join('')}
+            ${Object.entries(liBoundaries).map(([value, label]) => `<option value="${value}" ${value === (this.validation?.li2008Transfer?.boundary ?? 'proxy') ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}
           </select>
         </label>
-        <label id="matrix-iterations-wrap" class="toolbar-select" ${isAdaptive ? 'hidden' : ''}>加跑组分迭代
+        <label id="matrix-iterations-wrap" class="toolbar-select" ${isAdaptive ? 'hidden' : ''}>${escapeHtml(t('studies.panel.iterLabel'))}
           <select id="matrix-iterations" ${this.validationRunning || isAdaptive ? 'disabled' : ''}>
-            ${[3, 8, 16].map(n => `<option value="${n}" ${n === (this.validation?.li2008Transfer?.minIterations ?? 3) ? 'selected' : ''}>${n === 3 ? '模型默认（3 或 8 次）' : `统一 ${n} 次`}</option>`).join('')}
+            ${[3, 8, 16].map(n => `<option value="${n}" ${n === (this.validation?.li2008Transfer?.minIterations ?? 3) ? 'selected' : ''}>${escapeHtml(n === 3 ? t('studies.panel.iterDefault') : t('studies.panel.iterFixed', { n }))}</option>`).join('')}
           </select>
         </label>
         </div>
         <div class="study-actions">
-          <label class="toolbar-select">网格 <select id="validation-grid" ${this.validationRunning ? 'disabled' : ''}>
-            ${[['fast', '快速'], ['standard', '标准'], ['fine', '精细']].map(([value, label]) => `<option value="${value}" ${value === (this.validationGrid ?? 'standard') ? 'selected' : ''}>${label}</option>`).join('')}
+          <label class="toolbar-select">${escapeHtml(t('studies.panel.gridLabel'))} <select id="validation-grid" ${this.validationRunning ? 'disabled' : ''}>
+            ${gridChoices.map(([value, key]) => `<option value="${value}" ${value === (this.validationGrid ?? 'standard') ? 'selected' : ''}>${escapeHtml(t(key))}</option>`).join('')}
           </select></label>
-          <button type="button" class="button" id="matrix-run" ${this.validationRunning ? 'disabled' : ''}>运行文献基准</button>
+          <button type="button" class="button" id="matrix-run" ${this.validationRunning ? 'disabled' : ''}>${escapeHtml(t('studies.panel.runBench'))}</button>
         </div><div id="matrix-output">${this.catalog ? validationTable(this.catalog, this.validation, this.validationGrid) : ''}</div>
-        <button type="button" class="text-button" id="matrix-export" ${this.validation ? '' : 'hidden'}>导出本次基准数据 JSON</button></section>
+        <button type="button" class="text-button" id="matrix-export" ${this.validation ? '' : 'hidden'}>${escapeHtml(t('studies.panel.exportBench'))}</button></section>
       ${diagnosticCurves(sim)}
-      ${sim?.diagnostics?.preformProfiles?.length ? `<details><summary>平板预制体终态厚度剖面</summary>
-        <p class="field-hint">初始稳态气相冻结后，每层平板沿厚度方向用 48 个控制体积分增密。</p>
+      ${sim?.diagnostics?.preformProfiles?.length ? `<details><summary>${escapeHtml(t('studies.panel.preformSummary'))}</summary>
+        <p class="field-hint">${escapeHtml(t('studies.panel.preformHint'))}</p>
         ${sim.diagnostics.preformProfiles.map(profile =>
-          scalarPlot(profile.depthMm.map((depth, index) => [depth, profile.density[index]]), 'mm', `层 ${profile.layer} 密度 (g/cm³)`)
+          scalarPlot(profile.depthMm.map((depth, index) => [depth, profile.density[index]]), 'mm', t('studies.panel.preformLayerY', { layer: profile.layer }))
         ).join('')}</details>` : ''}
-      <section><h3>网格独立性</h3><p class="field-hint">固定工况和时间步，对比三档网格。GCI 使用 1.25 安全系数，衡量空间离散误差。</p>
-      ${mesh ? `<p>当前 ${mesh.cells.toLocaleString()} 单元 · 炉内 ${mesh.domainCells.toLocaleString()} · 多孔 ${mesh.porousCells.toLocaleString()}<br>间距 ${mesh.spacingMm.map(v => v.toFixed(1)).join(' × ')} mm</p>` : ''}
-      <button type="button" class="button" id="mesh-run" ${allowed ? '' : 'disabled'}>运行三档网格研究</button>
+      <section><h3>${escapeHtml(t('studies.panel.meshTitle'))}</h3><p class="field-hint">${escapeHtml(t('studies.panel.meshHint'))}</p>
+      ${mesh ? `<p>${t('studies.panel.meshStats', {
+        cells: mesh.cells.toLocaleString(locale),
+        domain: mesh.domainCells.toLocaleString(locale),
+        porous: mesh.porousCells.toLocaleString(locale),
+        spacing: mesh.spacingMm.map(v => v.toFixed(1)).join(' × '),
+      })}</p>` : ''}
+      <button type="button" class="button" id="mesh-run" ${allowed ? '' : 'disabled'}>${escapeHtml(t('studies.panel.runMesh'))}</button>
       <div id="mesh-output">${this.mesh ? meshStudyTable(this.mesh) : ''}</div></section>
-      <details><summary>时间步与守恒检查</summary><p>恒定工况、固定网格下比较 4、8、16 步。能量方程差不等同于实测热损失。</p>
-        <button class="button" id="time-run" type="button" ${allowed && sim.config.hours > 0 && !sim.config.schedule.length && !sim.config.adaptiveTimeStepping ? '' : 'disabled'}>运行时间步研究</button>
+      <details><summary>${escapeHtml(t('studies.panel.timeSummary'))}</summary><p>${escapeHtml(t('studies.panel.timeHint'))}</p>
+        <button class="button" id="time-run" type="button" ${allowed && sim.config.hours > 0 && !sim.config.schedule.length && !sim.config.adaptiveTimeStepping ? '' : 'disabled'}>${escapeHtml(t('studies.panel.runTime'))}</button>
         <div id="time-output">${this.timeStudy ? timeTable(this.timeStudy) : ''}</div></details>
-      <details><summary>不确定度传播</summary><p class="field-hint">仅对勾选的参数独立均匀采样。小样本尾部分位数仅供探索。</p>
+      <details><summary>${escapeHtml(t('studies.panel.uncSummary'))}</summary><p class="field-hint">${escapeHtml(t('studies.panel.uncHint'))}</p>
       <form id="unc-form">
         ${eligible.map(p => {
           const current = (sim?.config as unknown as Record<string, number> | undefined)?.[p.name] ?? 1;
           const low = Math.min(p.max, Math.max(p.min, current * 0.9));
           const high = Math.max(p.min, Math.min(p.max, current === 0 ? 0.1 : current * 1.1));
           const selected = inputs.indexOf(p) < 4;
-          return `<fieldset class="study-interval" ${selected ? '' : 'disabled'}><legend><label><input type="checkbox" name="${p.name}" ${selected ? 'checked' : ''}>${p.label}</label></legend>
-            <label>下限<input name="${p.name}-low" type="number" step="any" min="${p.min}" max="${p.max}" value="${+low.toFixed(5)}" required></label>
-            <label>上限<input name="${p.name}-high" type="number" step="any" min="${p.min}" max="${p.max}" value="${+high.toFixed(5)}" required></label></fieldset>`;
+          return `<fieldset class="study-interval" ${selected ? '' : 'disabled'}><legend><label><input type="checkbox" name="${p.name}" ${selected ? 'checked' : ''}>${escapeHtml(t(p.labelKey))}</label></legend>
+            <label>${escapeHtml(t('studies.panel.uncLow'))}<input name="${p.name}-low" type="number" step="any" min="${p.min}" max="${p.max}" value="${+low.toFixed(5)}" required></label>
+            <label>${escapeHtml(t('studies.panel.uncHigh'))}<input name="${p.name}-high" type="number" step="any" min="${p.min}" max="${p.max}" value="${+high.toFixed(5)}" required></label></fieldset>`;
         }).join('')}
-        <label class="field"><span>样本数</span><input name="samples" type="number" min="6" max="24" value="8" required></label>
-        <button type="submit" class="button" ${allowed && sim!.config.hours > 0 ? '' : 'disabled'}>运行不确定度分析</button>
+        <label class="field"><span>${escapeHtml(t('studies.panel.uncSamples'))}</span><input name="samples" type="number" min="6" max="24" value="8" required></label>
+        <button type="submit" class="button" ${allowed && sim!.config.hours > 0 ? '' : 'disabled'}>${escapeHtml(t('studies.panel.runUnc'))}</button>
       </form><div id="unc-output">${this.uncertainty ? uncertaintyChart(this.uncertainty) : ''}</div></details>
       ${this.production.renderMarkup(sim)}
-      <details><summary>运行历史</summary>${runHistory()}</details>
+      <details><summary>${escapeHtml(t('studies.panel.historySummary'))}</summary>${runHistory()}</details>
     </div>`;
     bindDiagnosticCurves(host, sim);
     this.production.bind(host, sim, arrangement);
     const currentHost = (id: string) => host.querySelector<HTMLElement>(id);
-    const showMessage = (message: string) => {
-      this.message = message;
+    const syncMessageDom = () => {
       const status = currentHost('#study-message');
-      if (status) status.textContent = message;
+      if (status) status.textContent = this.currentMessage(allowed);
       const cancel = currentHost('#study-cancel');
       if (cancel) cancel.hidden = !this.controller;
+    };
+    const showMessageKey = (key: MessageKey, params?: Record<string, string | number>) => {
+      this.messageKey = key;
+      this.messageParams = params;
+      this.rawMessage = '';
+      syncMessageDom();
+    };
+    const showRawMessage = (message: string) => {
+      this.messageKey = undefined;
+      this.messageParams = undefined;
+      this.rawMessage = message;
+      syncMessageDom();
     };
     const runForResult = async <T,>(kind: 'mesh-study' | 'uncertainty' | 'time-study', data: object, accept: (study: T) => void) => {
       if (this.controller) return;
       const controller = new AbortController();
       this.controller = controller;
-      showMessage('后台研究正在排队或计算，可切换视图或中止。');
+      showMessageKey('studies.msg.queued');
       try {
         const study = kind === 'time-study'
           ? await requestStudy<T>('/api/time-study', data, controller.signal)
           : await calculateBackgroundStudy<T>(kind, data, controller.signal);
         if (this.boundResult === sim) accept(study);
-        showMessage('研究已完成。');
+        showMessageKey('studies.msg.done');
       } catch (err) {
-        showMessage(controller.signal.aborted ? '研究已中止。' : String((err as Error).message));
+        if (controller.signal.aborted) showMessageKey('studies.msg.aborted');
+        else showRawMessage(String((err as Error).message));
       } finally {
         this.controller = undefined;
-        showMessage(this.message);
+        syncMessageDom();
       }
     };
     currentHost('#study-cancel')?.addEventListener('click', () => this.controller?.abort());
@@ -391,9 +450,9 @@ export class StudiesPanel {
       const bounds = Object.fromEntries(eligible.filter(p => form.has(p.name)).map(p => [p.name, {
         low: Number(form.get(p.name + '-low')), high: Number(form.get(p.name + '-high')),
       }]));
-      if (!Object.keys(bounds).length) return showMessage('请至少选择一项不确定输入。');
+      if (!Object.keys(bounds).length) return showMessageKey('studies.msg.selectOneUnc');
       const invalid = eligible.find(p => bounds[p.name] && bounds[p.name].low >= bounds[p.name].high);
-      if (invalid) return showMessage(`${invalid.label}：下限必须小于上限。`);
+      if (invalid) return showMessageKey('studies.msg.invalidBounds', { label: t(invalid.labelKey) });
       void runForResult<Uncertainty>('uncertainty', {
         config: sim.config, arrangement, bounds, sampleCount: Number(form.get('samples')),
       }, study => {
@@ -493,7 +552,7 @@ export class StudiesPanel {
       const kineticsModel = parseKineticsModel(host.querySelector<HTMLSelectElement>('#matrix-kinetics')!.value);
       const fiberOrientation = parseFiberOrientation(host.querySelector<HTMLSelectElement>('#matrix-fiber-orientation')!.value);
       if (kineticsModel !== 'legacy' && hydrogenSiteSaturation) {
-        showMessage('M3 动力学试算与旧版表面反应（氢气双位点）试算互斥，请仅启用其中一项。');
+        showMessageKey('studies.msg.m3Exclusive');
         return;
       }
       this.validationSites = hydrogenSiteSaturation;
@@ -513,15 +572,15 @@ export class StudiesPanel {
         : 1.0;
       if (speciesConvergenceMode === 'adaptive') {
         if (!Number.isFinite(speciesRtol) || speciesRtol < 1e-6 || speciesRtol > 1e-1) {
-          showMessage('自适应组分相对容差 rtol 必须在 1e-6–0.1 范围内。');
+          showMessageKey('studies.msg.badRtol');
           return;
         }
         if (!Number.isInteger(speciesMaxIterations) || speciesMaxIterations < 2 || speciesMaxIterations > 128) {
-          showMessage('自适应组分最大迭代上限必须为 2–128 的整数。');
+          showMessageKey('studies.msg.badMaxIter');
           return;
         }
         if (!Number.isFinite(speciesRelaxation) || speciesRelaxation < 0.2 || speciesRelaxation > 1.0) {
-          showMessage('滞后欠松弛系数 ω 必须在 0.2–1.0 范围内。');
+          showMessageKey('studies.msg.badRelax');
           return;
         }
         this.validationSpeciesRtol = speciesRtol;
@@ -550,18 +609,18 @@ export class StudiesPanel {
       const output = currentHost('#matrix-output');
       if (output) output.setAttribute('aria-busy', 'true');
       const isM3Trial = microstructureModel !== 'legacy' || kineticsModel !== 'legacy' || fiberOrientation !== 'isotropic';
-      showMessage(
+      showMessageKey(
         isM3Trial
-          ? '正在试算 M3 微结构/动力学模型，不计入固定验收。'
+          ? 'studies.msg.runM3'
           : speciesConvergenceMode === 'adaptive'
-            ? '正在试算非线性自适应组分收敛，不计入固定验收。'
+            ? 'studies.msg.runAdaptive'
             : hydrogenSiteSaturation
-              ? '正在试算表面反应模型，不计入固定验收。'
-              : '正在计算文献基准，系数固定为名义值。',
+              ? 'studies.msg.runSite'
+              : 'studies.msg.runFixed',
       );
       try {
         const catalog = this.catalog ?? await this.loadCatalog();
-        if (!catalog) throw new Error('文献验证需要 Python FVM 后端。');
+        if (!catalog) throw new Error(t('studies.err.needBackend'));
         const result = await requestStudy<Matrix>('/api/validation/run', {
           gridResolution: grid,
           macroSteps: 4,
@@ -578,31 +637,31 @@ export class StudiesPanel {
           speciesMaxIterations,
           speciesRelaxation,
         });
-        if (hydrogenSiteSaturation !== (result.hydrogenSiteSaturation ?? false)) throw new Error('后端模型不匹配，请更新 Python FVM 服务。');
-        if (microstructureModel !== (result.microstructureModel ?? 'legacy')) throw new Error('后端微结构模型不匹配，请更新 Python FVM 服务。');
-        if (kineticsModel !== (result.kineticsModel ?? 'legacy')) throw new Error('后端动力学模型不匹配，请更新 Python FVM 服务。');
-        if (fiberOrientation !== (result.fiberOrientation ?? 'isotropic')) throw new Error('后端纤维取向不匹配，请更新 Python FVM 服务。');
-        if (speciesConvergenceMode !== (result.speciesConvergenceMode ?? 'fixed')) throw new Error('后端组分收敛模式不匹配，请更新 Python FVM 服务。');
+        if (hydrogenSiteSaturation !== (result.hydrogenSiteSaturation ?? false)) throw new Error(t('studies.err.mismatchSite'));
+        if (microstructureModel !== (result.microstructureModel ?? 'legacy')) throw new Error(t('studies.err.mismatchMicro'));
+        if (kineticsModel !== (result.kineticsModel ?? 'legacy')) throw new Error(t('studies.err.mismatchKinetics'));
+        if (fiberOrientation !== (result.fiberOrientation ?? 'isotropic')) throw new Error(t('studies.err.mismatchFiber'));
+        if (speciesConvergenceMode !== (result.speciesConvergenceMode ?? 'fixed')) throw new Error(t('studies.err.mismatchSpeciesMode'));
         if (speciesConvergenceMode === 'adaptive' && result.speciesRelaxation != null
           && Math.abs(result.speciesRelaxation - speciesRelaxation) > 1e-9) {
-          throw new Error('后端组分松弛系数不匹配，请更新 Python FVM 服务。');
+          throw new Error(t('studies.err.mismatchRelax'));
         }
-        if (includeLi2008 && !result.li2008Transfer) throw new Error('后端未返回 Li 2008 结果，请更新 Python FVM 服务。');
-        if (includeLi2008 && result.li2008Transfer?.boundary !== li2008Boundary) throw new Error('Li 2008 边界设置不匹配，请更新 Python FVM 服务。');
+        if (includeLi2008 && !result.li2008Transfer) throw new Error(t('studies.err.missingLi2008'));
+        if (includeLi2008 && result.li2008Transfer?.boundary !== li2008Boundary) throw new Error(t('studies.err.mismatchLiBoundary'));
         if (includeLi2008 && speciesConvergenceMode === 'fixed' && result.li2008Transfer?.minIterations !== li2008MinIterations) {
-          throw new Error('Li 2008 对照迭代设置不匹配，请更新 Python FVM 服务。');
+          throw new Error(t('studies.err.mismatchLiIter'));
         }
         if (includeLi2008 && (result.li2008Transfer?.speciesConvergenceMode ?? 'fixed') !== speciesConvergenceMode) {
-          throw new Error('Li 2008 组分收敛模式不匹配，请更新 Python FVM 服务。');
+          throw new Error(t('studies.err.mismatchLiSpeciesMode'));
         }
         if (includeLi2008 && (result.li2008Transfer?.microstructureModel ?? result.microstructureModel ?? 'legacy') !== microstructureModel) {
-          throw new Error('Li 2008 微结构模型不匹配，请更新 Python FVM 服务。');
+          throw new Error(t('studies.err.mismatchLiMicro'));
         }
         if (includeLi2008 && (result.li2008Transfer?.kineticsModel ?? result.kineticsModel ?? 'legacy') !== kineticsModel) {
-          throw new Error('Li 2008 动力学模型不匹配，请更新 Python FVM 服务。');
+          throw new Error(t('studies.err.mismatchLiKinetics'));
         }
         if (includeLi2008 && (result.li2008Transfer?.fiberOrientation ?? result.fiberOrientation ?? 'isotropic') !== fiberOrientation) {
-          throw new Error('Li 2008 纤维取向不匹配，请更新 Python FVM 服务。');
+          throw new Error(t('studies.err.mismatchLiFiber'));
         }
         this.validation = result;
         this.validationGrid = grid;
@@ -611,9 +670,9 @@ export class StudiesPanel {
         currentHost('#matrix-export')?.removeAttribute('hidden');
         const isFixedRun = Boolean(result.scorecard) && !isM3Trial && !hydrogenSiteSaturation
           && speciesConvergenceMode !== 'adaptive' && result.inletControlMode !== 'velocity';
-        showMessage(isFixedRun ? '固定基准已计算。' : '文献试算完成，不计入固定验收。');
+        showMessageKey(isFixedRun ? 'studies.msg.doneFixed' : 'studies.msg.doneTrial');
       } catch (err) {
-        showMessage((err as Error).message);
+        showRawMessage((err as Error).message);
       } finally {
         this.validationRunning = false;
         button.disabled = false;

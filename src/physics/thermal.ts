@@ -1,6 +1,7 @@
 import { generateHeaterObjects, type ArrangementObject } from '../arrangement.ts';
 import type { Config } from '../model.ts';
 import type { VoxelGrid } from './voxelize.ts';
+import { t } from '../i18n.ts';
 
 export interface ThermalResult {
   temperature: Float32Array;
@@ -29,7 +30,7 @@ export function solveThermalField(
   const temperature = new Float32Array(count).fill(config.temperature - 45);
   const next = new Float32Array(count);
   const fixed = new Uint8Array(count);
-  if (heatingPower && heatingPower.length !== count) throw new Error('电磁加热功率场与网格尺寸不一致');
+  if (heatingPower && heatingPower.length !== count) throw new Error(t('physics.emPowerSize'));
   const wallTemperature = config.temperature - 45;
   const radius = config.diameter / 2;
   const halfHeight = config.height / 2;

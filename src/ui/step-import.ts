@@ -1,17 +1,25 @@
 import StepWorker from '../step.worker?worker';
+import type { StepWorkerErrorCode } from '../step.worker';
+import { t } from '../i18n.ts';
+
+function stepWorkerError(code?: StepWorkerErrorCode, fallback?: string): string {
+  if (code === 'noSolid') return t('import.stepNoSolid');
+  if (code === 'triangleLimit') return t('import.stepSolid');
+  return fallback || t('import.stepReadFail');
+}
 
 export async function readCenteredStep(file: File, up: string): Promise<number[]> {
-  if (file.size > 2 * 1024 * 1024) throw new Error('STEP 文件最大为 2 MB。');
+  if (file.size > 2 * 1024 * 1024) throw new Error(t('import.stepSize'));
   const data = await file.arrayBuffer();
   const worker = new StepWorker();
   const timer = setTimeout(() => worker.dispatchEvent(new Event('timeout')), 30000);
   try {
     return await new Promise<number[]>((resolve, reject) => {
-      worker.addEventListener('timeout', () => reject(new Error('STEP 三角化超时，可简化模型后重试。')), { once: true });
-      worker.onerror = () => reject(new Error('无法启动 STEP 三角化。'));
-      worker.onmessage = (event: MessageEvent<{ vertices?: number[]; error?: string }>) => {
+      worker.addEventListener('timeout', () => reject(new Error(t('import.stepTimeout'))), { once: true });
+      worker.onerror = () => reject(new Error(t('import.stepStartFail')));
+      worker.onmessage = (event: MessageEvent<{ vertices?: number[]; errorCode?: StepWorkerErrorCode; error?: string }>) => {
         if (event.data.vertices) resolve(event.data.vertices);
-        else reject(new Error(event.data.error ?? '无法读取 STEP 实体。'));
+        else reject(new Error(stepWorkerError(event.data.errorCode, event.data.error)));
       };
       worker.postMessage({ data, up }, [data]);
     });

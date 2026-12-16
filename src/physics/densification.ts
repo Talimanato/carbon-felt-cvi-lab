@@ -8,6 +8,7 @@ import {
   type Config,
 } from '../model.ts';
 import type { VoxelGrid } from './voxelize.ts';
+import { t } from '../i18n.ts';
 
 export interface VoxelDensificationResult {
   densityFrames: Float32Array[];
@@ -34,7 +35,7 @@ export function densifyVoxels(
 ): VoxelDensificationResult {
   const config = validateConfig(configInput);
   const count = grid.nx * grid.ny * grid.nz;
-  if (concentration.length !== count) throw new Error('组分场与网格尺寸不一致');
+  if (concentration.length !== count) throw new Error(t('physics.concentrationSize'));
   const voxelVolume = grid.dx * grid.dy * grid.dz / 1000;
   const densities = new Float32Array(count);
   const materialVolumes = new Float32Array(count);

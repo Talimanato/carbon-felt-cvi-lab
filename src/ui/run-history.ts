@@ -1,6 +1,7 @@
 import type { ArrangementObject } from '../arrangement';
 import type { Simulation } from '../model';
 import { escapeHtml } from './dom';
+import { getLocale, t } from '../i18n.ts';
 
 declare const __CVI_BUILD_COMMIT__: string;
 
@@ -46,11 +47,12 @@ export async function recordRun(sim: Simulation, arrangement: ArrangementObject[
 
 export function runHistory(): string {
   const rows = loadHistory();
-  if (!rows.length) return '<p class="field-hint">完成仿真后，本浏览器会保存最近的运行记录。</p>';
-  return `<p class="field-hint">最近 30 次运行的摘要保存在当前浏览器。</p>
-    <div class="table-wrap" tabindex="0" aria-label="运行历史"><table>
-    <thead><tr><th>完成时间</th><th>求解器</th><th>网格</th><th>终态密度</th><th>系数来源</th><th>提交 / 参数哈希</th></tr></thead>
-    <tbody>${rows.map(row => `<tr><th scope="row">${escapeHtml(new Date(row.finished).toLocaleString())}</th>
+  if (!rows.length) return `<p class="field-hint">${escapeHtml(t('history.empty'))}</p>`;
+  const locale = getLocale();
+  return `<p class="field-hint">${escapeHtml(t('history.hint'))}</p>
+    <div class="table-wrap" tabindex="0" aria-label="${escapeHtml(t('history.tableAria'))}"><table>
+    <thead><tr><th>${escapeHtml(t('history.colFinished'))}</th><th>${escapeHtml(t('history.colSolver'))}</th><th>${escapeHtml(t('history.colGrid'))}</th><th>${escapeHtml(t('history.colDensity'))}</th><th>${escapeHtml(t('history.colSource'))}</th><th>${escapeHtml(t('history.colCommitHash'))}</th></tr></thead>
+    <tbody>${rows.map(row => `<tr><th scope="row">${escapeHtml(new Date(row.finished).toLocaleString(locale))}</th>
       <td>${escapeHtml(row.engine)}<br>${escapeHtml(row.provenance.solverVersion)}</td>
       <td>${escapeHtml(row.provenance.gridResolution)}</td><td>${Number(row.density).toFixed(4)}</td><td>${escapeHtml(row.provenance.kineticScaleSource)}</td>
       <td>${escapeHtml(row.provenance.gitCommit?.slice(0, 12) || '—')}<br><span title="${escapeHtml(row.provenance.parameterHash)}">${escapeHtml(row.provenance.parameterHash.slice(0, 12))}</span></td></tr>`).join('')}

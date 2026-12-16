@@ -102,6 +102,20 @@ code { color: var(--accent); }
 .brand-mark svg { width: 22px; height: 22px; }
 .top-actions, .panel-actions { gap: 5px; }
 .top-actions .auth-slot:empty { display: none; }
+.lang-toggle {
+  min-width: 56px;
+  padding: 0 8px;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.lang-opt { color: var(--muted); transition: color 120ms ease; }
+.lang-opt.is-current { color: var(--accent); }
+.lang-sep { color: var(--line-strong); font-weight: 400; }
+html[lang="en"] .view-tabs button { font-size: 11px; padding-inline: 7px; }
+html[lang="en"] .result-tabs button { font-size: 11px; }
+html[lang="en"] .config-tablist [role="tab"] { font-size: 11.5px; }
 
 .button, .icon-button, .text-button, .view-tabs button {
   display: inline-flex;
@@ -1060,6 +1074,7 @@ dialog::backdrop { background: rgba(15, 23, 42, .38); backdrop-filter: blur(4px)
   .brand { flex-direction: column; align-items: flex-start; gap: 1px; }
   .brand .engine-badge { padding-block: 0; }
   .top-actions .button { padding-inline: 6px; }
+  .lang-toggle { min-width: 48px; padding-inline: 6px; }
 }
 
 @media (max-height: 560px) {

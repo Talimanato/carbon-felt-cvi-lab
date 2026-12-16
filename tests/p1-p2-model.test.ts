@@ -1,8 +1,9 @@
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { resolve } from 'node:path';
+import { setLocale } from '../src/i18n.ts';
 import {
   CURRENT_KINETIC_MODEL_VERSION,
   DEFAULT,
@@ -21,6 +22,9 @@ import {
 import { voxelizeFurnace } from '../src/physics/voxelize.ts';
 import { densifyVoxels } from '../src/physics/densification.ts';
 import { workerTransportScaling } from '../src/physics/transport.ts';
+
+before(() => setLocale('zh-CN'));
+after(() => setLocale('en'));
 
 test('experimental site saturation is opt-in, exclusive and needs the coupled methane solver', () => {
   const cfg = { ...DEFAULT, hydrogenSiteSaturation: true };

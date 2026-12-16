@@ -21,11 +21,11 @@ import {
   type Simulation,
   type Slice2DFieldSet,
   type VoxelFields,
-} from './model';
-import type { ArrangementObject } from './arrangement';
-import { stagePosition } from './stage-time';
-import { closedPoreSurface, meshSection, velocityArrows } from './scene-diagnostics';
-import { createFeltPieces, createImportedFelt, type FieldPiece } from './scene-objects';
+} from './model.ts';
+import type { ArrangementObject } from './arrangement.ts';
+import { stagePosition } from './stage-time.ts';
+import { closedPoreSurface, meshSection, velocityArrows } from './scene-diagnostics.ts';
+import { createFeltPieces, createImportedFelt, type FieldPiece } from './scene-objects.ts';
 import {
   createProceduralPbrTextures,
   sampleColormapColor,
@@ -33,7 +33,8 @@ import {
   temperatureToBlackbodyColor,
   type ColormapName,
   type MaterialTextureSet,
-} from './scene-textures';
+} from './scene-textures.ts';
+import { formatSensorLabel, t } from './i18n.ts';
 
 export type ViewMode = 'density' | 'porosity' | 'temperature' | 'pressure' | 'species' | 'magnetic' | 'flow' | 'deposition';
 export type DiagnosticOverlay = 'none' | 'mesh' | 'pore' | 'vectors';
@@ -75,10 +76,9 @@ export interface FieldRange {
 
 const SCALE = 1 / 600;
 
-function makeLabelSprite(text: string, color = '#0f172a'): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256; canvas.height = 64;
+function drawLabelCanvas(canvas: HTMLCanvasElement, text: string, color: string): void {
   const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.strokeStyle = 'rgba(2, 132, 199, 0.48)';
@@ -87,11 +87,27 @@ function makeLabelSprite(text: string, color = '#0f172a'): THREE.Sprite {
   ctx.font = '600 26px Inter, sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+}
+
+function makeLabelSprite(text: string, color = '#0f172a'): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256; canvas.height = 64;
+  drawLabelCanvas(canvas, text, color);
   const texture = new THREE.CanvasTexture(canvas);
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
   sprite.scale.set(0.13, 0.032, 1);
   sprite.renderOrder = 20;
   return sprite;
+}
+
+function updateLabelSprite(sprite: THREE.Sprite | null, text: string, color: string): void {
+  if (!sprite) return;
+  const texture = sprite.material.map;
+  if (!(texture instanceof THREE.CanvasTexture)) return;
+  const canvas = texture.image as HTMLCanvasElement | undefined;
+  if (!canvas) return;
+  drawLabelCanvas(canvas, text, color);
+  texture.needsUpdate = true;
 }
 
 const WORKER_CELL_TEMP_BASE = 25;
@@ -162,11 +178,11 @@ export function fieldBounds(
       if (q) {
         const min = Math.max(0.08, Math.floor(q[0] * 100) / 100 - 0.01);
         const max = Math.max(min + 0.08, Math.ceil(q[1] * 100) / 100 + 0.02);
-        return { min, max, unit: 'g/cm³', label: '表观密度 (g/cm³)' };
+        return { min, max, unit: 'g/cm³', label: t('scene.bounds.density') };
       }
     }
     const start = Math.round(cfg.initialDensity * 100) / 100;
-    return { min: Math.min(0.1, start), max: Math.max(start + 0.4, 1.2), unit: 'g/cm³', label: '表观密度 (g/cm³)' };
+    return { min: Math.min(0.1, start), max: Math.max(start + 0.4, 1.2), unit: 'g/cm³', label: t('scene.bounds.density') };
   }
 
   if (mode === 'porosity') {
@@ -176,15 +192,15 @@ export function fieldBounds(
       if (q) {
         const min = Math.max(4, Math.floor(q[0]) - 1);
         const max = Math.min(95, Math.max(min + 6, Math.ceil(q[1]) + 1));
-        return { min, max, unit: '%', label: '开孔孔隙率 (%)' };
+        return { min, max, unit: '%', label: t('scene.bounds.porosity') };
       }
     }
-    return { min: 10, max: 92, unit: '%', label: '开孔孔隙率 (%)' };
+    return { min: 10, max: 92, unit: '%', label: t('scene.bounds.porosity') };
   }
 
   if (mode === 'temperature') {
     const [tMin, tMax] = temperatureBounds(voxel, frameIndex);
-    return { min: tMin, max: tMax, unit: '°C', label: '温度场 (°C)' };
+    return { min: tMin, max: tMax, unit: '°C', label: t('scene.bounds.temperature') };
   }
 
   if (mode === 'pressure') {
@@ -194,10 +210,10 @@ export function fieldBounds(
       if (q) {
         const minP = Math.min(0, q[0]);
         const maxP = Math.max(minP + 1e-4, q[1]);
-        return { min: minP, max: maxP, unit: 'Pa', label: `相对表压 ΔP (Pa · 基压 ${cfg.pressure} kPa)` };
+        return { min: minP, max: maxP, unit: 'Pa', label: t('scene.bounds.pressure', { pressure: cfg.pressure }) };
       }
     }
-    return { min: 0, max: 0.05, unit: 'Pa', label: `相对表压 ΔP (Pa · 基压 ${cfg.pressure} kPa)` };
+    return { min: 0, max: 0.05, unit: 'Pa', label: t('scene.bounds.pressure', { pressure: cfg.pressure }) };
   }
 
   if (mode === 'species') {
@@ -208,14 +224,14 @@ export function fieldBounds(
         const q = sampleQuantiles(thArr, [0.98], v => v > 0);
         if (q && q[0] > 0.05) maxTh = Math.min(8.0, Math.ceil(q[0] * 10) / 10);
       }
-      return { min: 0, max: maxTh, unit: '', label: 'Thiele 模数 Φ' };
+      return { min: 0, max: maxTh, unit: '', label: t('scene.bounds.thiele') };
     }
     const labels: Record<Exclude<SpeciesView, 'thiele'>, string> = {
-      c1: `${cfg.gas} 前驱体浓度 (mol%)`,
-      c2: 'C₂H₄ 乙烯中间体浓度 (mol%)',
-      c3: 'PAH 芳烃组分浓度 (mol%)',
-      c4: '副产 H₂ 浓度 (mol%)',
-      c5: 'C₂H₂ 乙炔中间体浓度 (mol%)',
+      c1: t('scene.bounds.c1', { gas: cfg.gas }),
+      c2: t('scene.bounds.c2'),
+      c3: t('scene.bounds.c3'),
+      c4: t('scene.bounds.c4'),
+      c5: t('scene.bounds.c5'),
     };
     let maxV = speciesView === 'c1' ? Math.max(5, cfg.fraction) : 15;
     const stages =
@@ -238,7 +254,7 @@ export function fieldBounds(
 
   if (mode === 'magnetic') {
     if (cfg.heatingMode === 'resistance') {
-      return { min: 0, max: 1, unit: 'mT', label: '电磁场（电阻模式无外部电磁激励）' };
+      return { min: 0, max: 1, unit: 'mT', label: t('scene.bounds.emNone') };
     }
     if (emView === 'j') {
       const jArr = pickStageArray(voxel?.jMagStages, frameIndex);
@@ -247,7 +263,7 @@ export function fieldBounds(
         const q = sampleQuantiles(jArr, [0.97], v => v > 0);
         if (q && q[0] > 1) maxJ = Math.ceil(q[0] * 1.05);
       }
-      return { min: 0, max: maxJ, unit: 'A/m²', label: '电流密度幅值 |J| (A/m²)' };
+      return { min: 0, max: maxJ, unit: 'A/m²', label: t('scene.bounds.emJ') };
     }
     if (emView === 'q') {
       const qArr = pickStageArray(voxel?.emPowerStages, frameIndex);
@@ -256,7 +272,7 @@ export function fieldBounds(
         const q = sampleQuantiles(qArr, [0.97], v => v > 0);
         if (q && q[0] > 0.1) maxQ = Math.ceil(q[0] * 1.05);
       }
-      return { min: 0, max: maxQ, unit: 'kW/m³', label: '电磁产热功率密度 Q_em (kW/m³)' };
+      return { min: 0, max: maxQ, unit: 'kW/m³', label: t('scene.bounds.emQ') };
     }
     const bArr = pickStageArray(voxel?.bMagStages, frameIndex);
     let maxB = Math.max(0.1, voxel?.maxMagnetic ?? 4.0);
@@ -264,13 +280,13 @@ export function fieldBounds(
       const q = sampleQuantiles(bArr, [0.98], v => v > 0);
       if (q && q[0] > 0.01) maxB = Number((q[0] * 1.05).toFixed(2));
     }
-    return { min: 0, max: maxB, unit: 'mT', label: '磁感应强度 |B| (mT)' };
+    return { min: 0, max: maxB, unit: 'mT', label: t('scene.bounds.emB') };
   }
 
   if (mode === 'deposition') {
     const values = pickStageArray(voxel?.depositionStages, frameIndex);
     const max = (values && sampleQuantiles(values, [0.98], v => v > 0)?.[0]) || 1;
-    return { min: 0, max, unit: 'kg/m³/h', label: '单位毡体积沉积质量速率 (kg/m³/h)' };
+    return { min: 0, max, unit: 'kg/m³/h', label: t('scene.bounds.deposition') };
   }
 
   // flow
@@ -288,7 +304,7 @@ export function fieldBounds(
     }
     if (m > 0.001) maxSpd = m;
   }
-  return { min: 0, max: Number(maxSpd.toFixed(4)), unit: 'm/s', label: '气体表观流速 |u| (m/s)' };
+  return { min: 0, max: Number(maxSpd.toFixed(4)), unit: 'm/s', label: t('scene.bounds.flow') };
 }
 
 function pickStageArray(stages: Float32Array[] | undefined, frameIndex: number): Float32Array | undefined {
@@ -530,6 +546,9 @@ export class FurnaceScene {
   private tracerCharSpeed = 0.04;
   private streamlineLines: THREE.Line[] = [];
   private sensorList: SensorReading[] = [];
+  private inletLabelSprite: THREE.Sprite | null = null;
+  private outletLabelSprite: THREE.Sprite | null = null;
+  private sensorLabelSprites: Array<{ sprite: THREE.Sprite; rawLabel: string }> = [];
 
   // Interactive 3D raycast point probe & context-loss handlers
   private readonly raycaster = new THREE.Raycaster();
@@ -620,8 +639,10 @@ export class FurnaceScene {
   private needsRender = true;
   private readonly isSoftwareGl: boolean;
   private disposed = false;
+  private readonly container: HTMLElement;
 
-  constructor(private readonly container: HTMLElement) {
+  constructor(container: HTMLElement) {
+    this.container = container;
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
@@ -1095,45 +1116,45 @@ export class FurnaceScene {
         : undefined;
     }
 
-    let activeLabel = '密度';
+    let activeLabel = t('scene.probe.density');
     let activeValue = `${activeNum.toFixed(3)} g/cm³`;
     if (this.lastMode === 'porosity') {
-      activeLabel = '孔隙率';
+      activeLabel = t('scene.probe.porosity');
       activeValue = `${activeNum.toFixed(1)} %`;
     } else if (this.lastMode === 'temperature') {
-      activeLabel = '温度';
+      activeLabel = t('scene.probe.temperature');
       activeValue = `${activeNum.toFixed(1)} °C`;
     } else if (this.lastMode === 'pressure') {
-      activeLabel = '相对表压 ΔP';
+      activeLabel = t('scene.probe.pressure');
       activeValue = `${Math.abs(activeNum) < 0.1 ? activeNum.toFixed(4) : activeNum.toFixed(2)} Pa`;
     } else if (this.lastMode === 'species') {
       if (this.speciesView === 'thiele') {
-        activeLabel = 'Thiele Φ';
+        activeLabel = t('scene.probe.thiele');
         activeValue = activeNum.toFixed(3);
       } else {
-        const spNames: Record<string, string> = { c1: '前驱体', c2: 'C₂H₄', c3: 'PAH', c4: 'H₂', c5: 'C₂H₂' };
-        activeLabel = spNames[this.speciesView] ?? '组分';
+        const spNames: Record<string, string> = { c1: t('scene.probe.c1'), c2: 'C₂H₄', c3: 'PAH', c4: 'H₂', c5: 'C₂H₂' };
+        activeLabel = spNames[this.speciesView] ?? t('scene.probe.species');
         activeValue = `${activeNum.toFixed(2)} %`;
       }
     } else if (this.lastMode === 'magnetic') {
       if (cfg.heatingMode === 'resistance') {
-        activeLabel = '电磁场';
-        activeValue = '0 (电阻模式无激励)';
+        activeLabel = t('scene.probe.em');
+        activeValue = t('scene.probe.emNoneVal');
       } else if (this.emView === 'j') {
-        activeLabel = '电流密度 |J|';
+        activeLabel = t('scene.probe.emJ');
         activeValue = `${activeNum.toFixed(1)} A/m²`;
       } else if (this.emView === 'q') {
-        activeLabel = '焦耳热 Q_em';
+        activeLabel = t('scene.probe.emQ');
         activeValue = `${activeNum.toFixed(2)} kW/m³`;
       } else {
-        activeLabel = '磁感应强度 |B|';
+        activeLabel = t('scene.probe.emB');
         activeValue = `${activeNum.toFixed(3)} mT`;
       }
     } else if (this.lastMode === 'deposition') {
-      activeLabel = '沉积质量速率';
+      activeLabel = t('scene.probe.deposition');
       activeValue = `${activeNum.toPrecision(4)} kg/m³/h`;
     } else if (this.lastMode === 'flow') {
-      activeLabel = '表观流速 |u|';
+      activeLabel = t('scene.probe.flow');
       activeValue = `${activeNum.toFixed(4)} m/s`;
     }
 
@@ -1158,8 +1179,19 @@ export class FurnaceScene {
     });
   }
 
+  refreshLocale(): void {
+    updateLabelSprite(this.inletLabelSprite, t('scene.inlet'), '#047857');
+    updateLabelSprite(this.outletLabelSprite, t('scene.outlet'), '#b91c1c');
+    for (const entry of this.sensorLabelSprites) {
+      updateLabelSprite(entry.sprite, formatSensorLabel(entry.rawLabel), '#0369a1');
+    }
+    this.requestRender();
+  }
+
   setLoading(config: Config, _cells: Cell[], arrangement: ArrangementObject[] = []): void {
     this.config = { ...config };
+    this.inletLabelSprite = null;
+    this.outletLabelSprite = null;
     this.clearGroup(this.shellGroup);
     this.clearGroup(this.hardwareGroup);
     this.clearGroup(this.copperGroup);
@@ -1647,10 +1679,12 @@ export class FurnaceScene {
       outCone.rotation.z = -Math.PI / 2;
       outCone.position.set(outlet.x * SCALE - 0.10, outlet.y * SCALE, outlet.z * SCALE);
 
-      const inTag = makeLabelSprite('进气口', '#047857');
+      const inTag = makeLabelSprite(t('scene.inlet'), '#047857');
       inTag.position.set(shellX(inlet, 0.13), inlet.y * SCALE + 0.045, inlet.z * SCALE);
-      const outTag = makeLabelSprite('出气口', '#b91c1c');
+      const outTag = makeLabelSprite(t('scene.outlet'), '#b91c1c');
       outTag.position.set(shellX(outlet, 0.13), outlet.y * SCALE + 0.045, outlet.z * SCALE);
+      this.inletLabelSprite = inTag;
+      this.outletLabelSprite = outTag;
       markPort('inlet', inletStub, inCollar, inTag);
       markPort('outlet', outletStub, outCollar, outTag);
       this.shellGroup.add(inletStub, inCollar, inCone, outletStub, outCollar, outCone, inTag, outTag);
@@ -1684,10 +1718,12 @@ export class FurnaceScene {
       outCone.position.set(outlet.x * SCALE, isBottomIn ? h * 0.5 - jetLen * 0.42 : -h * 0.5 + jetLen * 0.42, outlet.z * SCALE);
       if (!isBottomIn) outCone.rotation.x = Math.PI;
 
-      const inTag = makeLabelSprite('进气口', '#047857');
+      const inTag = makeLabelSprite(t('scene.inlet'), '#047857');
       inTag.position.set(inlet.x * SCALE + 0.055, inY, inlet.z * SCALE);
-      const outTag = makeLabelSprite('出气口', '#b91c1c');
+      const outTag = makeLabelSprite(t('scene.outlet'), '#b91c1c');
       outTag.position.set(outlet.x * SCALE + 0.055, outY, outlet.z * SCALE);
+      this.inletLabelSprite = inTag;
+      this.outletLabelSprite = outTag;
       markPort('inlet', bottomIsInlet ? botStub : topStub, inCollar, inTag);
       markPort('outlet', bottomIsInlet ? topStub : botStub, outCollar, outTag);
       this.shellGroup.add(inCollar, outCollar, inCone, outCone, inTag, outTag);
@@ -2963,6 +2999,7 @@ export class FurnaceScene {
   }
 
   private buildSensorProbes(sensors: SensorReading[]): void {
+    this.sensorLabelSprites = [];
     this.clearGroup(this.sensorGroup);
     if (!this.sensorsVisible) return;
 
@@ -3009,9 +3046,10 @@ export class FurnaceScene {
         stem.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), stemEnd.clone().sub(stemStart).normalize());
         this.sensorGroup.add(stem);
       }
-      const tag = makeLabelSprite(label, '#0369a1');
+      const tag = makeLabelSprite(formatSensorLabel(label), '#0369a1');
       tag.userData.spatialSelection = tip.userData.spatialSelection;
       tag.position.copy(stemEnd).add(new THREE.Vector3(0, 0.025 + (sensorTagIndex % 3) * 0.024, (sensorTagIndex % 2 ? -1 : 1) * 0.018));
+      this.sensorLabelSprites.push({ sprite: tag, rawLabel: label });
       sensorTagIndex++;
       this.sensorGroup.add(tip, tag);
     }

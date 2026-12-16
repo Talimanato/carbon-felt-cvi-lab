@@ -1,6 +1,8 @@
 import { FIELD_LABELS, fieldFrame, probeField, type Point, type Scalar } from '../field-data';
 import type { Simulation } from '../model';
 import { scalarPlot } from './studies';
+import { t } from '../i18n.ts';
+import { escapeHtml } from './dom';
 
 export class FieldProbe {
   private sim?: Simulation;
@@ -18,18 +20,18 @@ export class FieldProbe {
     this.host = host;
     this.hour = hour;
     const available = fieldFrame(sim, hour)?.fields;
-    const wasOpen = this.values != null;
-    const coordinates = (end: string, y: number, label: string) => `<fieldset class="probe-coordinates"><legend>${label}</legend>
-      ${['X', 'Y', 'Z'].map((axis, i) => `<label>${axis} <input aria-label="${label} ${axis}" name="${end + axis}" type="number" step="any" required value="${Number(this.values?.get(end + axis) ?? [0, y, 0][i])}"></label>`).join('')}</fieldset>`;
-    host.innerHTML = `<details class="field-probe" ${wasOpen ? 'open' : ''}><summary>坐标探针</summary>
-      <p class="field-hint">以炉膛中心为原点，坐标单位为 mm。线探针跟随时间轴。</p>
+    const wasOpen = this.values != null || Boolean(host.querySelector<HTMLDetailsElement>('.field-probe')?.open);
+    const coordinates = (end: string, y: number, label: string) => `<fieldset class="probe-coordinates"><legend>${escapeHtml(label)}</legend>
+      ${['X', 'Y', 'Z'].map((axis, i) => `<label>${axis} <input aria-label="${escapeHtml(label)} ${axis}" name="${end + axis}" type="number" step="any" required value="${Number(this.values?.get(end + axis) ?? [0, y, 0][i])}"></label>`).join('')}</fieldset>`;
+    host.innerHTML = `<details class="field-probe" ${wasOpen ? 'open' : ''}><summary>${escapeHtml(t('probe.summary'))}</summary>
+      <p class="field-hint">${escapeHtml(t('probe.hint'))}</p>
       <form id="field-probe-form">
-        <div class="study-actions"><label>方式 <select name="mode"><option value="line">沿线</option><option value="time">单点随时间</option></select></label>
-        <label>物理场 <select name="field">${Object.entries(FIELD_LABELS).filter(([key]) => available?.[key as Scalar])
-          .map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}</select></label></div>
-        ${coordinates('start', -sim.config.height / 4, '起点 / 单点')}
-        ${coordinates('end', sim.config.height / 4, '终点')}
-        <button class="button" type="submit">绘制探针</button>
+        <div class="study-actions"><label>${escapeHtml(t('probe.mode'))} <select name="mode"><option value="line">${escapeHtml(t('probe.modeLine'))}</option><option value="time">${escapeHtml(t('probe.modeTime'))}</option></select></label>
+        <label>${escapeHtml(t('probe.field'))} <select name="field">${Object.entries(FIELD_LABELS).filter(([key]) => available?.[key as Scalar])
+          .map(([key, label]) => `<option value="${key}">${escapeHtml(label)}</option>`).join('')}</select></label></div>
+        ${coordinates('start', -sim.config.height / 4, t('probe.startLabel'))}
+        ${coordinates('end', sim.config.height / 4, t('probe.endLabel'))}
+        <button class="button" type="submit">${escapeHtml(t('probe.plotBtn'))}</button>
       </form><div id="field-probe-output" aria-live="polite"></div></details>`;
     const form = host.querySelector<HTMLFormElement>('form')!;
     const mode = form.elements.namedItem('mode') as HTMLSelectElement;
@@ -64,13 +66,13 @@ export class FieldProbe {
     const overTime = form.get('mode') === 'time';
     const end = overTime ? start : point('end');
     if (!valid(start) || !valid(end)) {
-      output.textContent = '输入坐标超出炉膛范围。';
+      output.textContent = t('probe.outOfBounds');
       return;
     }
     if (overTime && output.childElementCount) return;
     const distance = Math.hypot(...end.map((value, i) => value - start[i]));
     if (!overTime && !distance) {
-      output.textContent = '请选择不同的起点和终点。';
+      output.textContent = t('probe.samePoints');
       return;
     }
     const points: [number, number | null][] = [];

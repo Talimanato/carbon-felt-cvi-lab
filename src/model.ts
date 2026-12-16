@@ -1,3 +1,5 @@
+import { t } from './i18n.ts';
+
 export const CLOSED_POROSITY_FRACTION = 0.06;
 export const STP_T_K = 273.15;
 export const STP_P_KPA = 101.325;
@@ -6,9 +8,14 @@ export const R_GAS = 8.314462618;
 export const STP_MOLAR_VOLUME_L = (R_GAS * STP_T_K) / STP_P_KPA;
 
 export const LAYOUT_NAMES = {
-  stack: '实心叠层', channel: '中心气道', single: '单件装填',
-  annular: '同心环装填', rack: '分块料架', staggered: '错列装填', tube: '竖直圆筒',
-} as const;
+  get stack() { return t('layout.stack'); },
+  get channel() { return t('layout.channel'); },
+  get single() { return t('layout.single'); },
+  get annular() { return t('layout.annular'); },
+  get rack() { return t('layout.rack'); },
+  get staggered() { return t('layout.staggered'); },
+  get tube() { return t('layout.tube'); },
+};
 export type Layout = keyof typeof LAYOUT_NAMES;
 export type Route = 'bottom' | 'top' | 'side';
 export type Gas = 'methane' | 'propane' | 'argon';
@@ -689,6 +696,8 @@ export interface CalibrationResult {
   warnings: string[];
 }
 
+export type WorkerPhaseKey = 'voxelize' | 'thermalEm' | 'flow' | 'transport' | 'densify' | 'assemble' | 'done';
+
 export interface SimulationProgress {
   step: number;
   totalSteps: number;
@@ -699,6 +708,7 @@ export interface SimulationProgress {
   pressureDropPa: number;
   feltMeanTempC: number;
   phase?: string;
+  phaseKey?: WorkerPhaseKey;
 }
 
 export const DEFAULT: Config & { flow: number; inletControlMode: 'flow'; inletVelocityMs: null } = {
@@ -738,14 +748,14 @@ export interface ProcessRecipe {
 export const PROCESS_RECIPES: ProcessRecipe[] = [
   {
     id: 'standard-ch4',
-    name: '标准甲烷中心气道 (电阻 · 1050°C)',
-    description: '工业多层环形叠放基准：中心导气孔道 + 45 mm 层间垫块 + 15 SLM 均温 ICVI（CH₄/N₂ · 10 kPa）',
+    get name() { return t('recipe.standard-ch4.name'); },
+    get description() { return t('recipe.standard-ch4.description'); },
     config: { ...DEFAULT },
   },
   {
     id: 'two-cycle-flip',
-    name: '两周期上下翻转均密 (FVM · 120h)',
-    description: '两段 60 h 循环工艺，第 2 周期前自动剥离 2 mm 表层积碳并上下翻转碳毡以消除轴向梯度',
+    get name() { return t('recipe.two-cycle-flip.name'); },
+    get description() { return t('recipe.two-cycle-flip.description'); },
     config: {
       ...DEFAULT,
       hours: 120,
@@ -757,8 +767,8 @@ export const PROCESS_RECIPES: ProcessRecipe[] = [
   },
   {
     id: 'induction-hotwall',
-    name: '高频感应热壁 (感应 · 350A)',
-    description: '电磁感应线圈外耦合发热（20 kHz / 350 A · 石墨坩埚趋肤发热）',
+    get name() { return t('recipe.induction-hotwall.name'); },
+    get description() { return t('recipe.induction-hotwall.description'); },
     config: {
       ...DEFAULT,
       heatingMode: 'induction',
@@ -770,8 +780,8 @@ export const PROCESS_RECIPES: ProcessRecipe[] = [
   },
   {
     id: 'ecvi-inverted',
-    name: '直接通电反梯度 (E-CVI · 120A)',
-    description: '直流电极纵穿碳毡直接焦耳加热，内热外冷抑制表层过早结壳',
+    get name() { return t('recipe.ecvi-inverted.name'); },
+    get description() { return t('recipe.ecvi-inverted.description'); },
     config: {
       ...DEFAULT,
       heatingMode: 'ecvi',
@@ -783,8 +793,8 @@ export const PROCESS_RECIPES: ProcessRecipe[] = [
   },
   {
     id: 'propane-channel',
-    name: '低结壳丙烷 (中心气道 · H₂)',
-    description: '中心盲孔气道 + H₂ 载气稀释抑焦 + 5 kPa 低压高渗配方',
+    get name() { return t('recipe.propane-channel.name'); },
+    get description() { return t('recipe.propane-channel.description'); },
     config: {
       ...DEFAULT,
       layout: 'channel',
@@ -799,8 +809,8 @@ export const PROCESS_RECIPES: ProcessRecipe[] = [
   },
   {
     id: 'rack-3d-side',
-    name: '三维料架侧向流 (全3D FVM)',
-    description: '2×2 分块料架横向侧吹与全三维 Navier–Stokes–Brinkman 耦合求解',
+    get name() { return t('recipe.rack-3d-side.name'); },
+    get description() { return t('recipe.rack-3d-side.description'); },
     config: {
       ...DEFAULT,
       layout: 'rack',
@@ -817,8 +827,8 @@ export const PROCESS_RECIPES: ProcessRecipe[] = [
   },
   {
     id: 'industrial-vertical-tube',
-    name: '直立圆筒工业炉 (全3D)',
-    description: 'Zhou 2024 类直立薄壁圆筒工件，底部进气与真 3D 支撑/绕流耦合',
+    get name() { return t('recipe.industrial-vertical-tube.name'); },
+    get description() { return t('recipe.industrial-vertical-tube.description'); },
     config: {
       ...DEFAULT,
       diameter: 1300,
@@ -867,17 +877,17 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
 export const CURRENT_KINETIC_MODEL_VERSION = 'methane-li2008-split-v3';
 
 export function validateConfig(value: unknown): Config {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('工况数据格式无效');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(t('validate.invalidObject'));
   const supplied = value as Record<string, unknown>;
   const config = Object.fromEntries(Object.entries(DEFAULT).map(([key, fallback]) =>
     [key, Object.hasOwn(supplied, key) ? supplied[key] : fallback])) as unknown as Config;
-  if (!Array.isArray(config.schedule) || config.schedule.length > 8) throw new Error('工艺时间表最多 8 段');
-  if (typeof config.mechanismYaml !== 'string' || config.mechanismYaml.length > 65536) throw new Error('气相机理文件过大或格式无效');
-  if (config.mechanismYaml && config.gas === 'argon') throw new Error('导入气相机理需要甲烷或丙烷进料');
+  if (!Array.isArray(config.schedule) || config.schedule.length > 8) throw new Error(t('validate.scheduleMax'));
+  if (typeof config.mechanismYaml !== 'string' || config.mechanismYaml.length > 65536) throw new Error(t('validate.mechanismSize'));
+  if (config.mechanismYaml && config.gas === 'argon') throw new Error(t('validate.mechanismGas'));
   config.schedule = config.schedule.map((segment, i) => {
-    if (!segment || typeof segment.ramp !== 'boolean') throw new Error('工艺时间表格式无效');
+    if (!segment || typeof segment.ramp !== 'boolean') throw new Error(t('validate.scheduleFormat'));
     for (const [name, lo, hi] of [['hours', 0.01, 500], ['temperature', 800, 1300], ['pressure', 1, 100], ['flow', 0.1, 100]] as const) {
-      if (!Number.isFinite(segment[name]) || segment[name] < lo || segment[name] > hi) throw new Error(`工艺段参数 ${name} 须在 ${lo}–${hi} 之间`);
+      if (!Number.isFinite(segment[name]) || segment[name] < lo || segment[name] > hi) throw new Error(t('validate.segmentRange', { name, lo, hi }));
     }
     const {
       hours, temperature, pressure, flow, ramp, flip = false, stripDepthMm = 0,
@@ -885,17 +895,17 @@ export function validateConfig(value: unknown): Config {
       gasFraction = null, carrier = null, targetMeanDensity = null, regeometryStrip = false,
     } = segment;
     if (typeof flip !== 'boolean' || !Number.isFinite(stripDepthMm) || stripDepthMm < 0 || stripDepthMm > 25) {
-      throw new Error('循环操作参数无效，去积碳深度须在 0–25 mm 之间');
+      throw new Error(t('validate.cycleOps'));
     }
-    if (mode !== 'continuous' && mode !== 'pulse') throw new Error('工艺段模式仅支持 continuous 或 pulse');
-    if (!Number.isInteger(pulseCycles) || pulseCycles < 0 || pulseCycles > 5000) throw new Error('脉冲次数须为 0–5000 的整数');
-    if (!Number.isFinite(pulseLowPressureKpa) || pulseLowPressureKpa < 0.05 || pulseLowPressureKpa > 50) throw new Error('脉冲抽空压力须在 0.05–50 kPa 之间');
-    if (!Number.isFinite(pulseHoldSeconds) || pulseHoldSeconds < 1 || pulseHoldSeconds > 600) throw new Error('脉冲保压时间须在 1–600 s 之间');
-    if (gasFraction !== null && (!Number.isFinite(gasFraction) || gasFraction < 0 || gasFraction > 100)) throw new Error('分段碳源分数须在 0–100% 之间');
-    if (carrier !== null && !['nitrogen', 'hydrogen', 'argon'].includes(carrier)) throw new Error('分段载气类型不受支持');
-    if (targetMeanDensity !== null && (!Number.isFinite(targetMeanDensity) || targetMeanDensity < 0.2 || targetMeanDensity > 2.1)) throw new Error('目标停机密度须在 0.2–2.1 g/cm³ 之间');
-    if (typeof regeometryStrip !== 'boolean') throw new Error('真实几何去壳标志须为布尔值');
-    if (i === 0 && (flip || stripDepthMm > 0)) throw new Error('循环操作须在首个沉积段之后执行');
+    if (mode !== 'continuous' && mode !== 'pulse') throw new Error(t('validate.segmentMode'));
+    if (!Number.isInteger(pulseCycles) || pulseCycles < 0 || pulseCycles > 5000) throw new Error(t('validate.pulseCycles'));
+    if (!Number.isFinite(pulseLowPressureKpa) || pulseLowPressureKpa < 0.05 || pulseLowPressureKpa > 50) throw new Error(t('validate.pulseLowPressure'));
+    if (!Number.isFinite(pulseHoldSeconds) || pulseHoldSeconds < 1 || pulseHoldSeconds > 600) throw new Error(t('validate.pulseHold'));
+    if (gasFraction !== null && (!Number.isFinite(gasFraction) || gasFraction < 0 || gasFraction > 100)) throw new Error(t('validate.segmentGasFraction'));
+    if (carrier !== null && !['nitrogen', 'hydrogen', 'argon'].includes(carrier)) throw new Error(t('validate.segmentCarrier'));
+    if (targetMeanDensity !== null && (!Number.isFinite(targetMeanDensity) || targetMeanDensity < 0.2 || targetMeanDensity > 2.1)) throw new Error(t('validate.targetDensity'));
+    if (typeof regeometryStrip !== 'boolean') throw new Error(t('validate.regeometryStrip'));
+    if (i === 0 && (flip || stripDepthMm > 0)) throw new Error(t('validate.cycleOpsFirstSeg'));
     return {
       hours, temperature, pressure, flow, ramp, flip, stripDepthMm,
       mode, pulseCycles, pulseLowPressureKpa, pulseHoldSeconds,
@@ -904,68 +914,68 @@ export function validateConfig(value: unknown): Config {
   });
   if (config.schedule.length) config.hours = Number(config.schedule.reduce((hours, segment) => hours + segment.hours, 0).toPrecision(13));
   if (!Array.isArray(config.feltMesh) || config.feltMesh.length > 45000 || config.feltMesh.length % 9
-    || (config.feltMesh.length > 0 && config.feltMesh.length < 36)) throw new Error('STL 三角面数据无效');
-  if (config.feltMesh.length && config.solverMode === 'axisymmetric') throw new Error('STL 装填需要使用自动或三维求解');
-  if (config.radiationMode === 'surface' && config.solverMode === 'axisymmetric') throw new Error('面对面辐射需要自动或全三维求解');
+    || (config.feltMesh.length > 0 && config.feltMesh.length < 36)) throw new Error(t('validate.stlInvalid'));
+  if (config.feltMesh.length && config.solverMode === 'axisymmetric') throw new Error(t('validate.stlAxisymmetric'));
+  if (config.radiationMode === 'surface' && config.solverMode === 'axisymmetric') throw new Error(t('validate.surfaceRadAxisymmetric'));
   if (config.poreDiameterLogStd && (config.couplingMode === 'two-scale' || config.solverEngine !== 'python-fvm')) {
-    throw new Error('双孔径扩散仅支持 Python FVM 双向耦合');
+    throw new Error(t('validate.poreStdEngine'));
   }
   if ((config.textureDensityCoupling || config.hydrogenSiteSaturation)
       && (config.couplingMode === 'two-scale' || config.solverEngine !== 'python-fvm')) {
-    throw new Error('织构或双位点模型仅支持 Python FVM 双向耦合');
+    throw new Error(t('validate.textureSiteEngine'));
   }
   if (config.hydrogenSiteSaturation && (config.textureDensityCoupling || config.gas !== 'methane' || config.mechanismYaml)) {
-    throw new Error('氢气双位点模型仅支持内置甲烷机理，不能叠加原织构模型');
+    throw new Error(t('validate.siteMethaneOnly'));
   }
   if (!['legacy', 'ts-bosanquet', 'rikvold-stell-ts'].includes(config.microstructureModel)
     || !['legacy', 'm3-lh-saturated', 'm3-lh-pathway'].includes(config.kineticsModel)) {
-    throw new Error('工况中含有不支持的选项');
+    throw new Error(t('validate.unsupportedOption'));
   }
   if (config.microstructureModel !== 'legacy'
     && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled')) {
-    throw new Error('M3 微结构模型仅支持 Python FVM 双向耦合求解器');
+    throw new Error(t('validate.m3MicroEngine'));
   }
   if (config.kineticsModel !== 'legacy'
     && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled'
       || config.gas !== 'methane' || Boolean(config.mechanismYaml))) {
-    throw new Error('M3 动力学模型仅支持 Python FVM 双向耦合内置甲烷机理');
+    throw new Error(t('validate.m3KineticsEngine'));
   }
   if (config.kineticsModel !== 'legacy' && Boolean(config.hydrogenSiteSaturation)) {
-    throw new Error('M3 动力学模型与旧版氢气双位点模型 (hydrogenSiteSaturation) 互斥，不可同时启用');
+    throw new Error(t('validate.m3KineticsSiteExclusive'));
   }
   if (config.couplingMode === 'two-scale' && (!['stack', 'single'].includes(config.layout) || config.schedule.length || config.feltMesh.length)) {
-    throw new Error('两尺度求解适用于恒定工况下的平板单层或堆叠装填');
+    throw new Error(t('validate.twoScaleRestrictions'));
   }
   for (let i = 0; i < config.feltMesh.length; i += 3) {
     const [x, y, z] = [config.feltMesh[i], config.feltMesh[i + 1], config.feltMesh[i + 2]];
     if (![x, y, z].every(Number.isFinite) || Math.hypot(x, z) >= config.diameter / 2 || Math.abs(y) >= config.height * 0.41) {
-      throw new Error('STL 装填超出炉膛范围，请检查单位及零件尺寸');
+      throw new Error(t('validate.stlBounds'));
     }
   }
   for (const [key, bounds] of Object.entries(ranges)) {
     const number = config[key as keyof Config];
     if (typeof number !== 'number' || !Number.isFinite(number) || number < bounds[0] || number > bounds[1]) {
-      throw new Error(`参数 ${key} 必须在 ${bounds[0]}–${bounds[1]} 范围内`);
+      throw new Error(t('validate.paramRange', { key, lo: bounds[0], hi: bounds[1] }));
     }
   }
   if (![config.layers, config.rings, config.rows, config.columns, config.macroSteps, config.openfoamParallelProcs, config.openfoamMeshTargetCells].every(Number.isInteger)) {
-    throw new Error('层数、环数、行数、列数、耦合步数和 OpenFOAM 网格/并行数必须为整数');
+    throw new Error(t('validate.integers'));
   }
   if (!Number.isInteger(config.speciesMaxIterations)) {
-    throw new Error('自适应组分最大迭代次数必须为整数');
+    throw new Error(t('validate.speciesMaxIterInt'));
   }
   if (!Array.isArray(config.assemblyParts) || config.assemblyParts.length > 32) {
-    throw new Error('多部件装配体最多支持 32 个构件');
+    throw new Error(t('validate.assemblyMax'));
   }
   if (typeof config.em3dEnabled !== 'boolean' || typeof config.computeMechanics !== 'boolean'
     || typeof config.includeReactionEnthalpy !== 'boolean' || typeof config.textureDensityCoupling !== 'boolean'
     || (typeof config.hydrogenSiteSaturation !== 'boolean' && config.hydrogenSiteSaturation !== 'local')
     || typeof config.adaptiveTimeStepping !== 'boolean') {
-    throw new Error('三维电磁、热-力学和 P0 物理开关必须为布尔值');
+    throw new Error(t('validate.boolFlags'));
   }
   if (!Array.isArray(config.zoneTemperatures) || (config.zoneTemperatures.length !== 0 && config.zoneTemperatures.length !== 3)
-    || config.zoneTemperatures.some(t => typeof t !== 'number' || !Number.isFinite(t) || t < 800 || t > 1300)) {
-    throw new Error('多温区温度须为空或包含下/中/上 3 个 800–1300 °C 的数值');
+    || config.zoneTemperatures.some(val => typeof val !== 'number' || !Number.isFinite(val) || val < 800 || val > 1300)) {
+    throw new Error(t('validate.zoneTemps'));
   }
   if (typeof config.layout !== 'string' || !Object.hasOwn(LAYOUT_NAMES, config.layout)
     || !['bottom', 'top', 'side'].includes(config.route)
@@ -986,49 +996,49 @@ export function validateConfig(value: unknown): Config {
     || !['inlet', 'hot-setpoint'].includes(config.inletVelocityTemperatureBasis)
     || !['open-grid', 'nominal'].includes(config.inletAreaBasis)
     || !['nominal', 'manual', 'calibrated', 'multi-calibrated'].includes(config.kineticScaleSource)) {
-    throw new Error('工况中含有不支持的选项');
+    throw new Error(t('validate.unsupportedOption'));
   }
   const hasSuppliedFlow = Object.hasOwn(supplied, 'flow') && supplied.flow !== undefined;
   const hasSuppliedVelocity = Object.hasOwn(supplied, 'inletVelocityMs') && supplied.inletVelocityMs !== undefined;
   if (config.inletControlMode === 'velocity') {
     if (hasSuppliedFlow && supplied.flow !== null) {
-      throw new Error('给定标准流量 (flow) 与给定入口速度 (inletVelocityMs) 不得同时强制指定；velocity 模式请省略 flow 或设为 null');
+      throw new Error(t('validate.velFlowExclusive'));
     }
     config.flow = null;
     if (typeof config.inletVelocityMs !== 'number' || !Number.isFinite(config.inletVelocityMs)
       || config.inletVelocityMs <= 0 || config.inletVelocityMs > 50) {
-      throw new Error('速度控制模式 (velocity) 必须提供 (0, 50] m/s 范围内的入口速度 inletVelocityMs');
+      throw new Error(t('validate.velRange'));
     }
     if (config.solverEngine !== 'python-fvm') {
-      throw new Error('速度控制模式 (velocity) 仅支持 Python FVM 求解器');
+      throw new Error(t('validate.velEngine'));
     }
     if (config.couplingMode !== 'coupled') {
-      throw new Error('速度控制模式 (velocity) 仅支持双向耦合模式 (coupled)');
+      throw new Error(t('validate.velCoupling'));
     }
     if (config.schedule.length > 0) {
-      throw new Error('速度控制模式 (velocity) 暂不支持多段工艺时间表 (schedule)');
+      throw new Error(t('validate.velSchedule'));
     }
   } else {
     if (hasSuppliedVelocity && supplied.inletVelocityMs !== null) {
-      throw new Error("流量控制模式 (flow) 与给定入口速度 (inletVelocityMs) 不得同时强制指定；若需定速请将 inletControlMode 设为 'velocity' 且不提供 flow");
+      throw new Error(t('validate.flowVelExclusive'));
     }
     config.inletVelocityMs = null;
     if (config.flow === null || config.flow === undefined) {
-      throw new Error('流量控制模式 (flow) 必须提供 0.1–100 SLM 的标准流量');
+      throw new Error(t('validate.flowRequired'));
     }
     if (typeof config.flow !== 'number' || !Number.isFinite(config.flow) || config.flow < 0.1 || config.flow > 100) {
-      throw new Error('参数 flow 必须在 0.1–100 范围内');
+      throw new Error(t('validate.flowRange'));
     }
   }
   if (config.speciesConvergenceMode === 'adaptive') {
     if (config.solverEngine !== 'python-fvm') {
-      throw new Error('自适应组分收敛仅支持 Python FVM 求解器');
+      throw new Error(t('validate.adaptiveEngine'));
     }
     if (config.mechanismYaml) {
-      throw new Error('自适应组分收敛暂不支持自定义 Cantera 机理，请使用固定迭代模式');
+      throw new Error(t('validate.adaptiveMechanism'));
     }
   } else if (config.speciesRelaxation !== 1) {
-    throw new Error('固定迭代模式不支持自定义欠松弛系数，请切换到自适应组分收敛模式');
+    throw new Error(t('validate.fixedRelaxation'));
   }
   const fitted = ['calibrated', 'multi-calibrated'].includes(config.kineticScaleSource);
   if (config.gas === 'methane' && fitted && config.kineticScaleModelVersion !== CURRENT_KINETIC_MODEL_VERSION) {
@@ -1039,34 +1049,36 @@ export function validateConfig(value: unknown): Config {
     config.kineticScaleSource = 'manual';
   }
   if (!config.feltMesh.length && loadingHeight(config) * 100 > config.height * 82) {
-    throw new Error('装填高度超出炉膛有效区域，请减少层数、厚度或层间距');
+    throw new Error(t('validate.loadHeight'));
   }
   if (config.layout === 'tube' && !config.feltMesh.length) {
     const outer = config.diameter * config.loadingDiameter / 100;
-    if (outer - 2 * config.thickness < 20) throw new Error('竖直圆筒壁厚过大，内径必须至少保留 20 mm');
+    if (outer - 2 * config.thickness < 20) throw new Error(t('validate.tubeWall'));
   }
   if (config.solverMode === 'axisymmetric' && (config.route === 'side'
-    || [config.inletX, config.inletZ, config.outletX, config.outletZ].some(value => Math.abs(value) > 1e-9))) {
-    throw new Error('侧壁或偏心端口需要自动或全三维求解');
+    || [config.inletX, config.inletZ, config.outletX, config.outletZ].some(val => Math.abs(val) > 1e-9))) {
+    throw new Error(t('validate.eccentricAxisymmetric'));
   }
   const maxOpening = config.route === 'side' ? Math.min(config.diameter, config.height) / 2 : config.diameter / 2;
   for (const port of ['inlet', 'outlet'] as const) {
-    if (config[`${port}OpeningMm`] > maxOpening) throw new Error(`${port === 'inlet' ? '进气口' : '出气口'}开口尺寸不能超过 ${maxOpening} mm`);
+    if (config[`${port}OpeningMm`] > maxOpening) {
+      throw new Error(t('validate.portOpeningMax', { port: t(port === 'inlet' ? 'spatial.inlet' : 'spatial.outlet'), max: maxOpening }));
+    }
   }
   if (!Array.isArray(config.sensorPoints) || config.sensorPoints.length > MAX_SENSOR_POINTS) {
-    throw new Error(`自定义测点最多 ${MAX_SENSOR_POINTS} 个`);
+    throw new Error(t('validate.sensorMax', { max: MAX_SENSOR_POINTS }));
   }
   const labels = new Set<string>();
   config.sensorPoints = config.sensorPoints.map(point => {
     const label = typeof point?.label === 'string' ? point.label.trim() : '';
     if (!label || [...label].length > 24 || /[\u0000-\u001f\u007f]/.test(label) || labels.has(label)) {
-      throw new Error('测点名称须唯一，且为 1–24 个可显示字符');
+      throw new Error(t('validate.sensorName'));
     }
     const { x, y, z } = point;
-    if (![x, y, z].every(Number.isFinite)) throw new Error('请填写测点的三个坐标');
-    if (Math.abs(x) > 700 || Math.abs(y) > 1000 || Math.abs(z) > 700) throw new Error('测点坐标超出工作台允许范围');
+    if (![x, y, z].every(Number.isFinite)) throw new Error(t('validate.sensorCoordsMissing'));
+    if (Math.abs(x) > 700 || Math.abs(y) > 1000 || Math.abs(z) > 700) throw new Error(t('validate.sensorCoordsRange'));
     if (config.sensorLayout === 'points' && (Math.hypot(x, z) > config.diameter / 2 || Math.abs(y) > config.height / 2)) {
-      throw new Error(`测点「${label}」超出炉膛，请移动测点或调整炉体尺寸`);
+      throw new Error(t('validate.sensorOutOfFurnace', { label }));
     }
     labels.add(label);
     return { label, x, y, z };

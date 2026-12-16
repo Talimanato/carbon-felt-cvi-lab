@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
+import { setLocale } from '../src/i18n.ts';
+import { en } from '../src/locales/en.ts';
+import { zhCN } from '../src/locales/zh-CN.ts';
 import {
   DEFAULT,
   simulate,
@@ -30,6 +33,9 @@ import {
   type Matrix,
 } from '../src/ui/acceptance.ts';
 import { generateEngineeringReportHtml } from '../src/ui/report.ts';
+
+before(() => setLocale('zh-CN'));
+after(() => setLocale('en'));
 import { meshStudyTable, type MeshStudy } from '../src/ui/mesh-study.ts';
 
 test('journal transfer shows errors independently of the fixed scorecard', () => {
@@ -544,9 +550,11 @@ test('UI mode-switch relaxation prefill recommends 0.7 on fixed->adaptive while 
   const main = readFileSync(resolve(root, 'src/main.ts'), 'utf8');
   const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
 
-  assert.ok(workbench.includes('滞后欠松弛 ω（推荐 0.7）'));
+  assert.ok(workbench.includes("'solver.speciesRelax'"));
   assert.ok(workbench.includes("'species-convergence-mode'"));
-  assert.ok(studies.includes('滞后欠松弛 ω（推荐 0.7）'));
+  assert.ok(studies.includes("t('solver.speciesRelax')"));
+  assert.ok(zhCN['solver.speciesRelax'].includes('滞后欠松弛 ω（推荐 0.7）'));
+  assert.ok(en['solver.speciesRelax'].includes('0.7'));
   assert.ok(studies.includes('id="matrix-species-mode"'));
   assert.ok(studies.includes('speciesRelaxationOnModeSwitch('));
   assert.ok(main.includes('speciesRelaxationOnModeSwitch('));
@@ -802,14 +810,26 @@ test('M2 UI inlet control mode wiring, STP labels, diagnosticCurves integration,
   const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
   const client = readFileSync(resolve(root, 'src/simulation-client.ts'), 'utf8');
 
-  assert.ok(workbench.includes('标准总流量 SLM（273.15 K / 101.325 kPa）'));
+  assert.ok(workbench.includes("'process.flowTitle'"));
   assert.ok(workbench.includes("'inlet-control-mode'"));
-  assert.ok(workbench.includes('给定标准流量 SLM（默认）'));
-  assert.ok(workbench.includes('给定入口速度 m/s（互斥）'));
-  assert.ok(workbench.includes('热态设定温度'));
-  assert.ok(workbench.includes('实际入口温度'));
-  assert.ok(workbench.includes('网格自由开口面积'));
-  assert.ok(workbench.includes('名义几何面积'));
+  assert.ok(workbench.includes("'process.inletControl.flow'"));
+  assert.ok(workbench.includes("'process.inletControl.velocity'"));
+  assert.ok(workbench.includes("'acceptance.inletTempBasis.hot-setpoint'"));
+  assert.ok(workbench.includes("'acceptance.inletTempBasis.inlet'"));
+  assert.ok(workbench.includes("'acceptance.inletAreaBasis.open-grid'"));
+  assert.ok(workbench.includes("'acceptance.inletAreaBasis.nominal'"));
+  assert.ok(zhCN['process.flowTitle'].includes('标准总流量 SLM（273.15 K / 101.325 kPa）'));
+  assert.ok(en['process.flowTitle'].includes('273.15 K / 101.325 kPa'));
+  assert.ok(zhCN['process.inletControl.flow'].includes('给定标准流量 SLM（默认）'));
+  assert.ok(zhCN['process.inletControl.velocity'].includes('给定入口速度 m/s（互斥）'));
+  assert.ok(en['process.inletControl.flow'].includes('SLM'));
+  assert.ok(en['process.inletControl.velocity'].includes('m/s'));
+  assert.ok(zhCN['acceptance.inletTempBasis.hot-setpoint'].includes('热态设定温度'));
+  assert.ok(zhCN['acceptance.inletTempBasis.inlet'].includes('实际入口温度'));
+  assert.ok(zhCN['acceptance.inletAreaBasis.open-grid'].includes('网格自由开口面积'));
+  assert.ok(zhCN['acceptance.inletAreaBasis.nominal'].includes('名义几何面积'));
+  assert.ok(en['acceptance.inletTempBasis.hot-setpoint'].length > 0 && en['acceptance.inletTempBasis.inlet'].length > 0);
+  assert.ok(en['acceptance.inletAreaBasis.open-grid'].length > 0 && en['acceptance.inletAreaBasis.nominal'].length > 0);
 
   assert.ok(main.includes('STP_MOLAR_VOLUME_L'));
   assert.ok(main.includes('inletVelocityOnModeSwitch('));
@@ -822,7 +842,9 @@ test('M2 UI inlet control mode wiring, STP labels, diagnosticCurves integration,
 
   assert.ok(studies.includes('boundaryAuditSummary(boundaryAudit)'));
   assert.ok(client.includes("config.inletControlMode === 'velocity'"));
-  assert.match(client, /给定入口速度模式 \(velocity\) 需要连接 Python FVM 后端/);
+  assert.ok(client.includes("t('client.offline.velocity')"));
+  assert.match(zhCN['client.offline.velocity'], /给定入口速度模式 \(velocity\) 需要连接 Python FVM 后端/);
+  assert.match(en['client.offline.velocity'], /velocity.*Python FVM/i);
 });
 
 test('validationTable treats inletControlMode=velocity runs as trials using developmentMetrics and never CVI-7/1', () => {
@@ -1088,9 +1110,15 @@ test('M3 UI controls, mutual exclusivity, benchmark API wiring, and offline refu
   assert.ok(studies.includes('microstructureModel,'));
   assert.ok(studies.includes('kineticsModel,'));
   assert.ok(studies.includes('fiberOrientation,'));
-  assert.ok(studies.includes('后端微结构模型不匹配'));
-  assert.ok(studies.includes('后端动力学模型不匹配'));
-  assert.ok(studies.includes('后端纤维取向不匹配'));
+  assert.ok(studies.includes("t('studies.err.mismatchMicro'"));
+  assert.ok(studies.includes("t('studies.err.mismatchKinetics'"));
+  assert.ok(studies.includes("t('studies.err.mismatchFiber'"));
+  assert.ok(zhCN['studies.err.mismatchMicro'].includes('后端微结构模型不匹配'));
+  assert.ok(zhCN['studies.err.mismatchKinetics'].includes('后端动力学模型不匹配'));
+  assert.ok(zhCN['studies.err.mismatchFiber'].includes('后端纤维取向不匹配'));
+  assert.ok(en['studies.err.mismatchMicro'].toLowerCase().includes('microstructure'));
+  assert.ok(en['studies.err.mismatchKinetics'].toLowerCase().includes('kinetics'));
+  assert.ok(en['studies.err.mismatchFiber'].toLowerCase().includes('fiber'));
 
   assert.ok(client.includes("(config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy'"));
 });

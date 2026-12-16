@@ -12,7 +12,9 @@ import type {
   SweepProgress,
   SweepResult,
   TwinReplayResult,
+  WorkerPhaseKey,
 } from './model';
+import { t } from './i18n.ts';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -41,9 +43,10 @@ export interface BackendHealthStatus {
   queueMode?: string;
   openfoam?: {
     available: boolean;
-    mode: 'native' | 'docker' | 'unavailable';
+    mode: 'remote' | 'native' | 'docker' | 'unavailable';
     image?: string | null;
     binary?: string | null;
+    workerUrl?: string | null;
     message?: string;
   };
 }
@@ -86,6 +89,11 @@ const pending = new Map<number, {
 }>();
 let worker: Worker | null = null;
 
+export function translateWorkerPhase(phaseKey?: WorkerPhaseKey): string | undefined {
+  if (!phaseKey) return undefined;
+  return t(`worker.phase.${phaseKey}`);
+}
+
 function getWorker(): Worker {
   if (!worker) {
     worker = new SimulationWorker();
@@ -93,15 +101,27 @@ function getWorker(): Worker {
       const task = pending.get(event.data.id);
       if (!task) return;
       if (event.data.progress) {
-        task.onProgress?.(event.data.progress);
+        const prog = event.data.progress as SimulationProgress;
+        task.onProgress?.({
+          ...prog,
+          phase: prog.phaseKey ? translateWorkerPhase(prog.phaseKey) : prog.phase,
+        });
         return;
       }
       pending.delete(event.data.id);
-      if (event.data.error) task.reject(new Error(event.data.error));
-      else task.resolve({ ...event.data.result, engine: 'worker-reduced' });
+      if (event.data.errorCode === 'portBlocked') {
+        const port = event.data.port === 'outlet' ? t('spatial.outlet') : t('spatial.inlet');
+        task.reject(new Error(t('worker.err.portBlocked', { port })));
+      } else if (event.data.errorCode === 'failed') {
+        task.reject(new Error(t('worker.err.failed')));
+      } else if (event.data.error) {
+        task.reject(new Error(event.data.error));
+      } else {
+        task.resolve({ ...event.data.result, engine: 'worker-reduced' });
+      }
     };
     worker.onerror = () => {
-      pending.forEach(task => task.reject(new Error('计算线程启动失败，请重新打开页面')));
+      pending.forEach(task => task.reject(new Error(t('client.workerStartFailed'))));
       pending.clear();
     };
   }
@@ -121,8 +141,8 @@ export async function requestStudy<T>(path: string, data?: object, signal?: Abor
   const resp = await fetch(path, data
     ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data), signal }
     : { signal });
-  if (!resp.ok) throw await parseApiError(resp, `研究请求失败 (HTTP ${resp.status})`);
-  if (!resp.headers.get('content-type')?.includes('application/json')) throw new Error('此功能需要 Python FVM 后端。');
+  if (!resp.ok) throw await parseApiError(resp, t('client.studyFailed', { status: resp.status }));
+  if (!resp.headers.get('content-type')?.includes('application/json')) throw new Error(t('client.needBackend'));
   return resp.json() as Promise<T>;
 }
 
@@ -158,7 +178,7 @@ async function pollJob<T>(
   onProgress?: (progress: SimulationProgress) => void,
   remember?: (jobId: string | null) => void,
 ): Promise<JobStatus<T>> {
-  if (!/^[\da-f]{32}$/.test(jobId)) throw new Error('后台作业编号无效。');
+  if (!/^[\da-f]{32}$/.test(jobId)) throw new Error(t('client.invalidJobId'));
   const path = '/api/jobs/' + jobId;
   const cancel = () => { void fetch(path, { method: 'DELETE', keepalive: true }).catch(() => undefined); };
   remember?.(jobId);
@@ -171,18 +191,18 @@ async function pollJob<T>(
       if (job.state === 'complete') {
         const final = await requestStudy<JobStatus<T>>(path + '?result=true', undefined, signal);
         remember?.(null);
-        if (final.result == null) throw new Error('后台作业没有返回结果。');
+        if (final.result == null) throw new Error(t('client.noJobResult'));
         return final;
       }
       if (job.state === 'failed') {
         remember?.(null);
-        throw new Error(job.error ?? '后台作业失败。');
+        throw new Error(job.error ?? t('client.jobFailed'));
       }
       if (job.state === 'cancelled') break;
       await new Promise<void>(resolve => setTimeout(resolve, 1200));
     }
     remember?.(null);
-    throw new DOMException('后台作业已取消', 'AbortError');
+    throw new DOMException(t('client.jobCancelled'), 'AbortError');
   } catch (error) {
     if (signal.aborted || (error instanceof ApiError && error.status === 404)) remember?.(null);
     throw error;
@@ -323,6 +343,7 @@ export async function checkBackendHealth(): Promise<BackendHealthStatus> {
       storageMode: typeof data?.storageMode === 'string' ? data.storageMode : undefined,
       blobEnabled: Boolean(data?.blobEnabled),
       queueMode: typeof data?.queueMode === 'string' ? data.queueMode : undefined,
+      openfoam: data?.openfoam && typeof data.openfoam === 'object' ? data.openfoam : undefined,
     };
   } catch {
     return { online: false };
@@ -361,7 +382,7 @@ export async function fetchBackgroundJobResult(
   jobId: string,
 ): Promise<{ simulation: Simulation; arrangement: ArrangementObject[] | null }> {
   const data = await requestStudy<JobStatus<unknown>>(`/api/jobs/${encodeURIComponent(jobId)}?result=true`);
-  if (data.result == null) throw new Error('该后台作业尚未生成可加载的仿真结果');
+  if (data.result == null) throw new Error(t('client.jobNoSimResult'));
   return { simulation: hydrateBackendSimulation(data.result), arrangement: data.arrangement ?? null };
 }
 
@@ -370,7 +391,7 @@ export async function cancelBackgroundJob(jobId: string): Promise<void> {
     method: 'DELETE',
     credentials: 'same-origin',
   });
-  if (!resp.ok) throw await parseApiError(resp, '中止后台任务失败');
+  if (!resp.ok) throw await parseApiError(resp, t('client.cancelJobFailed'));
 }
 
 export function calculateWorker(
@@ -379,13 +400,13 @@ export function calculateWorker(
   onProgress?: (progress: SimulationProgress) => void,
 ): Promise<Simulation> {
   if (config.inletControlMode === 'velocity') {
-    return Promise.reject(new Error('给定入口速度模式 (velocity) 需要连接 Python FVM 后端，不支持离线浏览器精简核。'));
+    return Promise.reject(new Error(t('client.offline.velocity')));
   }
   if (config.speciesConvergenceMode === 'adaptive') {
-    return Promise.reject(new Error('自适应组分收敛需要连接 Python FVM 后端。'));
+    return Promise.reject(new Error(t('client.offline.adaptive')));
   }
   if ((config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy') {
-    return Promise.reject(new Error('M3 微结构或动力学试算模型需要连接 Python FVM 后端，不支持离线浏览器精简核。'));
+    return Promise.reject(new Error(t('client.offline.m3')));
   }
   return new Promise((resolve, reject) => {
     const id = ++requestId;
@@ -450,11 +471,11 @@ async function readSseEvents<T>(
       } else if (eventName === 'result') {
         return payload as T;
       } else if (eventName === 'cancelled') {
-        const abortErr = new Error(payload?.message || '仿真任务已中止');
+        const abortErr = new Error(payload?.message || t('client.sseCancelled'));
         abortErr.name = 'AbortError';
         throw abortErr;
       } else if (eventName === 'error') {
-        throw new Error(payload?.message || '后端仿真出错');
+        throw new Error(payload?.message || t('client.sseError'));
       }
     }
   }
@@ -468,7 +489,7 @@ export async function calculate(
   signal?: AbortSignal,
 ): Promise<Simulation> {
   if (signal?.aborted) {
-    const abortErr = new Error('仿真已取消');
+    const abortErr = new Error(t('client.simCancelled'));
     abortErr.name = 'AbortError';
     throw abortErr;
   }
@@ -488,7 +509,7 @@ export async function calculate(
       if (isProxyTransportFailure(resp)) {
         fallbackToWorker = true;
       } else if (isDirectApiErrorStatus(resp.status)) {
-        throw await parseApiError(resp, `请求失败 (HTTP ${resp.status})`);
+        throw await parseApiError(resp, t('client.reqFailed', { status: resp.status }));
       } else if (resp.ok && resp.body) {
         const contentType = resp.headers.get('content-type') ?? '';
         if (contentType.includes('text/event-stream')) {
@@ -508,7 +529,7 @@ export async function calculate(
       } else if (isUnreachableStatus(resp.status)) {
         fallbackToWorker = true;
       } else {
-        throw await parseApiError(resp, `后端响应异常 (HTTP ${resp.status})`);
+        throw await parseApiError(resp, t('client.badResponse', { status: resp.status }));
       }
     } catch (err) {
       if (isAbortError(err) || err instanceof ApiError) {
@@ -535,11 +556,11 @@ export async function calculate(
         if (isProxyTransportFailure(resp2)) {
           fallbackToWorker = true;
         } else if (isDirectApiErrorStatus(resp2.status)) {
-          throw await parseApiError(resp2, `后端求解失败 (HTTP ${resp2.status})`);
+          throw await parseApiError(resp2, t('client.solveFailed', { status: resp2.status }));
         } else if (isUnreachableStatus(resp2.status)) {
           fallbackToWorker = true;
         } else {
-          throw await parseApiError(resp2, `后端响应异常 (HTTP ${resp2.status})`);
+          throw await parseApiError(resp2, t('client.badResponse', { status: resp2.status }));
         }
       } catch (err) {
         if (isAbortError(err) || err instanceof ApiError) {
@@ -553,27 +574,27 @@ export async function calculate(
       }
     }
   }
-  if (config.schedule.length) throw new Error('工艺时间表需要连接 Python FVM 后端。');
-  if (config.feltMesh.length) throw new Error('STL 体素化求解需要连接 Python FVM 后端。');
-  if (config.radiationMode === 'surface') throw new Error('面对面辐射需要连接 Python FVM 后端。');
-  if (config.couplingMode === 'two-scale') throw new Error('两尺度求解需要连接 Python FVM 后端。');
-  if (config.poreDiameterLogStd) throw new Error('双孔径扩散需要连接 Python FVM 后端。');
-  if (config.hydrogenSiteSaturation || config.textureDensityCoupling) throw new Error('织构或双位点模型需要连接 Python FVM 后端。');
+  if (config.schedule.length) throw new Error(t('client.offline.schedule'));
+  if (config.feltMesh.length) throw new Error(t('client.offline.stl'));
+  if (config.radiationMode === 'surface') throw new Error(t('client.offline.surfaceRad'));
+  if (config.couplingMode === 'two-scale') throw new Error(t('client.offline.twoScale'));
+  if (config.poreDiameterLogStd) throw new Error(t('client.offline.poreStd'));
+  if (config.hydrogenSiteSaturation || config.textureDensityCoupling) throw new Error(t('client.offline.textureSite'));
   if (config.surfaceActivationScale !== 1 || config.hydrogenInhibitionScale !== 1) {
-    throw new Error('自定义活化能与氢抑制系数需要连接 Python FVM 后端。');
+    throw new Error(t('client.offline.activationInhib'));
   }
-  if (config.mechanismYaml) throw new Error('Cantera 气相机理需要连接 Python FVM 后端。');
+  if (config.mechanismYaml) throw new Error(t('client.offline.mechanism'));
   if (config.inletControlMode === 'velocity') {
-    throw new Error('给定入口速度模式 (velocity) 需要连接 Python FVM 后端，不支持离线浏览器精简核。');
+    throw new Error(t('client.offline.velocity'));
   }
   if (config.speciesConvergenceMode === 'adaptive') {
-    throw new Error('自适应组分收敛需要连接 Python FVM 后端。');
+    throw new Error(t('client.offline.adaptive'));
   }
   if ((config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy') {
-    throw new Error('M3 微结构或动力学试算模型需要连接 Python FVM 后端，不支持离线浏览器精简核。');
+    throw new Error(t('client.offline.m3'));
   }
   if ([config.permeabilityRadial, config.permeabilityAxial, config.diffusivityRadial, config.diffusivityAxial].some(value => value !== 1)) {
-    throw new Error('定向渗透率和扩散需要连接 Python FVM 后端。');
+    throw new Error(t('client.offline.anisotropy'));
   }
   return calculateWorker(config, arrangement, onProgress);
 }
@@ -586,7 +607,7 @@ export async function runCalibration(
   signal?: AbortSignal,
 ): Promise<CalibrationResult> {
   if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
-    throw new Error('离线单文件模式不支持论文数据标定，请启动 Python FVM 后端服务');
+    throw new Error(t('client.calOffline'));
   }
   const points = rows.map(row => ({
     timeHours: row.timeHours,
@@ -600,7 +621,7 @@ export async function runCalibration(
     signal,
   });
   if (!resp.ok) {
-    throw await parseApiError(resp, '论文实验数据标定失败');
+    throw await parseApiError(resp, t('client.calFailed'));
   }
   return (await resp.json()) as CalibrationResult;
 }
@@ -616,13 +637,13 @@ export async function runSweep(
   signal?: AbortSignal,
 ): Promise<SweepResult> {
   if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
-    throw new Error('离线单文件模式不支持参数扫描，请启动 Python FVM 后端服务');
+    throw new Error(t('client.sweepOffline'));
   }
   if (config.inletControlMode === 'velocity' && parameter === 'flow') {
-    throw new Error('给定入口速度模式 (velocity) 不支持对标准流量 (flow) 执行参数扫描，请先切换为标准流量模式。');
+    throw new Error(t('client.sweepVelFlowConflict'));
   }
   if (signal?.aborted) {
-    const abortErr = new Error('参数扫描已取消');
+    const abortErr = new Error(t('client.sweepCancelled'));
     abortErr.name = 'AbortError';
     throw abortErr;
   }
@@ -643,13 +664,13 @@ export async function runSweep(
       signal,
     });
     if (!syncResp.ok) {
-      throw await parseApiError(syncResp, '参数扫描请求失败');
+      throw await parseApiError(syncResp, t('client.sweepFailed'));
     }
     return (await syncResp.json()) as SweepResult;
   }
 
   if (!resp.ok) {
-    throw await parseApiError(resp, '参数扫描请求失败');
+    throw await parseApiError(resp, t('client.sweepFailed'));
   }
 
   if (resp.body && (resp.headers.get('content-type') ?? '').includes('text/event-stream')) {
@@ -660,7 +681,7 @@ export async function runSweep(
     if (streamed) return streamed;
   }
 
-  throw new Error('参数扫描响应不完整');
+  throw new Error(t('client.sweepIncomplete'));
 }
 
 export async function runLiteratureValidation(fitSharedScale: boolean): Promise<any> {
@@ -669,7 +690,7 @@ export async function runLiteratureValidation(fitSharedScale: boolean): Promise<
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ fitSharedScale, gridResolution: 'standard', macroSteps: 2 }),
   });
-  if (!response.ok) throw await parseApiError(response, '文献交叉验证失败');
+  if (!response.ok) throw await parseApiError(response, t('client.litValFailed'));
   return response.json();
 }
 
@@ -679,7 +700,7 @@ export async function exportOpenFoamCase(config: Config, arrangement?: Arrangeme
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ config, arrangement }),
   });
-  if (!response.ok) throw await parseApiError(response, '导出 OpenFOAM 算例包失败');
+  if (!response.ok) throw await parseApiError(response, t('client.openfoamExportFailed'));
   return response.blob();
 }
 
@@ -731,5 +752,5 @@ export async function listTwinRuns(): Promise<Array<{ id: string; name: string; 
 
 export async function deleteTwinRun(runId: string): Promise<void> {
   const resp = await fetch(`/api/twin/runs/${encodeURIComponent(runId)}`, { method: 'DELETE' });
-  if (!resp.ok) throw await parseApiError(resp, '删除炉次记录失败');
+  if (!resp.ok) throw await parseApiError(resp, t('client.deleteTwinFailed'));
 }

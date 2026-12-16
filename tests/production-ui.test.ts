@@ -1,11 +1,15 @@
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { setLocale } from '../src/i18n.ts';
 import { PROCESS_RECIPES, simulate, validateConfig } from '../src/model.ts';
 import { escapeHtml } from '../src/ui/dom.ts';
 import { generateEngineeringReportHtml } from '../src/ui/report.ts';
 import { stagePosition } from '../src/stage-time.ts';
+
+before(() => setLocale('zh-CN'));
+after(() => setLocale('en'));
 
 test('process jumps use the left limit before the boundary and the right limit at the boundary', () => {
   const times = [0, 1, 1, 3];

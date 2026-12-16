@@ -5,31 +5,48 @@ import {
   microstructureModelOptions,
   siteModelOptions,
 } from './ui/acceptance';
+import { getLocale, t, type MessageKey } from './i18n.ts';
 
 function numeric(
   config: Config,
-  label: string,
+  labelKey: MessageKey,
   name: keyof Config,
   unit: string,
   min: number,
   max: number,
   step: number | 'any' = 1,
-  title = '',
+  titleKey?: MessageKey,
+  unitKey?: MessageKey,
 ): string {
   const raw = config[name];
   const valueAttr = raw == null ? '' : String(raw);
-  return `<label class="field"${title ? ` title="${escapeHtml(title)}"` : ''}><span>${label}<small>${unit}</small></span><input name="${name}" type="number" min="${min}" max="${max}" step="${step}" value="${valueAttr}" required /></label>`;
+  const titleAttr = titleKey ? ` data-i18n-title="${titleKey}" title="${escapeHtml(t(titleKey))}"` : '';
+  const unitHtml = unitKey
+    ? `<small data-i18n="${unitKey}">${escapeHtml(t(unitKey))}</small>`
+    : `<small>${escapeHtml(unit)}</small>`;
+  return `<label class="field"${titleAttr}><span><span data-i18n="${labelKey}">${escapeHtml(t(labelKey))}</span>${unitHtml}</span><input name="${name}" type="number" min="${min}" max="${max}" step="${step}" value="${valueAttr}" required /></label>`;
 }
 
-function select(config: Config, label: string, name: keyof Config, options: [string, string][], id = ''): string {
-  return `<label class="field"><span>${label}</span><select${id ? ` id="${id}"` : ''} name="${name}">${options
-    .map(([value, text]) => `<option value="${value}" ${config[name] === value ? 'selected' : ''}>${text}</option>`)
+function select(config: Config, labelKey: MessageKey, name: keyof Config, options: [string, MessageKey][], id = ''): string {
+  return `<label class="field"><span data-i18n="${labelKey}">${escapeHtml(t(labelKey))}</span><select${id ? ` id="${id}"` : ''} name="${name}">${options
+    .map(([value, textKey]) => `<option value="${value}" data-i18n="${textKey}" ${config[name] === value ? 'selected' : ''}>${escapeHtml(t(textKey))}</option>`)
     .join('')}</select></label>`;
 }
 
-function advancedBlock(title: string, body: string, hint = '', id = '', open = false): string {
+function advancedBlock(
+  titleKey: MessageKey,
+  body: string,
+  hint?: MessageKey | { raw: string },
+  id = '',
+  open = false,
+): string {
+  const hintHtml = !hint
+    ? ''
+    : typeof hint === 'string'
+      ? `<small data-i18n="${hint}">${escapeHtml(t(hint))}</small>`
+      : `<small>${escapeHtml(hint.raw)}</small>`;
   return `<details class="advanced-block"${id ? ` id="${id}"` : ''}${open ? ' open' : ''}>
-    <summary><span>${title}</span>${hint ? `<small>${hint}</small>` : ''}</summary>
+    <summary><span data-i18n="${titleKey}">${escapeHtml(t(titleKey))}</span>${hintHtml}</summary>
     <div class="advanced-body">${body}</div>
   </details>`;
 }
@@ -52,325 +69,346 @@ function loadingControls(config: Config): string {
         layout === 'stack' || layout === 'channel' || layout === 'staggered' ? '<i></i><i></i><i></i>' : '<i></i>';
       return `<button type="button" data-layout="${layout}" class="${
         config.layout === layout ? 'active' : ''
-      }"><span class="layout-drawing ${drawing}" aria-hidden="true">${marks}</span>${name}</button>`;
+      }"><span class="layout-drawing ${drawing}" aria-hidden="true">${marks}</span><span class="layout-name" data-i18n="layout.${layout}">${escapeHtml(name)}</span></button>`;
     })
     .join('');
 
-  const furnace = `<div class="subsection-title">炉体尺寸</div>
-    <div class="segmented furnace-presets" role="group" aria-label="炉体尺寸预设">
-      <button type="button" data-size="400,600">小型</button>
-      <button type="button" class="active" data-size="600,900">中型</button>
-      <button type="button" data-size="900,1400">大型</button>
+  const furnace = `<div class="subsection-title" data-i18n="loading.furnaceSection">${escapeHtml(t('loading.furnaceSection'))}</div>
+    <div class="segmented furnace-presets" role="group" data-i18n-aria="loading.furnacePresetsAria" aria-label="${escapeHtml(t('loading.furnacePresetsAria'))}">
+      <button type="button" data-size="400,600" data-i18n="loading.sizeSmall">${escapeHtml(t('loading.sizeSmall'))}</button>
+      <button type="button" class="active" data-size="600,900" data-i18n="loading.sizeMedium">${escapeHtml(t('loading.sizeMedium'))}</button>
+      <button type="button" data-size="900,1400" data-i18n="loading.sizeLarge">${escapeHtml(t('loading.sizeLarge'))}</button>
     </div>
     <div class="field-grid">
-      ${numeric(config, '内径', 'diameter', 'mm', 200, 1400)}
-      ${numeric(config, '有效高度', 'height', 'mm', 300, 2000)}
+      ${numeric(config, 'loading.diameter', 'diameter', 'mm', 200, 1400)}
+      ${numeric(config, 'loading.height', 'height', 'mm', 300, 2000)}
     </div>`;
 
-  const basic = `<div class="subsection-title">碳毡排布构型</div>
-    <div class="layout-options" role="group" aria-label="碳毡排布">${choices}</div>
+  const basic = `<div class="subsection-title" data-i18n="loading.layoutSection">${escapeHtml(t('loading.layoutSection'))}</div>
+    <div class="layout-options" role="group" data-i18n-aria="loading.layoutAria" aria-label="${escapeHtml(t('loading.layoutAria'))}">${choices}</div>
     <input type="hidden" name="layout" value="${config.layout}"/>
     <div class="field-grid">
-      ${numeric(config, '层数', 'layers', '层', 1, 12)}
-      ${numeric(config, '层间距', 'gap', 'mm', 5, 100)}
-      ${numeric(config, '碳毡/筒壁厚度', 'thickness', 'mm', 10, 80)}
-      ${numeric(config, '装填外径占比', 'loadingDiameter', '%', 55, 92)}
-      ${numeric(config, '竖直圆筒高度', 'tubeHeight', 'mm', 100, 1600)}
-      ${numeric(config, '中心气道直径比', 'bore', '%', 10, 60)}
-      ${numeric(config, '同心分环数', 'rings', '环', 2, 5)}
-      ${numeric(config, '通道宽度比例', 'channels', '%', 5, 40)}
-      ${numeric(config, '料架行数', 'rows', '行', 2, 4)}
-      ${numeric(config, '料架列数', 'columns', '列', 2, 4)}
-      ${numeric(config, '隔层横向错位', 'stagger', '%', 0, 50)}
+      ${numeric(config, 'loading.layers', 'layers', '', 1, 12, 1, undefined, 'loading.unitLayers')}
+      ${numeric(config, 'loading.gap', 'gap', 'mm', 5, 100)}
+      ${numeric(config, 'loading.thickness', 'thickness', 'mm', 10, 80)}
+      ${numeric(config, 'loading.loadingDiameter', 'loadingDiameter', '%', 55, 92)}
+      ${numeric(config, 'loading.tubeHeight', 'tubeHeight', 'mm', 100, 1600)}
+      ${numeric(config, 'loading.bore', 'bore', '%', 10, 60)}
+      ${numeric(config, 'loading.rings', 'rings', '', 2, 5, 1, undefined, 'loading.unitRings')}
+      ${numeric(config, 'loading.channels', 'channels', '%', 5, 40)}
+      ${numeric(config, 'loading.rows', 'rows', '', 2, 4, 1, undefined, 'loading.unitRows')}
+      ${numeric(config, 'loading.columns', 'columns', '', 2, 4, 1, undefined, 'loading.unitCols')}
+      ${numeric(config, 'loading.stagger', 'stagger', '%', 0, 50)}
     </div>
     <p class="field-hint loading-summary" id="loading-summary"></p>`;
 
   const material = `<div class="field-grid">
-    ${numeric(config, '初始密度', 'initialDensity', 'g/cm³', 0.1, 0.6, 0.01)}
-    ${numeric(config, '纤维骨架密度', 'fiberDensity', 'g/cm³', 1.5, 2.3, 0.01)}
-    ${numeric(config, '热解碳表观密度', 'pyrocarbonDensity', 'g/cm³', 1.4, 2.25, 0.01)}
-    ${numeric(config, '纤维半径', 'fiberRadiusUm', 'μm', 2, 15, 0.1)}
-    ${numeric(config, '孔径对数标准差（0 为单孔径）', 'poreDiameterLogStd', 'ln', 0, 1.5, 'any')}
-    ${numeric(config, '横向渗透率', 'permeabilityRadial', '倍', 0.05, 10, 'any')}
-    ${numeric(config, '炉轴向渗透率', 'permeabilityAxial', '倍', 0.05, 10, 'any')}
-    ${numeric(config, '横向扩散率', 'diffusivityRadial', '倍', 0.05, 3, 'any')}
-    ${numeric(config, '炉轴向扩散率', 'diffusivityAxial', '倍', 0.05, 3, 'any')}
+    ${numeric(config, 'loading.initialDensity', 'initialDensity', 'g/cm³', 0.1, 0.6, 0.01)}
+    ${numeric(config, 'loading.fiberDensity', 'fiberDensity', 'g/cm³', 1.5, 2.3, 0.01)}
+    ${numeric(config, 'loading.pyrocarbonDensity', 'pyrocarbonDensity', 'g/cm³', 1.4, 2.25, 0.01)}
+    ${numeric(config, 'loading.fiberRadius', 'fiberRadiusUm', 'μm', 2, 15, 0.1)}
+    ${numeric(config, 'loading.poreStd', 'poreDiameterLogStd', 'ln', 0, 1.5, 'any')}
+    ${numeric(config, 'loading.permRadial', 'permeabilityRadial', '', 0.05, 10, 'any', undefined, 'loading.unitMult')}
+    ${numeric(config, 'loading.permAxial', 'permeabilityAxial', '', 0.05, 10, 'any', undefined, 'loading.unitMult')}
+    ${numeric(config, 'loading.diffRadial', 'diffusivityRadial', '', 0.05, 3, 'any', undefined, 'loading.unitMult')}
+    ${numeric(config, 'loading.diffAxial', 'diffusivityAxial', '', 0.05, 3, 'any', undefined, 'loading.unitMult')}
   </div>`;
 
-  return `${furnace}${basic}${advancedBlock('碳毡微结构与各向异性', material, '孔隙率 / 渗透率')}${advancedBlock('导入预制体几何', stlControls(), 'STL / STEP')}`;
+  return `${furnace}${basic}${advancedBlock('loading.microBlock', material, 'loading.microBlockHint')}${advancedBlock('loading.stlBlock', stlControls(), { raw: 'STL / STEP' })}`;
 }
 
 function arrangementControls(): string {
-  const detailsBody = `<label class="field"><span>名称</span><input id="arrangement-label" maxlength="40" /></label>
+  const detailsBody = `<label class="field"><span data-i18n="spatial.label">${escapeHtml(t('spatial.label'))}</span><input id="arrangement-label" maxlength="40" /></label>
     <div class="field-grid arrangement-fields">
-      <label class="field"><span>X 位置<small>mm</small></span><input data-arr-field="x" type="number" step="5" /></label>
-      <label class="field"><span>Y 位置<small>mm</small></span><input data-arr-field="y" type="number" step="5" /></label>
-      <label class="field"><span>Z 位置<small>mm</small></span><input data-arr-field="z" type="number" step="5" /></label>
-      <label class="field"><span>绕 Y 旋转<small>°</small></span><input data-arr-field="rotationY" type="number" step="15" /></label>
-      <label class="field"><span>外径<small>mm</small></span><input data-arr-field="diameter" type="number" min="1" step="5" /></label>
-      <label class="field"><span>内径<small>mm</small></span><input data-arr-field="innerDiameter" type="number" min="0" step="5" /></label>
-      <label class="field"><span>宽度<small>mm</small></span><input data-arr-field="width" type="number" min="1" step="5" /></label>
-      <label class="field"><span>深度<small>mm</small></span><input data-arr-field="depth" type="number" min="1" step="5" /></label>
-      <label class="field"><span>厚度<small>mm</small></span><input data-arr-field="thickness" type="number" min="1" step="2" /></label>
-      <label class="field"><span>高度<small>mm</small></span><input data-arr-field="height" type="number" min="1" step="5" /></label>
-      <label class="field"><span>辐条数</span><input data-arr-field="spokes" type="number" min="1" max="64" step="1" /></label>
-      <label class="field"><span>格栅条宽<small>mm</small></span><input data-arr-field="barWidth" type="number" min="1" step="1" /></label>
+      <label class="field"><span><span data-i18n="spatial.posX">${escapeHtml(t('spatial.posX'))}</span><small>mm</small></span><input data-arr-field="x" type="number" step="5" /></label>
+      <label class="field"><span><span data-i18n="spatial.posY">${escapeHtml(t('spatial.posY'))}</span><small>mm</small></span><input data-arr-field="y" type="number" step="5" /></label>
+      <label class="field"><span><span data-i18n="spatial.posZ">${escapeHtml(t('spatial.posZ'))}</span><small>mm</small></span><input data-arr-field="z" type="number" step="5" /></label>
+      <label class="field"><span><span data-i18n="spatial.rotY">${escapeHtml(t('spatial.rotY'))}</span><small>°</small></span><input data-arr-field="rotationY" type="number" step="15" /></label>
+      <label class="field"><span><span data-i18n="spatial.outerDia">${escapeHtml(t('spatial.outerDia'))}</span><small>mm</small></span><input data-arr-field="diameter" type="number" min="1" step="5" /></label>
+      <label class="field"><span><span data-i18n="spatial.innerDia">${escapeHtml(t('spatial.innerDia'))}</span><small>mm</small></span><input data-arr-field="innerDiameter" type="number" min="0" step="5" /></label>
+      <label class="field"><span><span data-i18n="spatial.width">${escapeHtml(t('spatial.width'))}</span><small>mm</small></span><input data-arr-field="width" type="number" min="1" step="5" /></label>
+      <label class="field"><span><span data-i18n="spatial.depth">${escapeHtml(t('spatial.depth'))}</span><small>mm</small></span><input data-arr-field="depth" type="number" min="1" step="5" /></label>
+      <label class="field"><span><span data-i18n="spatial.thickness">${escapeHtml(t('spatial.thickness'))}</span><small>mm</small></span><input data-arr-field="thickness" type="number" min="1" step="2" /></label>
+      <label class="field"><span><span data-i18n="spatial.height">${escapeHtml(t('spatial.height'))}</span><small>mm</small></span><input data-arr-field="height" type="number" min="1" step="5" /></label>
+      <label class="field"><span data-i18n="spatial.spokes">${escapeHtml(t('spatial.spokes'))}</span><input data-arr-field="spokes" type="number" min="1" max="64" step="1" /></label>
+      <label class="field"><span><span data-i18n="spatial.barWidth">${escapeHtml(t('spatial.barWidth'))}</span><small>mm</small></span><input data-arr-field="barWidth" type="number" min="1" step="1" /></label>
     </div>
     ${placementControls('object')}`;
 
   return `<div id="arrangement-editor" class="arrangement-editor">
     <div class="spatial-quick-row">
-      <label class="field"><span>当前选中构件</span><select id="arrangement-object"></select></label>
+      <label class="field"><span data-i18n="spatial.currentObject">${escapeHtml(t('spatial.currentObject'))}</span><select id="arrangement-object"></select></label>
     </div>
     <div class="spatial-controls">
-      <label class="field"><span>新增构件</span><select id="arrangement-type">
-        <option value="tray">圆形格栅</option>
-        <option value="baffle">中心开口挡板</option>
-        <option value="post">石墨立柱</option>
+      <label class="field"><span data-i18n="spatial.addObject">${escapeHtml(t('spatial.addObject'))}</span><select id="arrangement-type">
+        <option value="tray" data-i18n="spatial.optTray">${escapeHtml(t('spatial.optTray'))}</option>
+        <option value="baffle" data-i18n="spatial.optBaffle">${escapeHtml(t('spatial.optBaffle'))}</option>
+        <option value="post" data-i18n="spatial.optPost">${escapeHtml(t('spatial.optPost'))}</option>
       </select></label>
       <div class="study-actions">
-        <button class="text-button" id="arrangement-add" type="button">添加</button>
-        <button class="text-button" id="arrangement-copy" type="button">复制</button>
-        <button class="text-button" id="arrangement-remove" type="button">移除</button>
-        <button class="text-button" id="arrangement-reset" type="button">重建</button>
+        <button class="text-button" id="arrangement-add" type="button" data-i18n="spatial.add">${escapeHtml(t('spatial.add'))}</button>
+        <button class="text-button" id="arrangement-copy" type="button" data-i18n="spatial.copy">${escapeHtml(t('spatial.copy'))}</button>
+        <button class="text-button" id="arrangement-remove" type="button" data-i18n="spatial.remove">${escapeHtml(t('spatial.remove'))}</button>
+        <button class="text-button" id="arrangement-reset" type="button" data-i18n="spatial.reset">${escapeHtml(t('spatial.reset'))}</button>
       </div>
     </div>
     <p class="field-hint" id="arrangement-issues"></p>
-    ${advancedBlock('精确坐标与尺寸', detailsBody, 'X/Y/Z · 旋转 · 尺寸', 'spatial-object-details')}
+    ${advancedBlock('spatial.objDetails', detailsBody, 'spatial.objDetailsHint', 'spatial-object-details')}
   </div>`;
 }
 
 function placementControls(target: 'object' | 'sensor'): string {
   return `<div class="spatial-placement-controls">
-    <label class="field"><span>选点平面</span><select id="${target}-placement-plane">
-      <option value="y">XZ · 保持高度 Y</option>
-      <option value="z">XY · 保持深度 Z</option>
-      <option value="x">ZY · 保持横向 X</option>
+    <label class="field"><span data-i18n="spatial.placementPlane">${escapeHtml(t('spatial.placementPlane'))}</span><select id="${target}-placement-plane">
+      <option value="y" data-i18n="spatial.planeXZ">${escapeHtml(t('spatial.planeXZ'))}</option>
+      <option value="z" data-i18n="spatial.planeXY">${escapeHtml(t('spatial.planeXY'))}</option>
+      <option value="x" data-i18n="spatial.planeZY">${escapeHtml(t('spatial.planeZY'))}</option>
     </select></label>
-    <button class="text-button" type="button" data-place="${target}">在视口选点</button>
+    <button class="text-button" type="button" data-place="${target}" data-i18n="spatial.placeInViewport">${escapeHtml(t('spatial.placeInViewport'))}</button>
   </div>`;
 }
 
 function stlControls(): string {
   const formats = import.meta.env.MODE === 'offline' ? 'STL' : 'STL / STEP';
-  return `<div class="field-grid"><label class="field"><span>STL 长度单位</span><select id="stl-unit"><option value="1">毫米</option><option value="10">厘米</option><option value="1000">米</option></select></label>
-    <label class="field"><span>文件竖直方向</span><select id="stl-up"><option value="z">Z 轴</option><option value="y">Y 轴</option></select></label></div>
-    <div class="study-actions"><button type="button" class="text-button" id="import-stl">导入 ${formats}</button>
-    <button type="button" class="text-button" id="remove-stl" hidden>恢复预设装填</button>
+  return `<div class="field-grid"><label class="field"><span data-i18n="loading.stlUnit">${escapeHtml(t('loading.stlUnit'))}</span><select id="stl-unit"><option value="1" data-i18n="loading.unitMm">${escapeHtml(t('loading.unitMm'))}</option><option value="10" data-i18n="loading.unitCm">${escapeHtml(t('loading.unitCm'))}</option><option value="1000" data-i18n="loading.unitM">${escapeHtml(t('loading.unitM'))}</option></select></label>
+    <label class="field"><span data-i18n="loading.stlUp">${escapeHtml(t('loading.stlUp'))}</span><select id="stl-up"><option value="z" data-i18n="loading.axisZ">${escapeHtml(t('loading.axisZ'))}</option><option value="y" data-i18n="loading.axisY">${escapeHtml(t('loading.axisY'))}</option></select></label></div>
+    <div class="study-actions"><button type="button" class="text-button" id="import-stl" data-stl-formats="${formats}">${escapeHtml(t('loading.importStl', { formats }))}</button>
+    <button type="button" class="text-button" id="remove-stl" hidden data-i18n="loading.removeStl">${escapeHtml(t('loading.removeStl'))}</button>
     <input type="file" id="stl-file" accept="${formats === 'STL' ? '.stl' : '.stl,.step,.stp'}" hidden></div>
     <p class="field-hint" id="stl-status" aria-live="polite"></p>`;
 }
 
 function processControls(config: Config): string {
   const recipe = `<label class="field prominent-field">
-      <span>快速预设工况</span>
+      <span data-i18n="process.recipe">${escapeHtml(t('process.recipe'))}</span>
       <select id="process-recipe">
-        <option value="">自定义工况</option>
+        <option value="" data-i18n="recipe.custom">${escapeHtml(t('recipe.custom'))}</option>
         ${PROCESS_RECIPES.map(r => `<option value="${escapeHtml(r.id)}" title="${escapeHtml(r.description)}">${escapeHtml(r.name)}</option>`).join('')}
       </select>
     </label>`;
 
-  const core = `<div class="subsection-title">核心工艺窗口</div>
+  const core = `<div class="subsection-title" data-i18n="process.coreSection">${escapeHtml(t('process.coreSection'))}</div>
     <div class="field-grid two-emphasis">
-      ${numeric(config, '炉控温度', 'temperature', '°C', 800, 1300, 'any')}
-      ${numeric(config, '保温时长', 'hours', 'h', 0, 500, 'any')}
-      ${numeric(config, '绝对压力', 'pressure', 'kPa', 1, 100, 'any')}
-      ${numeric(config, '标准总流量', 'flow', 'SLM', 0.1, 100, 'any', '标准总流量 SLM（273.15 K / 101.325 kPa）')}
-      ${numeric(config, '入口速度', 'inletVelocityMs', 'm/s', 0.0001, 50, 'any', '给定入口速度（与标准总流量 SLM 互斥）')}
+      ${numeric(config, 'process.temperature', 'temperature', '°C', 800, 1300, 'any')}
+      ${numeric(config, 'process.hours', 'hours', 'h', 0, 500, 'any')}
+      ${numeric(config, 'process.pressure', 'pressure', 'kPa', 1, 100, 'any')}
+      ${numeric(config, 'process.flow', 'flow', 'SLM', 0.1, 100, 'any', 'process.flowTitle')}
+      ${numeric(config, 'process.inletVelocity', 'inletVelocityMs', 'm/s', 0.0001, 50, 'any', 'process.inletVelocityTitle')}
     </div>
-    ${select(config, '入口边界控制', 'inletControlMode', [
-      ['flow', '给定标准流量 SLM（默认）'],
-      ['velocity', '给定入口速度 m/s（互斥）'],
+    ${select(config, 'process.inletControlMode', 'inletControlMode', [
+      ['flow', 'process.inletControl.flow'],
+      ['velocity', 'process.inletControl.velocity'],
     ], 'inlet-control-mode')}
     <div class="field-grid" id="inlet-velocity-basis-fields"${config.inletControlMode === 'velocity' ? '' : ' hidden'}>
-      ${select(config, '速度温度基准', 'inletVelocityTemperatureBasis', [
-        ['hot-setpoint', '热态设定温度'],
-        ['inlet', '实际入口温度'],
+      ${select(config, 'process.inletTempBasis', 'inletVelocityTemperatureBasis', [
+        ['hot-setpoint', 'acceptance.inletTempBasis.hot-setpoint'],
+        ['inlet', 'acceptance.inletTempBasis.inlet'],
       ], 'inlet-velocity-temp-basis')}
-      ${select(config, '速度面积基准', 'inletAreaBasis', [
-        ['open-grid', '网格自由开口面积'],
-        ['nominal', '名义几何面积'],
+      ${select(config, 'process.inletAreaBasis', 'inletAreaBasis', [
+        ['open-grid', 'acceptance.inletAreaBasis.open-grid'],
+        ['nominal', 'acceptance.inletAreaBasis.nominal'],
       ], 'inlet-area-basis')}
     </div>
-    <p class="field-hint" id="inlet-control-hint">标准总流量 SLM（273.15 K / 101.325 kPa）；流量与入口速度互斥，不可同时强制指定。</p>
+    <p class="field-hint" id="inlet-control-hint">${escapeHtml(t('process.inletHintFlow'))}</p>
     <div class="field-grid unit-controls">
-      <label class="toolbar-select">压力单位 <select id="pressure-unit"><option>kPa</option><option>Pa</option><option>Torr</option></select></label>
-      <label class="toolbar-select" id="flow-unit-wrap">流量单位 <select id="flow-unit"><option>SLM</option><option>sccm</option></select></label>
+      <label class="toolbar-select"><span data-i18n="process.pressureUnit">${escapeHtml(t('process.pressureUnit'))}</span> <select id="pressure-unit"><option>kPa</option><option>Pa</option><option>Torr</option></select></label>
+      <label class="toolbar-select" id="flow-unit-wrap"><span data-i18n="process.flowUnit">${escapeHtml(t('process.flowUnit'))}</span> <select id="flow-unit"><option>SLM</option><option>sccm</option></select></label>
     </div>`;
 
-  const gas = `<div class="subsection-title">前驱体与气氛</div>
+  const gas = `<div class="subsection-title" data-i18n="process.gasSection">${escapeHtml(t('process.gasSection'))}</div>
     <div class="field-grid">
-      ${select(config, '碳源气体', 'gas', [['methane', '甲烷 CH₄'], ['propane', '丙烷 C₃H₈'], ['argon', '氩气 Ar（惰性）']])}
-      ${select(config, '载气 / 稀释气', 'carrier', [['nitrogen', '氮气 N₂'], ['hydrogen', '氢气 H₂'], ['argon', '氩气 Ar']])}
-      ${numeric(config, '碳源体积分数', 'fraction', '%', 0, 100)}
-      ${numeric(config, '气氛水分', 'humidityPpm', 'ppm', 0, 5000)}
+      ${select(config, 'process.gas', 'gas', [['methane', 'process.gas.methane'], ['propane', 'process.gas.propane'], ['argon', 'process.gas.argon']])}
+      ${select(config, 'process.carrier', 'carrier', [['nitrogen', 'process.carrier.nitrogen'], ['hydrogen', 'process.carrier.hydrogen'], ['argon', 'process.carrier.argon']])}
+      ${numeric(config, 'process.fraction', 'fraction', '%', 0, 100)}
+      ${numeric(config, 'process.humidity', 'humidityPpm', 'ppm', 0, 5000)}
     </div>
     <p class="field-hint" id="literature-window" aria-live="polite"></p>`;
 
-  const heating = `<div class="subsection-title">加热方式</div>
-    ${select(config, '加热模式', 'heatingMode', [['resistance', '电阻加热管'], ['induction', '感应加热'], ['ecvi', '直接通电 E-CVI']])}
+  const heating = `<div class="subsection-title" data-i18n="process.heatingSection">${escapeHtml(t('process.heatingSection'))}</div>
+    ${select(config, 'process.heatingMode', 'heatingMode', [['resistance', 'process.heating.resistance'], ['induction', 'process.heating.induction'], ['ecvi', 'process.heating.ecvi']])}
     <div class="field-grid">
-      ${numeric(config, '线圈电流', 'coilCurrent', 'A', 0, 1200)}
-      ${numeric(config, '线圈频率', 'coilFrequency', 'kHz', 1, 100)}
-      ${numeric(config, '电极电流', 'electrodeCurrent', 'A', 0, 500)}
+      ${numeric(config, 'process.coilCurrent', 'coilCurrent', 'A', 0, 1200)}
+      ${numeric(config, 'process.coilFrequency', 'coilFrequency', 'kHz', 1, 100)}
+      ${numeric(config, 'process.electrodeCurrent', 'electrodeCurrent', 'A', 0, 500)}
     </div>`;
 
   const schedule = `<div id="process-segments"></div>
-    <button class="text-button" type="button" id="add-process-segment">添加工艺段</button>`;
+    <button class="text-button" type="button" id="add-process-segment" data-i18n="process.addSegment">${escapeHtml(t('process.addSegment'))}</button>`;
 
-  const mechanism = `<div class="study-actions"><button type="button" class="text-button" id="import-mechanism">导入 YAML</button>
-      <button type="button" class="text-button" id="remove-mechanism" hidden>恢复内置机理</button>
+  const mechanism = `<div class="study-actions"><button type="button" class="text-button" id="import-mechanism" data-i18n="process.importYaml">${escapeHtml(t('process.importYaml'))}</button>
+      <button type="button" class="text-button" id="remove-mechanism" hidden data-i18n="process.removeMechanism">${escapeHtml(t('process.removeMechanism'))}</button>
       <input type="file" id="mechanism-file" accept=".yaml,.yml" hidden></div>
     <p class="field-hint" id="mechanism-status" role="status"></p>`;
 
-  return `${recipe}${core}${gas}${heating}${advancedBlock('多周期 / 工艺时间表', schedule, '升温 / 翻转 / 去积碳')}${advancedBlock('自定义气相反应机理', mechanism, 'Cantera YAML')}`;
+  return `${recipe}${core}${gas}${heating}${advancedBlock('process.scheduleBlock', schedule, 'process.scheduleHint')}${advancedBlock('process.mechanismBlock', mechanism, { raw: 'Cantera YAML' })}`;
 }
 
 function spatialControls(config: Config): string {
   const coords = (port: 'inlet' | 'outlet') => `
     <div class="field-grid">
-      ${numeric(config, 'X 坐标', `${port}X`, 'mm', -700, 700, 'any')}
-      ${numeric(config, 'Y 坐标', `${port}Y`, 'mm', -1000, 1000, 'any')}
-      ${numeric(config, 'Z 坐标', `${port}Z`, 'mm', -700, 700, 'any')}
-      ${numeric(config, '开口尺寸', `${port}OpeningMm`, 'mm', 0, 700, 'any')}
+      ${numeric(config, 'spatial.coordX', `${port}X`, 'mm', -700, 700, 'any')}
+      ${numeric(config, 'spatial.coordY', `${port}Y`, 'mm', -1000, 1000, 'any')}
+      ${numeric(config, 'spatial.coordZ', `${port}Z`, 'mm', -700, 700, 'any')}
+      ${numeric(config, 'spatial.openingSize', `${port}OpeningMm`, 'mm', 0, 700, 'any')}
     </div>
     <div class="study-actions">
-      <button class="text-button" type="button" data-place="${port}">在对应炉面选点</button>
-      <button class="text-button" type="button" data-center-port="${port}">回到中央</button>
+      <button class="text-button" type="button" data-place="${port}" data-i18n="spatial.placeOnFace">${escapeHtml(t('spatial.placeOnFace'))}</button>
+      <button class="text-button" type="button" data-center-port="${port}" data-i18n="spatial.centerPort">${escapeHtml(t('spatial.centerPort'))}</button>
     </div>`;
 
-  const routeCards = [
-    ['bottom', '底进顶出', '↑'],
-    ['top', '顶进底出', '↓'],
-    ['side', '左进右出', '→'],
-  ].map(([val, label, arrow]) =>
-    `<button type="button" class="route-card${config.route === val ? ' active' : ''}" data-route-choice="${val}"><strong>${arrow}</strong><span>${label}</span></button>`,
+  const routeCards: Array<[string, MessageKey, string]> = [
+    ['bottom', 'spatial.routeBottom', '↑'],
+    ['top', 'spatial.routeTop', '↓'],
+    ['side', 'spatial.routeSide', '→'],
+  ];
+  const routeCardsHtml = routeCards.map(([val, labelKey, arrow]) =>
+    `<button type="button" class="route-card${config.route === val ? ' active' : ''}" data-route-choice="${val}"><strong>${arrow}</strong><span data-i18n="${labelKey}">${escapeHtml(t(labelKey))}</span></button>`,
   ).join('');
 
-  const portCoordsBlock = `<fieldset class="spatial-port"><legend>进气口</legend>${coords('inlet')}</fieldset>
-    <fieldset class="spatial-port"><legend>出气口</legend>${coords('outlet')}</fieldset>`;
+  const portCoordsBlock = `<fieldset class="spatial-port"><legend data-i18n="spatial.inlet">${escapeHtml(t('spatial.inlet'))}</legend>${coords('inlet')}</fieldset>
+    <fieldset class="spatial-port"><legend data-i18n="spatial.outlet">${escapeHtml(t('spatial.outlet'))}</legend>${coords('outlet')}</fieldset>`;
 
   const sensorCoordsBlock = `<div id="sensor-position">
-      <label class="field"><span>名称</span><input id="sensor-label" maxlength="24" /></label>
+      <label class="field"><span data-i18n="spatial.label">${escapeHtml(t('spatial.label'))}</span><input id="sensor-label" maxlength="24" /></label>
       <div class="field-grid">
-        ${(['x', 'y', 'z'] as const).map(axis => `<label class="field"><span>${axis.toUpperCase()} 坐标 <small>mm</small></span><input id="sensor-${axis}" type="number" step="any" /></label>`).join('')}
+        ${(['x', 'y', 'z'] as const).map(axis => {
+          const key = `spatial.coord${axis.toUpperCase()}` as MessageKey;
+          return `<label class="field"><span><span data-i18n="${key}">${escapeHtml(t(key))}</span><small>mm</small></span><input id="sensor-${axis}" type="number" step="any" /></label>`;
+        }).join('')}
       </div>
       ${placementControls('sensor')}
     </div>`;
 
   return `<div id="spatial-editor">
     <div class="spatial-toolbar">
-      <div class="spatial-tabs" role="group" aria-label="布置对象类型">
-        <button type="button" data-spatial-tab="objects" aria-pressed="true">炉内构件</button>
-        <button type="button" data-spatial-tab="ports" aria-pressed="false">进出气口</button>
-        <button type="button" data-spatial-tab="sensors" aria-pressed="false">传感器</button>
+      <div class="spatial-tabs" role="group" data-i18n-aria="spatial.tabsAria" aria-label="${escapeHtml(t('spatial.tabsAria'))}">
+        <button type="button" data-spatial-tab="objects" aria-pressed="true" data-i18n="spatial.tabObjects">${escapeHtml(t('spatial.tabObjects'))}</button>
+        <button type="button" data-spatial-tab="ports" aria-pressed="false" data-i18n="spatial.tabPorts">${escapeHtml(t('spatial.tabPorts'))}</button>
+        <button type="button" data-spatial-tab="sensors" aria-pressed="false" data-i18n="spatial.tabSensors">${escapeHtml(t('spatial.tabSensors'))}</button>
       </div>
-      <button type="button" id="toggle-3d-gizmo" class="text-button gizmo-toggle" aria-pressed="true" title="在三维视口中直接拖拽当前选中对象">3D 手柄</button>
+      <button type="button" id="toggle-3d-gizmo" class="text-button gizmo-toggle" aria-pressed="true" data-i18n="spatial.gizmo" data-i18n-title="spatial.gizmoTitle" title="${escapeHtml(t('spatial.gizmoTitle'))}">${escapeHtml(t('spatial.gizmo'))}</button>
     </div>
     <div id="spatial-blueprint" class="spatial-blueprint"></div>
     <div data-spatial-pane="objects">${arrangementControls()}</div>
     <div data-spatial-pane="ports" hidden>
-      <div class="route-cards" role="group" aria-label="进出气流向">${routeCards}</div>
-      <div class="field-visually-hidden">${select(config, '炉面组合', 'route', [['bottom', '底部进气 → 顶部出气'], ['top', '顶部进气 → 底部出气'], ['side', '左侧进气 → 右侧出气']])}</div>
+      <div class="route-cards" role="group" data-i18n-aria="spatial.routeAria" aria-label="${escapeHtml(t('spatial.routeAria'))}">${routeCardsHtml}</div>
+      <div class="field-visually-hidden">${select(config, 'spatial.routeSelectLabel', 'route', [['bottom', 'spatial.routeFullBottom'], ['top', 'spatial.routeFullTop'], ['side', 'spatial.routeFullSide']])}</div>
       <div class="port-quick-bar">
-        <div class="segmented" role="group" aria-label="当前编辑端口">
-          <button type="button" data-active-port="inlet" class="active">进气口</button>
-          <button type="button" data-active-port="outlet">出气口</button>
+        <div class="segmented" role="group" data-i18n-aria="spatial.activePortAria" aria-label="${escapeHtml(t('spatial.activePortAria'))}">
+          <button type="button" data-active-port="inlet" class="active" data-i18n="spatial.inlet">${escapeHtml(t('spatial.inlet'))}</button>
+          <button type="button" data-active-port="outlet" data-i18n="spatial.outlet">${escapeHtml(t('spatial.outlet'))}</button>
         </div>
-        <button class="text-button" type="button" id="center-active-port">居中</button>
+        <button class="text-button" type="button" id="center-active-port" data-i18n="spatial.center">${escapeHtml(t('spatial.center'))}</button>
       </div>
       <label class="field port-opening-slider">
-        <span>当前端口开口 <small id="active-port-opening-val">自动</small></span>
+        <span><span data-i18n="spatial.portOpening">${escapeHtml(t('spatial.portOpening'))}</span> <small id="active-port-opening-val">${escapeHtml(t('spatial.auto'))}</small></span>
         <input type="range" id="active-port-opening-slider" min="0" max="240" step="5" value="0" />
       </label>
       <p id="port-placement-hint" class="field-hint" role="status"></p>
-      ${advancedBlock('精确端口坐标', portCoordsBlock, 'X/Y/Z · 开口尺寸', 'spatial-port-details')}
+      ${advancedBlock('spatial.portDetails', portCoordsBlock, 'spatial.portDetailsHint', 'spatial-port-details')}
     </div>
     <div data-spatial-pane="sensors" hidden>
       <div class="field-grid">
-        ${select(config, '布点方案', 'sensorLayout', [['none', '不启用'], ['wall', '炉壁三点'], ['load', '装填芯部'], ['distributed', '壁面 + 芯部六点'], ['custom', '旧工况三点'], ['points', '自定义测点']])}
-        ${numeric(config, '测量不确定度', 'sensorAccuracy', '%', 0.1, 10, 0.1)}
+        ${select(config, 'spatial.sensorLayout', 'sensorLayout', [
+          ['none', 'spatial.sensorLayout.none'],
+          ['wall', 'spatial.sensorLayout.wall'],
+          ['load', 'spatial.sensorLayout.load'],
+          ['distributed', 'spatial.sensorLayout.distributed'],
+          ['custom', 'spatial.sensorLayout.custom'],
+          ['points', 'spatial.sensorLayout.points'],
+        ])}
+        ${numeric(config, 'spatial.sensorAccuracy', 'sensorAccuracy', '%', 0.1, 10, 0.1)}
       </div>
       <div class="study-actions">
-        <button class="text-button" id="sensor-customize" type="button">编辑当前布点</button>
-        <button class="text-button" id="sensor-add" type="button">新增测点</button>
-        <button class="text-button" id="sensor-remove" type="button">移除选中点</button>
+        <button class="text-button" id="sensor-customize" type="button" data-i18n="spatial.sensorCustomize">${escapeHtml(t('spatial.sensorCustomize'))}</button>
+        <button class="text-button" id="sensor-add" type="button" data-i18n="spatial.sensorAdd">${escapeHtml(t('spatial.sensorAdd'))}</button>
+        <button class="text-button" id="sensor-remove" type="button" data-i18n="spatial.sensorRemove">${escapeHtml(t('spatial.sensorRemove'))}</button>
       </div>
-      <label class="field"><span>当前选中测点</span><select id="sensor-point"></select></label>
+      <label class="field"><span data-i18n="spatial.currentSensor">${escapeHtml(t('spatial.currentSensor'))}</span><select id="sensor-point"></select></label>
       <p id="sensor-placement-hint" class="field-hint" role="status"></p>
-      ${advancedBlock('精确测点坐标', sensorCoordsBlock, 'X/Y/Z · 名称', 'spatial-sensor-details')}
+      ${advancedBlock('spatial.sensorDetails', sensorCoordsBlock, 'spatial.sensorDetailsHint', 'spatial-sensor-details')}
     </div>
   </div>`;
 }
 
 function solverControls(config: Config): string {
-  const core = `<div class="subsection-title">双引擎求解架构</div>
+  const core = `<div class="subsection-title" data-i18n="solver.archSection">${escapeHtml(t('solver.archSection'))}</div>
     <div class="field-grid">
-      ${select(config, '求解引擎', 'solverEngine', [['python-fvm', 'Python FVM (秒级快算)'], ['openfoam-cantera', 'OpenFOAM + Cantera (生产3D)']])}
-      ${select(config, '求解维度', 'solverMode', [['auto', '自动 (2D-RZ / 3D)'], ['axisymmetric', '2D 轴对称 FVM'], ['3d', '全三维 FVM']])}
-      ${select(config, '网格密度', 'gridResolution', [['fast', '快速 (粗网)'], ['standard', '均衡 (推荐)'], ['fine', '精细 (高分辨)']])}
-      ${select(config, '增密耦合', 'couplingMode', [['coupled', '双向耦合'], ['two-scale', '两尺度 · 恒定工况平板']])}
-      <label class="field"><span>任务执行</span><select id="run-location"><option value="connected">实时求解</option><option value="background">后台作业</option></select></label>
-      ${numeric(config, '双向耦合步数', 'macroSteps', '步', 2, 16, 1)}
+      ${select(config, 'solver.engine', 'solverEngine', [['python-fvm', 'solver.engine.python'], ['openfoam-cantera', 'solver.engine.openfoam']])}
+      ${select(config, 'solver.mode', 'solverMode', [['auto', 'solver.mode.auto'], ['axisymmetric', 'solver.mode.axisymmetric'], ['3d', 'solver.mode.3d']])}
+      ${select(config, 'solver.grid', 'gridResolution', [['fast', 'solver.grid.fast'], ['standard', 'solver.grid.standard'], ['fine', 'solver.grid.fine']])}
+      ${select(config, 'solver.coupling', 'couplingMode', [['coupled', 'solver.coupling.coupled'], ['two-scale', 'solver.coupling.twoScale']])}
+      <label class="field"><span data-i18n="solver.runLocation">${escapeHtml(t('solver.runLocation'))}</span><select id="run-location"><option value="connected" data-i18n="solver.runConnected">${escapeHtml(t('solver.runConnected'))}</option><option value="background">${escapeHtml(t('solver.runBackground'))}</option></select></label>
+      ${numeric(config, 'solver.macroSteps', 'macroSteps', '', 2, 16, 1, undefined, 'solver.unitSteps')}
     </div>
-    <p class="field-hint" id="openfoam-status" aria-live="polite">检测 OpenFOAM 生产引擎状态...</p>
+    <p class="field-hint" id="openfoam-status" aria-live="polite">${escapeHtml(t('solver.openfoamChecking'))}</p>
     <div class="study-actions">
-      <button type="button" class="text-button" id="export-openfoam-case">导出 OpenFOAM + Cantera 算例包</button>
+      <button type="button" class="text-button" id="export-openfoam-case" data-i18n="solver.exportOpenfoam">${escapeHtml(t('solver.exportOpenfoam'))}</button>
     </div>`;
 
-  const speciesConvergence = `<div class="subsection-title">组分非线性收敛（Python FVM）</div>
+  const speciesConvergence = `<div class="subsection-title" data-i18n="solver.speciesConvSection">${escapeHtml(t('solver.speciesConvSection'))}</div>
     <div class="field-grid">
-      ${select(config, '组分收敛策略', 'speciesConvergenceMode', [
-        ['fixed', '固定迭代（默认）'],
-        ['adaptive', '非线性自适应（试算）'],
+      ${select(config, 'solver.speciesConvMode', 'speciesConvergenceMode', [
+        ['fixed', 'solver.speciesConv.fixed'],
+        ['adaptive', 'solver.speciesConv.adaptive'],
       ], 'species-convergence-mode')}
-      ${numeric(config, '相对容差 rtol', 'speciesRtol', '—', 1e-6, 0.1, 'any')}
-      ${numeric(config, '最大迭代上限', 'speciesMaxIterations', '次', 2, 128, 1)}
-      ${numeric(config, '滞后欠松弛 ω（推荐 0.7）', 'speciesRelaxation', '—', 0.2, 1, 'any')}
+      ${numeric(config, 'solver.speciesRtol', 'speciesRtol', '—', 1e-6, 0.1, 'any')}
+      ${numeric(config, 'solver.speciesMaxIter', 'speciesMaxIterations', '', 2, 128, 1, undefined, 'solver.unitIters')}
+      ${numeric(config, 'solver.speciesRelax', 'speciesRelaxation', '—', 0.2, 1, 'any')}
     </div>
-    <p class="field-hint" id="species-convergence-hint">默认固定迭代保持既有基线一致；自适应模式仅支持 Python FVM 内置机理，不计入固定验收。</p>`;
+    <p class="field-hint" id="species-convergence-hint" data-i18n="solver.speciesConvHint">${escapeHtml(t('solver.speciesConvHint'))}</p>`;
 
   const production = `<div class="field-grid">
-      ${numeric(config, 'MPI 并行核数', 'openfoamParallelProcs', '核', 1, 64, 1)}
-      ${numeric(config, '目标网格单元数', 'openfoamMeshTargetCells', '格', 10000, 5000000, 10000)}
-      ${select(config, '流动湍流模型', 'openfoamTurbulence', [['laminar', '层流 (Laminar)'], ['kOmegaSST', 'k-ω SST 湍流']])}
-      ${select(config, '纤维取向张量', 'fiberOrientation', [['isotropic', '各向同性'], ['planar-xy', '平面铺层 (XZ/针刺)'], ['axial-y', '轴向纤维 (Y)'], ['cylindrical-radial', '缠绕圆筒 (R/θ/Y)']])}
-      ${select(config, '辐射模型', 'radiationModel', [['auto', '随引擎自动'], ['p1', 'P1 扩散辐射'], ['surface', '3D 漫灰面辐射'], ['fvDOM', 'fvDOM 离散坐标 (OpenFOAM)']])}
-      ${numeric(config, 'Forchheimer 阻力', 'forchheimerBeta', '1/m', 0, 10000, 'any')}
+      ${numeric(config, 'solver.mpiProcs', 'openfoamParallelProcs', '', 1, 64, 1, undefined, 'solver.unitCores')}
+      ${numeric(config, 'solver.targetCells', 'openfoamMeshTargetCells', '', 10000, 5000000, 10000, undefined, 'solver.unitCells')}
+      ${select(config, 'solver.turbulence', 'openfoamTurbulence', [['laminar', 'solver.turbulence.laminar'], ['kOmegaSST', 'solver.turbulence.kOmegaSST']])}
+      ${select(config, 'solver.fiberOrientation', 'fiberOrientation', [
+        ['isotropic', 'acceptance.fiberOrientation.isotropic'],
+        ['planar-xy', 'acceptance.fiberOrientation.planar-xy'],
+        ['axial-y', 'acceptance.fiberOrientation.axial-y'],
+        ['cylindrical-radial', 'acceptance.fiberOrientation.cylindrical-radial'],
+      ])}
+      ${select(config, 'solver.radiationModel', 'radiationModel', [
+        ['auto', 'solver.radiation.auto'],
+        ['p1', 'solver.radiation.p1'],
+        ['surface', 'solver.radiation.surface'],
+        ['fvDOM', 'solver.radiation.fvDOM'],
+      ])}
+      ${numeric(config, 'solver.forchheimer', 'forchheimerBeta', '1/m', 0, 10000, 'any')}
     </div>
-    <p class="field-hint" id="fiber-orientation-hint">纤维取向张量在 OpenFOAM 导出中生效；在 Python FVM 中当微结构模型选择非 legacy（M3 试算）时驱动方向性扩散/渗透张量（legacy 模式下保持各向同性）。</p>
+    <p class="field-hint" id="fiber-orientation-hint">${escapeHtml(t('solver.fiberHintInactive'))}</p>
     <div class="study-actions">
-      <label class="checkbox-inline"><input type="checkbox" name="em3dEnabled" ${config.em3dEnabled ? 'checked' : ''} /> 启用 3D 电磁/Elmer 耦合</label>
-      <label class="checkbox-inline"><input type="checkbox" name="computeMechanics" ${config.computeMechanics ? 'checked' : ''} /> 附带残余应力与翘曲分析</label>
-      <label class="checkbox-inline"><input type="checkbox" name="adaptiveTimeStepping" ${config.adaptiveTimeStepping ? 'checked' : ''} /> 自适应宏观步长</label>
-      <label class="checkbox-inline"><input type="checkbox" name="includeReactionEnthalpy" ${config.includeReactionEnthalpy ? 'checked' : ''} /> 计入裂解反应焓</label>
+      <label class="checkbox-inline"><input type="checkbox" name="em3dEnabled" ${config.em3dEnabled ? 'checked' : ''} /> <span data-i18n="solver.em3d">${escapeHtml(t('solver.em3d'))}</span></label>
+      <label class="checkbox-inline"><input type="checkbox" name="computeMechanics" ${config.computeMechanics ? 'checked' : ''} /> <span data-i18n="solver.computeMechanics">${escapeHtml(t('solver.computeMechanics'))}</span></label>
+      <label class="checkbox-inline"><input type="checkbox" name="adaptiveTimeStepping" ${config.adaptiveTimeStepping ? 'checked' : ''} /> <span data-i18n="solver.adaptiveTime">${escapeHtml(t('solver.adaptiveTime'))}</span></label>
+      <label class="checkbox-inline"><input type="checkbox" name="includeReactionEnthalpy" ${config.includeReactionEnthalpy ? 'checked' : ''} /> <span data-i18n="solver.reactionEnthalpy">${escapeHtml(t('solver.reactionEnthalpy'))}</span></label>
     </div>`;
 
   const physics = `<div class="field-grid">
-      ${numeric(config, '沉积动力学系数', 'kineticScale', '×', 0.02, 50, 'any')}
-      ${numeric(config, '表面活化能倍率', 'surfaceActivationScale', '×', 0.5, 1.5, 'any')}
-      ${numeric(config, '氢抑制系数', 'hydrogenInhibitionScale', '×', 0.1, 10, 'any')}
-      ${numeric(config, '重力加速度', 'gravity', 'm/s²', 0, 20, 0.01)}
-      ${numeric(config, '炉壁保温传热系数', 'wallInsulationU', 'W/m²K', 0.5, 80, 0.5)}
+      ${numeric(config, 'solver.kineticScale', 'kineticScale', '×', 0.02, 50, 'any')}
+      ${numeric(config, 'solver.surfaceActivation', 'surfaceActivationScale', '×', 0.5, 1.5, 'any')}
+      ${numeric(config, 'solver.hydrogenInhibition', 'hydrogenInhibitionScale', '×', 0.1, 10, 'any')}
+      ${numeric(config, 'solver.gravity', 'gravity', 'm/s²', 0, 20, 0.01)}
+      ${numeric(config, 'solver.wallU', 'wallInsulationU', 'W/m²K', 0.5, 80, 0.5)}
     </div>
     <div class="study-actions">
-      <label class="checkbox-inline"><input type="checkbox" name="textureDensityCoupling" ${config.textureDensityCoupling ? 'checked' : ''} /> 热解碳织构-密度耦合</label>
+      <label class="checkbox-inline"><input type="checkbox" name="textureDensityCoupling" ${config.textureDensityCoupling ? 'checked' : ''} /> <span data-i18n="solver.textureCoupling">${escapeHtml(t('solver.textureCoupling'))}</span></label>
     </div>
-    <label class="field"><span>微结构传输模型（M3 试算）</span>
+    <label class="field"><span data-i18n="solver.microModelLabel">${escapeHtml(t('solver.microModelLabel'))}</span>
       <select id="microstructure-model" name="microstructureModel">${microstructureModelOptions(config.microstructureModel)}</select>
     </label>
-    <label class="field"><span>反应动力学模型（M3 试算）</span>
+    <label class="field"><span data-i18n="solver.kineticsModelLabel">${escapeHtml(t('solver.kineticsModelLabel'))}</span>
       <select id="kinetics-model" name="kineticsModel">${kineticsModelOptions(config.kineticsModel)}</select>
     </label>
-    <p class="field-hint" id="m3-physics-hint">M3 微结构与动力学试算仅支持 Python FVM 双向耦合，不计入 CVI-7/1 固定验收；其中动力学试算仅支持内置甲烷机理，并与下方旧版「乙烯表面反应（氢气双位点）」互斥（切换时自动复位）。微结构非 legacy 时，「纤维取向张量」在 Python FVM 中驱动方向性扩散与渗透张量。</p>
-    <label class="field"><span>乙烯表面反应</span>
+    <p class="field-hint" id="m3-physics-hint" data-i18n="solver.m3Hint">${escapeHtml(t('solver.m3Hint'))}</p>
+    <label class="field"><span data-i18n="solver.ethyleneSurfaceLabel">${escapeHtml(t('solver.ethyleneSurfaceLabel'))}</span>
       <select name="hydrogenSiteSaturation">${siteModelOptions(config.hydrogenSiteSaturation)}</select>
     </label>
-    <p class="field-hint">两种试算仅支持内置甲烷机理，不叠加织构耦合，且与 M3 动力学试算互斥。局部模型也计入反应生成的氢气。文献数据参与开发，未经独立验证。</p>
-    ${select(config, 'FVM 辐射模式', 'radiationMode', [['default', '随求解维度自动'], ['surface', '面对面辐射 (3D)']])}
+    <p class="field-hint" data-i18n="solver.siteModelHint">${escapeHtml(t('solver.siteModelHint'))}</p>
+    ${select(config, 'solver.fvmRadiation', 'radiationMode', [['default', 'solver.fvmRadiation.default'], ['surface', 'solver.fvmRadiation.surface']])}
     <input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/><input type="hidden" name="kineticScaleModelVersion" value="${config.kineticScaleModelVersion}"/>`;
 
-  return `${core}${speciesConvergence}${advancedBlock('生产级 3D / OpenFOAM 参数', production, 'MPI / DOM / 张量 / 力学')}${advancedBlock('动力学标定、浮力与辐射', physics, '标定系数 / M3 试算 / 3D 辐射')}`;
+  return `${core}${speciesConvergence}${advancedBlock('solver.prodBlock', production, 'solver.prodBlockHint')}${advancedBlock('solver.physicsBlock', physics, 'solver.physicsBlockHint')}`;
 }
 
 // Follow main.ts's selection even when a shortcut or a change in field
@@ -440,39 +478,45 @@ function bindWorkbenchControls(): void {
 }
 
 export function renderApp(config: Config): void {
+  const locale = getLocale();
   element('#app').innerHTML = `
-    <main class="workbench results-collapsed" aria-label="碳毡增密多物理场实验室">
+    <main class="workbench results-collapsed" data-i18n-aria="app.workbenchAria" aria-label="${escapeHtml(t('app.workbenchAria'))}">
       <header class="topbar">
         <div class="brand">
           <span class="brand-mark">${icon('cube')}</span>
-          <strong>CVI Lab <span class="brand-title">碳毡增密实验室</span></strong>
-          <span id="engine-badge" class="engine-badge" role="status">检测后端...</span>
+          <strong>CVI Lab <span class="brand-title" data-i18n="app.brandTitle">${escapeHtml(t('app.brandTitle'))}</span></strong>
+          <span id="engine-badge" class="engine-badge" role="status">${escapeHtml(t('app.engineChecking'))}</span>
         </div>
         <div class="top-actions">
-          <button class="button" id="toggle-settings" type="button" aria-controls="settings-panel" aria-expanded="true">${icon('settings')}<span>工况</span></button>
-          <button class="button" id="toggle-results" type="button" aria-controls="results-panel" aria-expanded="false">${icon('chart')}<span>结果</span></button>
-          <button class="button" id="open-jobs" type="button" title="查看后台仿真任务与历史结果">${icon('jobs')}<span>任务</span><span id="jobs-badge" class="jobs-badge" hidden>0</span></button>
+          <button class="button" id="toggle-settings" type="button" aria-controls="settings-panel" aria-expanded="true">${icon('settings')}<span data-i18n="topbar.settings">${escapeHtml(t('topbar.settings'))}</span></button>
+          <button class="button" id="toggle-results" type="button" aria-controls="results-panel" aria-expanded="false">${icon('chart')}<span data-i18n="topbar.results">${escapeHtml(t('topbar.results'))}</span></button>
+          <button class="button" id="open-jobs" type="button" data-i18n-title="topbar.jobsTitle" title="${escapeHtml(t('topbar.jobsTitle'))}">${icon('jobs')}<span data-i18n="topbar.jobs">${escapeHtml(t('topbar.jobs'))}</span><span id="jobs-badge" class="jobs-badge" hidden>0</span></button>
           <div id="auth-slot" class="auth-slot"></div>
-          <button class="icon-button" id="model-info" type="button" aria-label="机理说明" title="多物理场耦合方程说明">${icon('info')}</button>
+          <button class="button lang-toggle" id="toggle-locale" type="button" data-i18n-aria="topbar.langAria" data-i18n-title="topbar.langTitle" aria-label="${escapeHtml(t('topbar.langAria'))}" title="${escapeHtml(t('topbar.langTitle'))}">
+            <span class="lang-opt${locale === 'en' ? ' is-current' : ''}" data-lang-opt="en">EN</span>
+            <span class="lang-sep" aria-hidden="true">/</span>
+            <span class="lang-opt${locale === 'zh-CN' ? ' is-current' : ''}" data-lang-opt="zh-CN">中文</span>
+          </button>
+          <button class="icon-button" id="model-info" type="button" data-i18n-aria="topbar.infoAria" data-i18n-title="topbar.infoTitle" aria-label="${escapeHtml(t('topbar.infoAria'))}" title="${escapeHtml(t('topbar.infoTitle'))}">${icon('info')}</button>
         </div>
       </header>
 
       <aside id="settings-panel" class="config-panel sidebar-panel" aria-labelledby="settings-heading">
         <div class="config-header">
           <div class="panel-heading">
-            <div><h2 id="settings-heading">工况配置</h2></div>
+            <div><h2 id="settings-heading" data-i18n="config.heading">${escapeHtml(t('config.heading'))}</h2></div>
             <div class="panel-actions">
-              <button id="import" class="icon-button" type="button" title="导入工况" aria-label="导入工况">${icon('upload')}</button>
-              <button id="export-config" class="icon-button" type="button" title="保存工况" aria-label="保存工况">${icon('download')}</button>
-              <button id="defaults" class="icon-button" type="button" title="恢复默认" aria-label="恢复默认">${icon('reset')}</button>
-              <button id="close-settings" class="icon-button" type="button" title="收起工况" aria-label="收起工况">${icon('close')}</button>
+              <button id="import" class="icon-button" type="button" data-i18n-title="config.import" data-i18n-aria="config.import" title="${escapeHtml(t('config.import'))}" aria-label="${escapeHtml(t('config.import'))}">${icon('upload')}</button>
+              <button id="export-config" class="icon-button" type="button" data-i18n-title="config.export" data-i18n-aria="config.export" title="${escapeHtml(t('config.export'))}" aria-label="${escapeHtml(t('config.export'))}">${icon('download')}</button>
+              <button id="defaults" class="icon-button" type="button" data-i18n-title="config.defaults" data-i18n-aria="config.defaults" title="${escapeHtml(t('config.defaults'))}" aria-label="${escapeHtml(t('config.defaults'))}">${icon('reset')}</button>
+              <button id="close-settings" class="icon-button" type="button" data-i18n-title="config.close" data-i18n-aria="config.close" title="${escapeHtml(t('config.close'))}" aria-label="${escapeHtml(t('config.close'))}">${icon('close')}</button>
             </div>
           </div>
-          <div class="config-tablist" role="tablist" aria-label="工况配置主步骤">
-            <button type="button" role="tab" id="config-tab-process" aria-controls="config-panel-process" aria-selected="true" tabindex="0" data-config-tab="process"><span class="tab-step-num" aria-hidden="true">1</span><span class="tab-step-label">工艺</span></button>
-            <button type="button" role="tab" id="config-tab-loading" aria-controls="config-panel-loading" aria-selected="false" tabindex="-1" data-config-tab="loading"><span class="tab-step-num" aria-hidden="true">2</span><span class="tab-step-label">装填</span></button>
-            <button type="button" role="tab" id="config-tab-spatial" aria-controls="config-panel-spatial" aria-selected="false" tabindex="-1" data-config-tab="spatial"><span class="tab-step-num" aria-hidden="true">3</span><span class="tab-step-label">布置</span></button>
-            <button type="button" role="tab" id="config-tab-solver" aria-controls="config-panel-solver" aria-selected="false" tabindex="-1" data-config-tab="solver"><span class="tab-step-num" aria-hidden="true">4</span><span class="tab-step-label">求解</span></button>
+          <div class="config-tablist" role="tablist" data-i18n-aria="config.tablistAria" aria-label="${escapeHtml(t('config.tablistAria'))}">
+            <button type="button" role="tab" id="config-tab-process" aria-controls="config-panel-process" aria-selected="true" tabindex="0" data-config-tab="process"><span class="tab-step-num" aria-hidden="true">1</span><span class="tab-step-label" data-i18n="config.tab.process">${escapeHtml(t('config.tab.process'))}</span></button>
+            <button type="button" role="tab" id="config-tab-loading" aria-controls="config-panel-loading" aria-selected="false" tabindex="-1" data-config-tab="loading"><span class="tab-step-num" aria-hidden="true">2</span><span class="tab-step-label" data-i18n="config.tab.loading">${escapeHtml(t('config.tab.loading'))}</span></button>
+            <button type="button" role="tab" id="config-tab-spatial" aria-controls="config-panel-spatial" aria-selected="false" tabindex="-1" data-config-tab="spatial"><span class="tab-step-num" aria-hidden="true">3</span><span class="tab-step-label" data-i18n="config.tab.spatial">${escapeHtml(t('config.tab.spatial'))}</span></button>
+            <button type="button" role="tab" id="config-tab-solver" aria-controls="config-panel-solver" aria-selected="false" tabindex="-1" data-config-tab="solver"><span class="tab-step-num" aria-hidden="true">4</span><span class="tab-step-label" data-i18n="config.tab.solver">${escapeHtml(t('config.tab.solver'))}</span></button>
           </div>
         </div>
         <form id="config-form" class="config-form">
@@ -496,68 +540,68 @@ export function renderApp(config: Config): void {
         </div>
       </aside>
 
-      <section class="viewport-stage" aria-label="三维炉膛工作区">
+      <section class="viewport-stage" data-i18n-aria="viewport.stageAria" aria-label="${escapeHtml(t('viewport.stageAria'))}">
         <div class="viewer-toolbar glass">
-          <div class="view-tabs" role="tablist" aria-label="物理场视图" id="view-tabs">
-            <button type="button" role="tab" data-view="density" class="active" aria-selected="true">密度</button>
-            <button type="button" role="tab" data-view="porosity" aria-selected="false">孔隙</button>
-            <button type="button" role="tab" data-view="temperature" aria-selected="false">热场</button>
-            <button type="button" role="tab" data-view="pressure" aria-selected="false">压强</button>
-            <button type="button" role="tab" data-view="species" aria-selected="false">组分/Φ</button>
-            <button type="button" role="tab" data-view="magnetic" aria-selected="false">电磁</button>
-            <button type="button" role="tab" data-view="flow" aria-selected="false">流场</button>
-            <button type="button" role="tab" data-view="deposition" aria-selected="false" title="Python FVM · 单位毡体积沉积质量速率">沉积</button>
+          <div class="view-tabs" role="tablist" data-i18n-aria="viewport.viewTabsAria" aria-label="${escapeHtml(t('viewport.viewTabsAria'))}" id="view-tabs">
+            <button type="button" role="tab" data-view="density" class="active" aria-selected="true" data-i18n="viewport.view.density" data-i18n-title="viewport.view.densityTitle" title="${escapeHtml(t('viewport.view.densityTitle'))}">${escapeHtml(t('viewport.view.density'))}</button>
+            <button type="button" role="tab" data-view="porosity" aria-selected="false" data-i18n="viewport.view.porosity" data-i18n-title="viewport.view.porosityTitle" title="${escapeHtml(t('viewport.view.porosityTitle'))}">${escapeHtml(t('viewport.view.porosity'))}</button>
+            <button type="button" role="tab" data-view="temperature" aria-selected="false" data-i18n="viewport.view.temperature" data-i18n-title="viewport.view.temperatureTitle" title="${escapeHtml(t('viewport.view.temperatureTitle'))}">${escapeHtml(t('viewport.view.temperature'))}</button>
+            <button type="button" role="tab" data-view="pressure" aria-selected="false" data-i18n="viewport.view.pressure" title="${escapeHtml(t('viewport.view.pressureTitle'))}">${escapeHtml(t('viewport.view.pressure'))}</button>
+            <button type="button" role="tab" data-view="species" aria-selected="false" data-i18n="viewport.view.species" data-i18n-title="viewport.view.speciesTitle" title="${escapeHtml(t('viewport.view.speciesTitle'))}">${escapeHtml(t('viewport.view.species'))}</button>
+            <button type="button" role="tab" data-view="magnetic" aria-selected="false" data-i18n="viewport.view.magnetic" data-i18n-title="viewport.view.magneticTitle" title="${escapeHtml(t('viewport.view.magneticTitle'))}">${escapeHtml(t('viewport.view.magnetic'))}</button>
+            <button type="button" role="tab" data-view="flow" aria-selected="false" data-i18n="viewport.view.flow" data-i18n-title="viewport.view.flowTitle" title="${escapeHtml(t('viewport.view.flowTitle'))}">${escapeHtml(t('viewport.view.flow'))}</button>
+            <button type="button" role="tab" data-view="deposition" aria-selected="false" data-i18n="viewport.view.deposition" data-i18n-title="viewport.view.depositionTitle" title="${escapeHtml(t('viewport.view.depositionTitle'))}">${escapeHtml(t('viewport.view.deposition'))}</button>
           </div>
-          <div class="viewer-actions" role="group" aria-label="三维视口操作">
-            <button id="open-spatial-editor" class="button spatial-shortcut" type="button" aria-controls="settings-panel">${icon('layers')}<span>炉内布置</span></button>
-            <select id="camera-preset" aria-label="预设工程视角" title="切换工程视角">
-              <option value="iso" selected>等轴</option>
-              <option value="front">正视</option>
-              <option value="top">俯视</option>
-              <option value="side">侧视</option>
+          <div class="viewer-actions" role="group" data-i18n-aria="viewport.actionsAria" aria-label="${escapeHtml(t('viewport.actionsAria'))}">
+            <button id="open-spatial-editor" class="button spatial-shortcut" type="button" aria-controls="settings-panel">${icon('layers')}<span data-i18n="viewport.spatialShortcut">${escapeHtml(t('viewport.spatialShortcut'))}</span></button>
+            <select id="camera-preset" data-i18n-aria="viewport.cameraAria" data-i18n-title="viewport.cameraTitle" aria-label="${escapeHtml(t('viewport.cameraAria'))}" title="${escapeHtml(t('viewport.cameraTitle'))}">
+              <option value="iso" selected data-i18n="viewport.camera.iso">${escapeHtml(t('viewport.camera.iso'))}</option>
+              <option value="front" data-i18n="viewport.camera.front">${escapeHtml(t('viewport.camera.front'))}</option>
+              <option value="top" data-i18n="viewport.camera.top">${escapeHtml(t('viewport.camera.top'))}</option>
+              <option value="side" data-i18n="viewport.camera.side">${escapeHtml(t('viewport.camera.side'))}</option>
             </select>
-            <button id="toggle-copper" class="button compact-toggle is-active" type="button" aria-pressed="true" title="显示/隐藏铜管">${icon('coil')}<span>铜管</span></button>
-            <button id="cutaway" class="icon-button" type="button" aria-label="切换炉膛剖切截面" title="切换炉膛剖切截面 (C)" aria-keyshortcuts="C" aria-pressed="false">${icon('cut')}</button>
-            <button id="reset-camera" class="icon-button" type="button" aria-label="重置视角" title="重置视角 (R)" aria-keyshortcuts="R">${icon('reset')}</button>
-            <button id="snapshot" class="icon-button" type="button" aria-label="导出高清 PNG" title="导出高清 PNG">${icon('download')}</button>
+            <button id="toggle-copper" class="button compact-toggle is-active" type="button" aria-pressed="true" data-i18n-title="viewport.copperTitle" title="${escapeHtml(t('viewport.copperTitle'))}">${icon('coil')}<span data-i18n="viewport.copper">${escapeHtml(t('viewport.copper'))}</span></button>
+            <button id="cutaway" class="icon-button" type="button" data-i18n-aria="viewport.cutawayAria" data-i18n-title="viewport.cutawayTitle" aria-label="${escapeHtml(t('viewport.cutawayAria'))}" title="${escapeHtml(t('viewport.cutawayTitle'))}" aria-keyshortcuts="C" aria-pressed="false">${icon('cut')}</button>
+            <button id="reset-camera" class="icon-button" type="button" data-i18n-aria="viewport.resetCameraAria" data-i18n-title="viewport.resetCameraTitle" aria-label="${escapeHtml(t('viewport.resetCameraAria'))}" title="${escapeHtml(t('viewport.resetCameraTitle'))}" aria-keyshortcuts="R">${icon('reset')}</button>
+            <button id="snapshot" class="icon-button" type="button" data-i18n-aria="viewport.snapshotAria" data-i18n-title="viewport.snapshotTitle" aria-label="${escapeHtml(t('viewport.snapshotAria'))}" title="${escapeHtml(t('viewport.snapshotTitle'))}">${icon('download')}</button>
           </div>
           <details class="scene-options" id="scene-options">
-          <summary>${icon('settings')}<span>显示选项</span></summary>
+          <summary>${icon('settings')}<span data-i18n="viewport.sceneOptions">${escapeHtml(t('viewport.sceneOptions'))}</span></summary>
           <div class="scene-options-content glass" id="scene-subbar">
             <div class="option-group">
-              <span class="option-label">渲染</span>
-              <div class="segmented mini-seg" id="style-tabs" title="切换科学定量云图或炉膛物理写实渲染">
-                <button type="button" data-render-style="scientific" class="active">科学云图</button>
-                <button type="button" data-render-style="realistic">真实炉膛</button>
+              <span class="option-label" data-i18n="viewport.renderLabel">${escapeHtml(t('viewport.renderLabel'))}</span>
+              <div class="segmented mini-seg" id="style-tabs" data-i18n-title="viewport.renderTitle" title="${escapeHtml(t('viewport.renderTitle'))}">
+                <button type="button" data-render-style="scientific" class="active" data-i18n="viewport.renderScientific">${escapeHtml(t('viewport.renderScientific'))}</button>
+                <button type="button" data-render-style="realistic" data-i18n="viewport.renderRealistic">${escapeHtml(t('viewport.renderRealistic'))}</button>
               </div>
             </div>
-            <label class="toolbar-select"><span>色带</span><select id="colormap-select">
+            <label class="toolbar-select"><span data-i18n="viewport.colormap">${escapeHtml(t('viewport.colormap'))}</span><select id="colormap-select">
               <option value="viridis" selected>Viridis</option>
               <option value="turbo">Turbo</option>
               <option value="inferno">Inferno</option>
               <option value="plasma">Plasma</option>
               <option value="magma">Magma</option>
             </select></label>
-            <label class="toolbar-select"><span>切片</span><select id="slice-axis">
-              <option value="none" selected>无切片</option>
-              <option value="xy">XY 纵剖</option>
-              <option value="zy">ZY 侧剖</option>
-              <option value="xz">XZ 横剖</option>
+            <label class="toolbar-select"><span data-i18n="viewport.slice">${escapeHtml(t('viewport.slice'))}</span><select id="slice-axis">
+              <option value="none" selected data-i18n="viewport.sliceNone">${escapeHtml(t('viewport.sliceNone'))}</option>
+              <option value="xy" data-i18n="viewport.sliceXY">${escapeHtml(t('viewport.sliceXY'))}</option>
+              <option value="zy" data-i18n="viewport.sliceZY">${escapeHtml(t('viewport.sliceZY'))}</option>
+              <option value="xz" data-i18n="viewport.sliceXZ">${escapeHtml(t('viewport.sliceXZ'))}</option>
             </select></label>
-            <label class="toolbar-range"><span>位置</span><input id="slice-offset" type="range" min="-0.9" max="0.9" step="0.05" value="0" hidden title="拖动切片平面位置" /></label>
-            <label class="toolbar-select"><span>叠加显示</span><select id="diagnostic-overlay">
-              <option value="none">无</option>
-              <option value="mesh">求解网格中剖</option>
-              <option value="pore">封孔边界 (ε ≤ 6%)</option>
-              <option value="vectors">速度矢量</option>
+            <label class="toolbar-range"><span data-i18n="viewport.sliceOffset">${escapeHtml(t('viewport.sliceOffset'))}</span><input id="slice-offset" type="range" min="-0.9" max="0.9" step="0.05" value="0" hidden data-i18n-title="viewport.sliceOffsetTitle" title="${escapeHtml(t('viewport.sliceOffsetTitle'))}" /></label>
+            <label class="toolbar-select"><span data-i18n="viewport.overlay">${escapeHtml(t('viewport.overlay'))}</span><select id="diagnostic-overlay">
+              <option value="none" data-i18n="viewport.overlayNone">${escapeHtml(t('viewport.overlayNone'))}</option>
+              <option value="mesh" data-i18n="viewport.overlayMesh">${escapeHtml(t('viewport.overlayMesh'))}</option>
+              <option value="pore" data-i18n="viewport.overlayPore">${escapeHtml(t('viewport.overlayPore'))}</option>
+              <option value="vectors" data-i18n="viewport.overlayVectors">${escapeHtml(t('viewport.overlayVectors'))}</option>
             </select></label>
             <div class="option-group">
-              <span class="option-label">辅助线</span>
-              <button id="toggle-streamlines" class="button compact-toggle is-active" type="button" title="显示/隐藏气流吹扫轨迹与粒子" aria-pressed="true">${icon('wind')}<span>流线</span></button>
-              <button id="toggle-sensors" class="button compact-toggle is-active" type="button" title="显示/隐藏三维热电偶探针" aria-pressed="true">${icon('thermometer')}<span>探针</span></button>
+              <span class="option-label" data-i18n="viewport.guidesLabel">${escapeHtml(t('viewport.guidesLabel'))}</span>
+              <button id="toggle-streamlines" class="button compact-toggle is-active" type="button" data-i18n-title="viewport.streamlinesTitle" title="${escapeHtml(t('viewport.streamlinesTitle'))}" aria-pressed="true">${icon('wind')}<span data-i18n="viewport.streamlines">${escapeHtml(t('viewport.streamlines'))}</span></button>
+              <button id="toggle-sensors" class="button compact-toggle is-active" type="button" data-i18n-title="viewport.sensorsTitle" title="${escapeHtml(t('viewport.sensorsTitle'))}" aria-pressed="true">${icon('thermometer')}<span data-i18n="viewport.sensors">${escapeHtml(t('viewport.sensors'))}</span></button>
             </div>
             <div class="sub-tabs" id="species-subbar" hidden>
-              <button type="button" data-species="c1" class="active">前驱体</button>
+              <button type="button" data-species="c1" class="active" data-i18n="viewport.species.c1">${escapeHtml(t('viewport.species.c1'))}</button>
               <button type="button" data-species="c2">C₂H₄</button>
               <button type="button" data-species="c3">PAH</button>
               <button type="button" data-species="c4">H₂</button>
@@ -565,19 +609,19 @@ export function renderApp(config: Config): void {
               <button type="button" data-species="thiele">Thiele Φ</button>
             </div>
             <div class="sub-tabs" id="em-subbar" hidden>
-              <button type="button" data-em="b" class="active">磁场 |B|</button>
-              <button type="button" data-em="j">电流 |J|</button>
-              <button type="button" data-em="q">焦耳热 Q</button>
+              <button type="button" data-em="b" class="active" data-i18n="viewport.em.b">${escapeHtml(t('viewport.em.b'))}</button>
+              <button type="button" data-em="j" data-i18n="viewport.em.j">${escapeHtml(t('viewport.em.j'))}</button>
+              <button type="button" data-em="q" data-i18n="viewport.em.q">${escapeHtml(t('viewport.em.q'))}</button>
             </div>
           </div>
           </details>
         </div>
 
         <div class="viewport-wrap" id="field-panel" role="tabpanel">
-          <div id="viewport" role="group" aria-label="碳毡化学气相渗透多物理场三维视口" aria-describedby="furnace-dimensions scene-loading legend"></div>
+          <div id="viewport" role="group" data-i18n-aria="viewport.canvasAria" aria-label="${escapeHtml(t('viewport.canvasAria'))}" aria-describedby="furnace-dimensions scene-loading legend"></div>
           <div id="placement-banner" class="placement-banner glass" hidden>
             <span id="placement-instruction" role="status"></span>
-            <button id="cancel-placement" type="button" class="text-button">取消选点</button>
+            <button id="cancel-placement" type="button" class="text-button" data-i18n="viewport.cancelPlacement">${escapeHtml(t('viewport.cancelPlacement'))}</button>
           </div>
           <div class="furnace-label">
             <span id="furnace-dimensions">Ø ${config.diameter} × ${config.height} mm</span>
@@ -588,80 +632,80 @@ export function renderApp(config: Config): void {
 
         <div class="bottom-dock glass">
           <div class="legend" id="legend">
-            <span id="legend-title">体积密度 / g·cm⁻³</span>
+            <span id="legend-title">${escapeHtml(t('viewport.legendDefault'))}</span>
             <div class="color-scale" id="legend-scale"></div>
             <div class="legend-ticks"><span id="legend-min">0.20</span><span id="legend-mid">1.05</span><span id="legend-max">1.90</span></div>
           </div>
           <div class="run-command">
             <div class="run-copy">
-              <span id="calculation-status" role="status">就绪</span>
-              <small class="viewer-hint">拖动旋转 · 滚轮缩放 · R 重置视角</small>
+              <span id="calculation-status" role="status">${escapeHtml(t('main.statusReady'))}</span>
+              <small class="viewer-hint" data-i18n="viewport.hintControls">${escapeHtml(t('viewport.hintControls'))}</small>
             </div>
             <div class="progress-wrap" id="progress-wrap" hidden><div class="progress-fill" id="progress-fill"></div></div>
             <div class="run-actions">
-              <button class="button primary-action" id="run-simulation" type="button" title="运行仿真 (Ctrl / ⌘ + Enter)" aria-keyshortcuts="Control+Enter Meta+Enter">${icon('play')}<span>运行仿真</span></button>
-              <button class="button cancel-action" id="cancel-simulation" type="button" hidden>${icon('stop')}<span>中止</span></button>
+              <button class="button primary-action" id="run-simulation" type="button" data-i18n-title="viewport.runSimTitle" title="${escapeHtml(t('viewport.runSimTitle'))}" aria-keyshortcuts="Control+Enter Meta+Enter">${icon('play')}<span data-i18n="viewport.runSim">${escapeHtml(t('viewport.runSim'))}</span></button>
+              <button class="button cancel-action" id="cancel-simulation" type="button" hidden>${icon('stop')}<span data-i18n="viewport.cancel">${escapeHtml(t('viewport.cancel'))}</span></button>
             </div>
           </div>
           <p id="form-error" class="form-error" role="alert" hidden></p>
           <div class="playback">
-            <button id="play" class="play-button" type="button" aria-label="播放时间演化">${icon('play')}</button>
+            <button id="play" class="play-button" type="button" aria-label="${escapeHtml(t('viewport.playAria'))}">${icon('play')}</button>
             <div class="time-slider">
-              <input id="timeline" aria-label="保温时间轴" aria-describedby="current-time playback-stage" type="range" min="0" max="60" value="0" step="1" />
+              <input id="timeline" data-i18n-aria="viewport.timelineAria" aria-label="${escapeHtml(t('viewport.timelineAria'))}" aria-describedby="current-time playback-stage" type="range" min="0" max="60" value="0" step="1" />
               <div><span>0 h</span><span id="timeline-end">${config.hours} h</span></div>
             </div>
-            <div class="time-readout"><strong id="current-time">0.0</strong><span id="playback-stage">h / 未运行</span></div>
+            <div class="time-readout"><strong id="current-time">0.0</strong><span id="playback-stage">${escapeHtml(t('viewport.stageUnrun'))}</span></div>
           </div>
         </div>
       </section>
 
       <aside id="results-panel" class="results-dock sidebar-panel" aria-labelledby="results-heading" hidden>
         <div class="panel-heading">
-          <div><h2 id="results-heading">结果与诊断</h2><small id="result-meta">等待求解</small></div>
-          <button id="close-results" class="icon-button" type="button" title="收起结果" aria-label="收起结果">${icon('close')}</button>
+          <div><h2 id="results-heading" data-i18n="results.heading">${escapeHtml(t('results.heading'))}</h2><small id="result-meta">${escapeHtml(t('results.metaWaiting'))}</small></div>
+          <button id="close-results" class="icon-button" type="button" data-i18n-title="results.close" data-i18n-aria="results.close" title="${escapeHtml(t('results.close'))}" aria-label="${escapeHtml(t('results.close'))}">${icon('close')}</button>
         </div>
 
-        <section class="metrics" aria-label="当前时刻关键指标">
-          <article class="metric"><span>平均体积密度</span><div><strong id="metric-density">—</strong><small>g/cm³</small></div><p id="density-change"></p></article>
-          <article class="metric"><span>致密均匀性</span><div><strong id="metric-uniformity">—</strong><small>%</small></div></article>
-          <article class="metric"><span>累计沉积碳</span><div><strong id="metric-gain">—</strong><small>g</small></div><p id="mass-description"></p></article>
-          <article class="metric"><span>剩余开孔率</span><div><strong id="metric-porosity">—</strong><small>%</small></div></article>
+        <section class="metrics" data-i18n-aria="results.metricsAria" aria-label="${escapeHtml(t('results.metricsAria'))}">
+          <article class="metric"><span data-i18n="results.metricDensity">${escapeHtml(t('results.metricDensity'))}</span><div><strong id="metric-density">—</strong><small>g/cm³</small></div><p id="density-change"></p></article>
+          <article class="metric"><span data-i18n="results.metricUniformity">${escapeHtml(t('results.metricUniformity'))}</span><div><strong id="metric-uniformity">—</strong><small>%</small></div></article>
+          <article class="metric"><span data-i18n="results.metricGain">${escapeHtml(t('results.metricGain'))}</span><div><strong id="metric-gain">—</strong><small>g</small></div><p id="mass-description"></p></article>
+          <article class="metric"><span data-i18n="results.metricPorosity">${escapeHtml(t('results.metricPorosity'))}</span><div><strong id="metric-porosity">—</strong><small>%</small></div></article>
         </section>
 
         <details class="diagnostics-details" open>
-          <summary>收敛与传输诊断</summary>
+          <summary data-i18n="results.diagSummary">${escapeHtml(t('results.diagSummary'))}</summary>
           <div class="diag-strip" id="diag-strip">
-            <div><span>压降 ΔP</span><strong id="diag-dp">--</strong></div>
-            <div><span>碳利用率</span><strong id="diag-eff">--</strong></div>
-            <div><span>结壳比</span><strong id="diag-crust">--</strong></div>
-            <div><span>均值 Φ</span><strong id="diag-thiele">--</strong></div>
-            <div><span>热场 ΔT</span><strong id="diag-dt">--</strong></div>
-            <div><span>功率</span><strong id="diag-power">--</strong></div>
+            <div><span data-i18n="results.diagDp">${escapeHtml(t('results.diagDp'))}</span><strong id="diag-dp">--</strong></div>
+            <div><span data-i18n="results.diagEff">${escapeHtml(t('results.diagEff'))}</span><strong id="diag-eff">--</strong></div>
+            <div><span data-i18n="results.diagCrust">${escapeHtml(t('results.diagCrust'))}</span><strong id="diag-crust">--</strong></div>
+            <div><span data-i18n="results.diagThiele">${escapeHtml(t('results.diagThiele'))}</span><strong id="diag-thiele">--</strong></div>
+            <div><span data-i18n="results.diagDt">${escapeHtml(t('results.diagDt'))}</span><strong id="diag-dt">--</strong></div>
+            <div><span data-i18n="results.diagPower">${escapeHtml(t('results.diagPower'))}</span><strong id="diag-power">--</strong></div>
           </div>
-          <div id="diag-convergence" class="diag-convergence">等待收敛诊断...</div>
+          <div id="diag-convergence" class="diag-convergence">${escapeHtml(t('results.diagWaiting'))}</div>
         </details>
 
         <div class="results-heading">
-          <div class="result-tabs" role="tablist" aria-label="结果视图" id="result-tabs">
-            <button type="button" role="tab" data-result="trend" class="active" aria-selected="true">演化</button>
-            <button type="button" role="tab" data-result="layers" aria-selected="false">分层</button>
-            <button type="button" role="tab" data-result="profile" aria-selected="false">结壳</button>
-            <button type="button" role="tab" data-result="sensors" aria-selected="false">探针</button>
-            <button type="button" role="tab" data-result="sweep" aria-selected="false">扫描</button>
-            <button type="button" role="tab" data-result="calibration" aria-selected="false">标定</button>
-            <button type="button" role="tab" data-result="compare" aria-selected="false">对比<span id="comparison-count"></span></button>
-            <button type="button" role="tab" data-result="studies" aria-selected="false">可信度</button>
+          <div class="result-tabs" role="tablist" data-i18n-aria="results.tabsAria" aria-label="${escapeHtml(t('results.tabsAria'))}" id="result-tabs">
+            <button type="button" role="tab" data-result="trend" class="active" aria-selected="true" data-i18n="results.tab.trend">${escapeHtml(t('results.tab.trend'))}</button>
+            <button type="button" role="tab" data-result="layers" aria-selected="false" data-i18n="results.tab.layers">${escapeHtml(t('results.tab.layers'))}</button>
+            <button type="button" role="tab" data-result="profile" aria-selected="false" data-i18n="results.tab.profile">${escapeHtml(t('results.tab.profile'))}</button>
+            <button type="button" role="tab" data-result="sensors" aria-selected="false" data-i18n="results.tab.sensors">${escapeHtml(t('results.tab.sensors'))}</button>
+            <button type="button" role="tab" data-result="sweep" aria-selected="false" data-i18n="results.tab.sweep">${escapeHtml(t('results.tab.sweep'))}</button>
+            <button type="button" role="tab" data-result="calibration" aria-selected="false" data-i18n="results.tab.calibration" data-i18n-title="results.tab.calibrationTitle" title="${escapeHtml(t('results.tab.calibrationTitle'))}">${escapeHtml(t('results.tab.calibration'))}</button>
+            <button type="button" role="tab" data-result="compare" aria-selected="false"><span data-i18n="results.tab.compare">${escapeHtml(t('results.tab.compare'))}</span><span id="comparison-count"></span></button>
+            <button type="button" role="tab" data-result="studies" aria-selected="false" data-i18n="results.tab.studies" data-i18n-title="results.tab.studiesTitle" title="${escapeHtml(t('results.tab.studiesTitle'))}">${escapeHtml(t('results.tab.studies'))}</button>
           </div>
         </div>
         <div id="results-content" role="tabpanel" tabindex="0"></div>
-        <div class="export-actions" role="group" aria-label="导出结果">
-          <button id="export-csv" class="text-button" type="button" title="导出 CSV 时间序列">${icon('download')} CSV</button>
-          <button id="export-vtu" class="text-button" type="button" title="导出当前时间的三维场，用于 ParaView">VTU</button>
-          <button id="print-report" class="text-button" type="button" title="通过浏览器打印保存为 PDF">PDF</button>
-          <button id="word-report" class="text-button" type="button" title="导出可编辑的 Word 工程仿真报告">Word</button>
-          <button id="export-report" class="text-button" type="button" title="导出独立 HTML 工程仿真报告">${icon('file')} 报告</button>
+        <div class="export-actions" role="group" data-i18n-aria="results.exportAria" aria-label="${escapeHtml(t('results.exportAria'))}">
+          <button id="export-csv" class="text-button" type="button" data-i18n-title="results.exportCsvTitle" title="${escapeHtml(t('results.exportCsvTitle'))}">${icon('download')} CSV</button>
+          <button id="export-vtu" class="text-button" type="button" data-i18n-title="results.exportVtuTitle" title="${escapeHtml(t('results.exportVtuTitle'))}">VTU</button>
+          <button id="print-report" class="text-button" type="button" data-i18n-title="results.exportPdfTitle" title="${escapeHtml(t('results.exportPdfTitle'))}">PDF</button>
+          <button id="word-report" class="text-button" type="button" data-i18n-title="results.exportWordTitle" title="${escapeHtml(t('results.exportWordTitle'))}">Word</button>
+          <button id="export-report" class="text-button" type="button" data-i18n-title="results.exportReportTitle" title="${escapeHtml(t('results.exportReportTitle'))}">${icon('file')} <span data-i18n="results.exportReport">${escapeHtml(t('results.exportReport'))}</span></button>
         </div>
-        <button id="model-info-footer" class="model-note text-button" type="button">${icon('info')} SI 多物理场双向耦合求解器说明</button>
+        <button id="model-info-footer" class="model-note text-button" type="button">${icon('info')} <span data-i18n="results.modelNote">${escapeHtml(t('results.modelNote'))}</span></button>
       </aside>
     </main>
 
@@ -671,12 +715,12 @@ export function renderApp(config: Config): void {
     <dialog id="jobs-dialog" closedby="any" aria-labelledby="jobs-heading">
       <div class="dialog-heading">
         <div class="jobs-dialog-title">
-          <h1 id="jobs-heading">我的后台任务</h1>
-          <span id="jobs-mode-badge" class="engine-badge">检测中...</span>
+          <h1 id="jobs-heading" data-i18n="jobs.heading">${escapeHtml(t('jobs.heading'))}</h1>
+          <span id="jobs-mode-badge" class="engine-badge">${escapeHtml(t('jobs.checking'))}</span>
         </div>
         <div class="panel-actions">
-          <button id="refresh-jobs" class="text-button" type="button">刷新</button>
-          <button id="close-jobs-dialog" class="icon-button" type="button" aria-label="关闭任务列表">${icon('close')}</button>
+          <button id="refresh-jobs" class="text-button" type="button" data-i18n="jobs.refresh">${escapeHtml(t('jobs.refresh'))}</button>
+          <button id="close-jobs-dialog" class="icon-button" type="button" data-i18n-aria="jobs.closeAria" aria-label="${escapeHtml(t('jobs.closeAria'))}">${icon('close')}</button>
         </div>
       </div>
       <div class="dialog-body jobs-dialog-body">
@@ -686,21 +730,21 @@ export function renderApp(config: Config): void {
 
     <dialog id="info-dialog" closedby="any" aria-labelledby="model-heading">
       <div class="dialog-heading">
-        <h2 id="model-heading">多物理场双向耦合机理与单位体系</h2>
-        <button id="close-dialog" class="icon-button" type="button" aria-label="关闭说明">${icon('close')}</button>
+        <h2 id="model-heading" data-i18n="info.heading">${escapeHtml(t('info.heading'))}</h2>
+        <button id="close-dialog" class="icon-button" type="button" data-i18n-aria="info.closeAria" aria-label="${escapeHtml(t('info.closeAria'))}">${icon('close')}</button>
       </div>
       <div class="dialog-body">
-        <p><strong>CVI Lab</strong> 采用 Python SciPy 有限体积（FVM）后端运行 SI 制双向强耦合仿真，在后端离线时自动回退至本地 WebWorker 精简核。</p>
-        <h3>1. 交错网格流场 (MAC FVM Navier–Stokes–Brinkman)</h3>
-        <p>在 2D-RZ 或 3D 交错网格上求解包含变物性、Kozeny–Carman 渗透率阻尼（横跨 6 个数量级）与 Boussinesq 自然对流的稳态动量与连续性方程，质量守恒残差低于 1%。</p>
-        <h3>2. 传热与 P1 热辐射全隐式耦合</h3>
-        <p>采用 2N×2N 联立牛顿求解能量方程与 P1 辐射传输方程（入射辐射 G），准确刻画高温炭黑气体/碳毡辐射导热与外壁热损。</p>
-        <h3>3. 感应涡流 (Helmholtz) 与直流 E-CVI 焦耳加热</h3>
-        <p>感应模式在外延空气域求解复数矢量磁位方程 ∇ × (μ⁻¹ ∇ × A_θ) + jωσ A_θ = J_coil 得到石墨坩埚与碳毡的趋肤涡流；E-CVI 模式求解 ∇·(σ_eff ∇φ) = 0，呈现典型的“内热外冷”反向温度梯度。</p>
-        <h3>4. 4 组分裂解沉积与微结构演化</h3>
-        <p>求解前驱体（CH₄/C₃H₈）、C₂ 中间体、PAH 芳烃及抑制产物 H₂ 的对流–Bosanquet 有效扩散–反应传输，结合随机重叠圆柱比表面积 S_v(ε) 与闭孔阈值 ε_c=0.06，实时反馈孔隙率与渗透率，输出表面-芯部结壳剖面及 Thiele 模数 Φ。</p>
-        <h3>5. 定量标定边界</h3>
-        <p>表面沉积 Arrhenius 系数是文献启发的名义值，不是普适实验常数。结果面板“标定”页可输入论文/实验增重或密度曲线反演 kineticScale；该单参数只在相近工况窗口内有效，不能替代完整动力学辨识或独立验证。</p>
+        <p data-i18n-html="info.introHtml">${t('info.introHtml')}</p>
+        <h3 data-i18n="info.s1Title">${escapeHtml(t('info.s1Title'))}</h3>
+        <p data-i18n="info.s1Body">${escapeHtml(t('info.s1Body'))}</p>
+        <h3 data-i18n="info.s2Title">${escapeHtml(t('info.s2Title'))}</h3>
+        <p data-i18n="info.s2Body">${escapeHtml(t('info.s2Body'))}</p>
+        <h3 data-i18n="info.s3Title">${escapeHtml(t('info.s3Title'))}</h3>
+        <p data-i18n="info.s3Body">${escapeHtml(t('info.s3Body'))}</p>
+        <h3 data-i18n="info.s4Title">${escapeHtml(t('info.s4Title'))}</h3>
+        <p data-i18n="info.s4Body">${escapeHtml(t('info.s4Body'))}</p>
+        <h3 data-i18n="info.s5Title">${escapeHtml(t('info.s5Title'))}</h3>
+        <p data-i18n="info.s5Body">${escapeHtml(t('info.s5Body'))}</p>
       </div>
     </dialog>`;
   bindWorkbenchControls();
