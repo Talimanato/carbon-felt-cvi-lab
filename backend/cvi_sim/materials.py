@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 import numpy as np
 
 R_GAS = 8.314462618  # J/(mol*K)
@@ -158,6 +158,12 @@ class FeltMicrostructure:
     kappa_axial: Optional[np.ndarray] = None
     kappa_theta: Optional[np.ndarray] = None
     microstructure_model: str = "legacy"
+    # Phase M7-A coupled dual-scale tow + inter-tow macropore fields (None for single-scale models)
+    dual_part: Any = None
+    dual_geom: Optional[dict[str, np.ndarray]] = None
+    d_in_tow_trans: Optional[list[np.ndarray]] = None
+    eps_micro: Optional[np.ndarray] = None
+    eps_macro: Optional[np.ndarray] = None
 
 
 @dataclass(frozen=True)
@@ -190,12 +196,14 @@ _GH5_X, _GH5_W = np.polynomial.hermite.hermgauss(5)
 _GH5_Z = tuple(float(math.sqrt(2.0) * x) for x in _GH5_X)
 _GH5_WEIGHTS = tuple(float(w / math.sqrt(math.pi)) for w in _GH5_W)
 
-_VALID_MICROSTRUCTURE_MODELS = ("legacy", "ts-bosanquet", "rikvold-stell-ts")
+_VALID_MICROSTRUCTURE_MODELS = ("legacy", "ts-bosanquet", "rikvold-stell-ts", "m7-dual-scale-tow")
 M4_P2_CLOSURE_BAND = 0.04
 
 
 def effective_closure_porosity(model: str, fiber_orientation: str = "isotropic") -> float:
     """Return effective pore closure threshold [0..1] consistent with directional percolation."""
+    if model == "m7-dual-scale-tow":
+        return EPS_CLOSED
     if model == "rikvold-stell-ts":
         if fiber_orientation not in _ORIENTATION_TS_MAP:
             raise ValueError(f"Unknown fiber orientation: {fiber_orientation}")
@@ -207,6 +215,8 @@ def effective_closure_porosity(model: str, fiber_orientation: str = "isotropic")
 
 def stefan_percolation_porosity(model: str, fiber_orientation: str = "isotropic") -> float:
     """Return percolation cutoff used by the M4-P1 Stefan-flow Darcy-percolation gate."""
+    if model == "m7-dual-scale-tow":
+        return EPS_CLOSED
     if model != "legacy":
         if fiber_orientation not in _ORIENTATION_TS_MAP:
             raise ValueError(f"Unknown fiber orientation: {fiber_orientation}")
@@ -311,6 +321,16 @@ def felt_surface_area(
     """Return geometric and open-access specific surface area [1/m] for random carbon felt."""
     if model not in _VALID_MICROSTRUCTURE_MODELS:
         raise ValueError(f"Unknown microstructure model: {model}")
+    if model == "m7-dual-scale-tow":
+        from .m7_dual_scale import dual_scale_geometry, dual_scale_initial_partition
+
+        r_fiber_0 = float(np.clip(fiber_radius_m, 1.0e-6, 50.0e-6))
+        part = dual_scale_initial_partition(eps0, fiber_orientation=fiber_orientation, r_fiber_0_m=r_fiber_0)
+        eps_arr = np.asarray(eps, dtype=np.float64)
+        e_mic = np.clip(eps_arr - part.eps_macro0, part.eps_micro_closed, part.eps_micro0)
+        e_mac = np.clip(eps_arr - e_mic, part.eps_macro_closed, part.eps_macro0)
+        geom = dual_scale_geometry(e_mic, e_mac, part, r_fiber_0)
+        return geom["sv_micro_geom"] + geom["sv_macro_geom"], geom["sv_micro_open"] + geom["sv_macro_open"]
     eps_c = np.clip(np.asarray(eps, dtype=np.float64), EPS_CLOSED, 0.96)
     eps0_c = float(np.clip(eps0, EPS_CLOSED + 0.02, 0.96))
     r_fiber_0 = float(np.clip(fiber_radius_m, 2.0e-6, 15.0e-6))
@@ -345,6 +365,25 @@ def felt_microstructure(
     """Compute evolving CVI porous carbon-felt properties from local porosity."""
     if model not in _VALID_MICROSTRUCTURE_MODELS:
         raise ValueError(f"Unknown microstructure model: {model}")
+    if model == "m7-dual-scale-tow":
+        from .m7_dual_scale import dual_scale_initial_partition, felt_microstructure_dual_scale
+
+        r_fiber_0 = float(np.clip(fiber_radius_m, 1.0e-6, 50.0e-6))
+        part = dual_scale_initial_partition(eps0, fiber_orientation=fiber_orientation, r_fiber_0_m=r_fiber_0)
+        eps_arr = np.asarray(eps, dtype=np.float64)
+        e_mic = np.clip(eps_arr - part.eps_macro0, part.eps_micro_closed, part.eps_micro0)
+        e_mac = np.clip(eps_arr - e_mic, part.eps_macro_closed, part.eps_macro0)
+        return felt_microstructure_dual_scale(
+            e_mic,
+            e_mac,
+            part,
+            T_K,
+            gas_props,
+            precursor_gas,
+            fiber_radius_m=r_fiber_0,
+            pore_log_std=pore_log_std,
+            fiber_orientation=fiber_orientation,
+        )
 
     eps_c = np.clip(np.asarray(eps, dtype=np.float64), EPS_CLOSED, 0.96)
     eps0_c = float(np.clip(eps0, EPS_CLOSED + 0.02, 0.96))

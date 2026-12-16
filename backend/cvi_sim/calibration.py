@@ -446,6 +446,8 @@ def simulation_validation_metadata(
         _add_issue("WINDOW_M3_TS_BOSANQUET", "已启用 M3 试算微结构模型 (ts-bosanquet)：采用 Tomadakis–Sotirchos (1993) / Vignoles (2007) Table I 分离 (τ_b, τ_K) Bosanquet 扩散与 Tomadakis–Robertson (2005) 渗透率，不计入固定 CVI-7/1 验收。")
     elif config.microstructureModel == "rikvold-stell-ts":
         _add_issue("WINDOW_M3_RIKVOLD_STELL", "已启用实验性 M3/M4 微结构模型 (rikvold-stell-ts)：采用 Rikvold–Stell (1985) / Coindreau–Vignoles (2005) 解析比表面积、TS/TR 输运与 M4-P2 逾渗一致光滑闭孔（band=0.04）；4 宏步等粗时间步建议配合 substepConservationMode 消除子步碳漂移，不计入固定 CVI-7/1 验收。")
+    elif config.microstructureModel == "m7-dual-scale-tow":
+        _add_issue("WINDOW_M7_DUAL_SCALE_TOW", "已启用 M7 双尺度纤维束-束间大孔微结构模型 (m7-dual-scale-tow / D3_cmt_cc2_ec06)：基于 Coindreau–Vignoles (2005) 与 Vignoles (2007) 同步辐射 CMT 零拟合参数显式追踪束内微孔与束间大孔，不计入固定 CVI-7/1 验收。")
     if config.microstructureModel != "legacy" and config.fiberOrientation != "isotropic":
         _add_issue(
             "WINDOW_M3_FIBER_ORIENTATION",
@@ -460,6 +462,8 @@ def simulation_validation_metadata(
         _add_issue("WINDOW_M6_PROPANE_PATHWAY", "已启用 M6 丙烷原子守恒动力学模型 (m6-propane-pathway)：采用 CRECK C1–C3 高温均相裂解表、显式 C₂H₂ 芳构化路径及竞争单活性位点 LH 氢抑制，仅适用于丙烷气源，不计入固定 CVI-7/1 验收。")
     elif config.kineticsModel == "m6-high-t-soot":
         _add_issue("WINDOW_M6_HIGH_T_SOOT", "已启用 M6 高温/低压甲烷与烟炱动力学模型 (m6-high-t-soot)：采用等温 Cantera GRI-3.0 查表、CRECK 位点饱和与 Hertz–Knudsen 碰撞上限，以及 Leung–Lindstedt–Jones + LH 碳守恒烟炱气溶胶沉降通道，不计入固定 CVI-7/1 验收。")
+    elif config.kineticsModel == "m7-high-t-pah-soot":
+        _add_issue("WINDOW_M7_HIGH_T_PAH_SOOT", "已启用 M7 高温多环芳烃与炭黑动力学模型 (m7-high-t-pah-soot / P6-pure-pah)：基于 CRECK CVICVD_2210 静态查表显式追踪芘代理重芳烃 (C₁₆H₁₀)、纯 PAH 二聚成核及碳氢双守恒烟炱生长，不计入固定 CVI-7/1 验收。")
     if config.wallReactionMode == "graphite-wall":
         _add_issue("WINDOW_M6_GRAPHITE_WALL", "已启用 M6 热石墨炉壁非均相反应 (wallReactionMode=graphite-wall)：仅依据 FVM 边界几何面积引入光滑石墨壁面活化与热解碳壁面沉积竞争，不计入固定 CVI-7/1 验收。")
     if config.thermalBoundaryMode != "legacy":

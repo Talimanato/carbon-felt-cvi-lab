@@ -502,13 +502,13 @@ def test_m6_conditional_bounds_wall_validators_and_cache_isolation(tmp_path):
 def test_m6_bilingual_api_zero_cjk_in_en_and_zh_labels():
     client = TestClient(app)
 
-    # 1) Blind catalog: 8 frozen presets, 0 CJK in en, CJK labels in zh-CN
+    # 1) Blind catalog: >=8 frozen presets (including M6), 0 CJK in en, CJK labels in zh-CN
     cat_en = client.get("/api/validation/blind-catalog", headers={"Accept-Language": "en"})
     assert cat_en.status_code == 200
     body_cat_en = cat_en.json()
     _assert_no_cjk(body_cat_en, context="GET /api/validation/blind-catalog en")
     preset_ids = {p["id"] for p in body_cat_en["frozenModelPresets"]}
-    assert len(preset_ids) == 8
+    assert len(preset_ids) >= 8
     assert {"m6-propane-pathway", "m6-high-t-soot", "m6-high-t-soot-wall"}.issubset(preset_ids)
 
     cat_zh = client.get("/api/validation/blind-catalog", headers={"Accept-Language": "zh-CN"})

@@ -165,10 +165,15 @@ def compute_soot_risk(
     soot_yield_pct: float | None = None,
     soot_flux_mol_s: float | None = None,
     peak_soot_area_m_inv: float | None = None,
+    c_heavy_pah: np.ndarray | None = None,
+    outlet_pah_ppm: float | None = None,
+    peak_pah_mol_m3: float | None = None,
 ) -> dict[str, Any]:
     """Estimate gas-phase soot / tar nucleation risk (0..1) from T, P, PAH concentration, and residence time."""
     t_k = np.asarray(temperature_k, dtype=np.float64)
     c_pah = np.maximum(0.0, np.asarray(c_pah_mol_m3, dtype=np.float64))
+    if c_heavy_pah is not None:
+        c_pah = c_pah + np.maximum(0.0, np.asarray(c_heavy_pah, dtype=np.float64))
     spd = np.maximum(1e-4, np.asarray(speed_m_s, dtype=np.float64))
     mask = np.asarray(gas_mask, dtype=bool)
 
@@ -184,6 +189,9 @@ def compute_soot_risk(
             out["sootYieldPct"] = round(float(soot_yield_pct or 0.0), 4)
             out["sootFluxMolS"] = float(soot_flux_mol_s or 0.0)
             out["peakSootAreaMInv"] = round(float(peak_soot_area_m_inv or 0.0), 4)
+        if outlet_pah_ppm is not None:
+            out["outletPahPpm"] = round(float(outlet_pah_ppm), 4)
+            out["peakPahMolM3"] = float(peak_pah_mol_m3 or 0.0)
         return out
 
     # Thermal onset above ~1080 C (1353 K), pressure factor above 15 kPa, residence time > 5 s
@@ -252,4 +260,7 @@ def compute_soot_risk(
         out["sootYieldPct"] = round(float(soot_yield_pct or 0.0), 4)
         out["sootFluxMolS"] = float(soot_flux_mol_s or 0.0)
         out["peakSootAreaMInv"] = round(float(peak_soot_area_m_inv or 0.0), 4)
+    if outlet_pah_ppm is not None:
+        out["outletPahPpm"] = round(float(outlet_pah_ppm), 4)
+        out["peakPahMolM3"] = float(peak_pah_mol_m3 or 0.0)
     return out

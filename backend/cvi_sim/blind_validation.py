@@ -19,8 +19,9 @@ from typing import Any, Literal, Optional
 import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
-from .config import ArrangementObject, Config
+from .config import HIGH_T_METHANE_KINETICS_MODELS, ArrangementObject, Config
 from .geometry import build_axisymmetric_grid
+from .m7_pah_kinetics import is_m7_pah_kinetics, m7_pyrene_diffusivity
 from .materials import (
     P_STD_PA,
     RHO_PYC,
@@ -101,6 +102,38 @@ FROZEN_BLIND_MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Frozen TS-Bosanquet + M6 High-T Soot + Graphite Wall (M1 adaptive)",
         "microstructureModel": "ts-bosanquet",
         "kineticsModel": "m6-high-t-soot",
+        "wallReactionMode": "graphite-wall",
+        "supportedGases": ["methane"],
+    },
+    "m7-dual-scale-propane": {
+        "id": "m7-dual-scale-propane",
+        "label": "Frozen M7 Dual-Scale Tow + M6 Propane Pathway (M1 adaptive)",
+        "microstructureModel": "m7-dual-scale-tow",
+        "kineticsModel": "m6-propane-pathway",
+        "wallReactionMode": "off",
+        "supportedGases": ["propane"],
+    },
+    "m7-dual-scale-methane": {
+        "id": "m7-dual-scale-methane",
+        "label": "Frozen M7 Dual-Scale Tow + M3 LH-Pathway F4 (M1 adaptive)",
+        "microstructureModel": "m7-dual-scale-tow",
+        "kineticsModel": "m3-lh-pathway",
+        "wallReactionMode": "off",
+        "supportedGases": ["methane"],
+    },
+    "m7-high-t-pah-soot": {
+        "id": "m7-high-t-pah-soot",
+        "label": "Frozen TS-Bosanquet + M7 High-T PAH Soot (M1 adaptive)",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "m7-high-t-pah-soot",
+        "wallReactionMode": "off",
+        "supportedGases": ["methane"],
+    },
+    "m7-high-t-pah-soot-wall": {
+        "id": "m7-high-t-pah-soot-wall",
+        "label": "Frozen TS-Bosanquet + M7 High-T PAH Soot + Graphite Wall (M1 adaptive)",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "m7-high-t-pah-soot",
         "wallReactionMode": "graphite-wall",
         "supportedGases": ["methane"],
     },
@@ -719,7 +752,7 @@ EXCLUDED_BLIND_CANDIDATES: list[dict[str, str]] = [
 
 class BlindValidationRequest(BaseModel):
     datasetIds: Optional[list[str]] = Field(default=None, max_length=24)
-    modelPresets: Optional[list[str]] = Field(default=None, max_length=12)
+    modelPresets: Optional[list[str]] = Field(default=None, max_length=16)
     grid: BlindGridResolution = "standard"
     locale: Optional[Literal["en", "zh-CN"]] = None
 
@@ -742,6 +775,21 @@ def _slm_for_residence_time(vol_free_m3: float, tau_s: float, p_pa: float, t_k: 
     q_hot_m3_s = vol_free_m3 / tau_s
     q_std_m3_s = q_hot_m3_s * (T_STD_K / t_k) * (p_pa / P_STD_PA)
     return q_std_m3_s / SLM_TO_STD_M3_S
+
+
+def _extract_stage_slice_field(
+    result: dict[str, Any], field_key: str, stage_idx: int = -1
+) -> Optional[np.ndarray]:
+    sec = result.get("slice2d") or {}
+    stages = sec.get("stages") or []
+    if not stages:
+        return None
+    stage = stages[stage_idx]
+    encoded = stage.get(field_key)
+    if not encoded:
+        return None
+    nx, ny = int(sec["nx"]), int(sec["ny"])
+    return np.frombuffer(base64.b64decode(encoded), dtype=np.float32).reshape(ny, nx)
 
 
 def _extract_stage_density_grid(result: dict[str, Any], stage_idx: int = -1) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -826,17 +874,27 @@ def _max_finite(values: list[float | None]) -> float | None:
 
 def _make_skipped_preset_row(preset: dict[str, Any], dataset_gas: str) -> dict[str, Any]:
     wall_mode = preset.get("wallReactionMode", "off")
+    pid = str(preset["id"])
+    km = str(preset["kineticsModel"])
     if dataset_gas == "methane" and "methane" not in preset.get("supportedGases", []):
         skip_code = "PRESET_PROPANE_ONLY"
+        prefix = "M7 dual-scale propane preset" if pid.startswith("m7-") else "M6 propane kinetics preset"
         skip_reason = (
-            f"M6 propane kinetics preset '{preset['id']}' ({preset['kineticsModel']}) supports propane (C3H8) only; "
+            f"{prefix} '{pid}' ({km}) supports propane (C3H8) only; "
             f"skipped automatically on {dataset_gas} dataset."
         )
     else:
         skip_code = "PRESET_METHANE_ONLY"
-        prefix = "M6 methane kinetics preset" if str(preset["kineticsModel"]).startswith("m6-") else "M3 kinetics preset"
+        if km == "m7-high-t-pah-soot":
+            prefix = "M7 heavy-PAH soot preset"
+        elif pid.startswith("m7-"):
+            prefix = "M7 dual-scale methane preset"
+        elif km.startswith("m6-"):
+            prefix = "M6 methane kinetics preset"
+        else:
+            prefix = "M3 kinetics preset"
         skip_reason = (
-            f"{prefix} '{preset['id']}' ({preset['kineticsModel']}) supports methane (CH4) only; "
+            f"{prefix} '{pid}' ({km}) supports methane (CH4) only; "
             f"skipped automatically on {dataset_gas} dataset."
         )
     return {
@@ -1425,6 +1483,12 @@ def _eval_vignoles2012(
         border_errs_sv: list[float] = []
         center_errs_sv: list[float] = []
         foam_errs_cyl: list[float] = []
+        border_errs_macro: list[float] = []
+        center_errs_macro: list[float] = []
+        grad_errs_macro: list[float] = []
+        pos_grad_macro_count = 0
+        foam_errs_macro: list[float] = []
+        has_dual_macro = False
         c_imbs: list[float | None] = []
 
         for r in _VIGNOLES2012_RUNS:
@@ -1499,6 +1563,29 @@ def _eval_vignoles2012(
             c_exp = float(r["centerThicknessUm"])
             b_err = (d_border_cyl - b_exp) / b_exp * 100.0
             c_err = (d_center_cyl - c_exp) / c_exp * 100.0
+
+            dual_diag = res["diagnostics"].get("dualScale")
+            delta_macro_grid = _extract_stage_slice_field(res, "deltaMacroUm", -1) if dual_diag is not None else None
+            d_border_macro: Optional[float] = None
+            d_center_macro: Optional[float] = None
+            b_err_macro: Optional[float] = None
+            c_err_macro: Optional[float] = None
+            if dual_diag is not None and delta_macro_grid is not None:
+                has_dual_macro = True
+                mean_dm = float(dual_diag.get("meanMacroCoatingUm") or 0.0)
+                d_border_macro = float(np.mean(delta_macro_grid[m_all_border])) if np.any(m_all_border) else mean_dm
+                d_center_macro = float(np.mean(delta_macro_grid[m_center])) if np.any(m_center) else mean_dm
+                b_err_macro = (d_border_macro - b_exp) / b_exp * 100.0
+                c_err_macro = (d_center_macro - c_exp) / c_exp * 100.0
+                if is_foam:
+                    foam_errs_macro.append(abs(b_err_macro))
+                else:
+                    border_errs_macro.append(abs(b_err_macro))
+                    center_errs_macro.append(abs(c_err_macro))
+                    grad_errs_macro.append(abs((d_border_macro - d_center_macro) - (b_exp - c_exp)))
+                    if (d_border_macro - d_center_macro) > 0.0:
+                        pos_grad_macro_count += 1
+
             if is_foam:
                 foam_errs_cyl.append(abs(b_err))
             else:
@@ -1512,7 +1599,7 @@ def _eval_vignoles2012(
             failed_steps = int(sc.get("failedSteps", 0))
             c_imb = na.get("carbonImbalancePct")
             c_imbs.append(c_imb)
-            case_rows.append({
+            row_entry: dict[str, Any] = {
                 "caseId": r["id"],
                 "type": r["type"],
                 "T_C": r["T_C"],
@@ -1536,14 +1623,28 @@ def _eval_vignoles2012(
                 "failedSteps": failed_steps,
                 "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
-            })
+            }
+            if d_border_macro is not None and d_center_macro is not None and b_err_macro is not None and c_err_macro is not None:
+                row_entry["borderPredMacroUm"] = round(d_border_macro, 3)
+                row_entry["centerPredMacroUm"] = round(d_center_macro, 3)
+                row_entry["borderRelErrMacroPct"] = round(b_err_macro, 2)
+                row_entry["centerRelErrMacroPct"] = round(c_err_macro, 2)
+                row_entry["predGradMacroUm"] = round(d_border_macro - d_center_macro, 3)
+                row_entry["dualScale"] = dual_diag
+            case_rows.append(row_entry)
+            if d_border_macro is not None and d_center_macro is not None and b_err_macro is not None and c_err_macro is not None:
+                pred_str = f"{d_border_macro:.2f} / {d_center_macro:.2f} µm (δ_macro; Cyl {d_border_cyl:.2f}/{d_center_cyl:.2f})"
+                err_str = f"{b_err_macro:+.1f}% / {c_err_macro:+.1f}% (δ_macro)"
+            else:
+                pred_str = f"{d_border_cyl:.2f} / {d_center_cyl:.2f} µm (Sv {d_border_sv:.2f}/{d_center_sv:.2f})"
+                err_str = f"{b_err:+.1f}% / {c_err:+.1f}%"
             display_cases.append({
                 "caseId": r["id"],
                 "condition": f"{r['T_C']:.0f} °C, {r['P_kPa']:g} kPa, τ={r['tau_s']:g} s, {r['hours']:.1f} h ({'Foam' if is_foam else '2.5D'})",
                 "metricLabel": "Border / Center PyC",
                 "observed": f"{b_exp:.1f} / {c_exp:.1f} µm",
-                "predicted": f"{d_border_cyl:.2f} / {d_center_cyl:.2f} µm (Sv {d_border_sv:.2f}/{d_center_sv:.2f})",
-                "error": f"{b_err:+.1f}% / {c_err:+.1f}%",
+                "predicted": pred_str,
+                "error": err_str,
                 "failedSteps": failed_steps,
                 "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
@@ -1557,7 +1658,13 @@ def _eval_vignoles2012(
         foam_mape = round(float(np.mean(foam_errs_cyl)), 2) if foam_errs_cyl else None
         total_failed = sum(r["failedSteps"] for r in case_rows)
         total_elapsed = round(sum(r["elapsedSec"] for r in case_rows), 3)
-        model_summaries.append({
+        primary_metrics_v = [
+            {"key": "borderMapeCyl", "label": "5-Preform Border MAPE (δ_cyl)", "value": b_mape_cyl, "unit": "%"},
+            {"key": "centerMapeCyl", "label": "5-Preform Center MAPE (δ_cyl)", "value": c_mape_cyl, "unit": "%"},
+            {"key": "borderMapeSv", "label": "5-Preform Border MAPE (δ_Sv)", "value": b_mape_sv, "unit": "%"},
+            {"key": "foamMapeCyl", "label": "2-Foam Stress MAPE (δ_cyl)", "value": foam_mape if foam_mape is not None else "—", "unit": "%"},
+        ]
+        summary_entry: dict[str, Any] = {
             "modelPreset": preset["id"],
             "microstructureModel": micro_model,
             "kineticsModel": preset["kineticsModel"],
@@ -1572,18 +1679,29 @@ def _eval_vignoles2012(
             "foam2MapeCylPct": foam_mape,
             "cases": case_rows,
             "displaySummary": {
-                "primaryMetrics": [
-                    {"key": "borderMapeCyl", "label": "5-Preform Border MAPE (δ_cyl)", "value": b_mape_cyl, "unit": "%"},
-                    {"key": "centerMapeCyl", "label": "5-Preform Center MAPE (δ_cyl)", "value": c_mape_cyl, "unit": "%"},
-                    {"key": "borderMapeSv", "label": "5-Preform Border MAPE (δ_Sv)", "value": b_mape_sv, "unit": "%"},
-                    {"key": "foamMapeCyl", "label": "2-Foam Stress MAPE (δ_cyl)", "value": foam_mape if foam_mape is not None else "—", "unit": "%"},
-                ],
+                "primaryMetrics": primary_metrics_v,
                 "failedSteps": total_failed,
                 "maxCarbonImbalancePct": _max_finite(c_imbs),
                 "elapsedSec": total_elapsed,
             },
             "displayCases": display_cases,
-        })
+        }
+        if has_dual_macro and border_errs_macro and center_errs_macro:
+            b_mape_mac = round(float(np.mean(border_errs_macro)), 2)
+            c_mape_mac = round(float(np.mean(center_errs_macro)), 2)
+            grad_mae_mac = round(float(np.mean(grad_errs_macro)), 3)
+            foam_mape_mac = round(float(np.mean(foam_errs_macro)), 2) if foam_errs_macro else None
+            summary_entry["fibrous5BorderMapeMacroPct"] = b_mape_mac
+            summary_entry["fibrous5CenterMapeMacroPct"] = c_mape_mac
+            summary_entry["fibrous5GradMaeMacroUm"] = grad_mae_mac
+            summary_entry["fibrous5PosGradSignMacro"] = f"{pos_grad_macro_count}/{len(border_errs_macro)}"
+            summary_entry["foam2MapeMacroPct"] = foam_mape_mac
+            summary_entry["displaySummary"]["primaryMetrics"] = [
+                {"key": "borderMapeMacro", "label": "5-Preform Border MAPE (δ_macro)", "value": b_mape_mac, "unit": "%"},
+                {"key": "centerMapeMacro", "label": "5-Preform Center MAPE (δ_macro)", "value": c_mape_mac, "unit": "%"},
+                *primary_metrics_v,
+            ]
+        model_summaries.append(summary_entry)
     return {
         "sourceId": "vignoles2012-lcts-propane",
         "split": "blind",
@@ -1874,7 +1992,7 @@ def _eval_sohda1997(
             t_c = float(cdata["T_C"])
             p_kpa = float(cdata["P_kPa"])
             t0 = time.perf_counter()
-            if kin_id == "m6-high-t-soot":
+            if kin_id in HIGH_T_METHANE_KINETICS_MODELS:
                 cfg = Config(
                     diameter=d_tube, height=h_tube, layout="single", layers=1, thickness=20.0, gap=5.0,
                     initialDensity=0.20, fiberDensity=1.80, fiberRadiusUm=rf_um,
@@ -1927,13 +2045,21 @@ def _eval_sohda1997(
             zero_mask = np.zeros((ny, nr), dtype=bool)
             kin = _reaction_rates(cfg, T_K, micro, j_zero, porous_mask=zero_mask)
             ones_p = np.ones((ny, nr), dtype=np.float64)
-            terms = _surface_terms(cfg, micro, ones_p, zero_mask, 0.01, sp_res.c1, sp_res.c2, sp_res.c3, sp_res.c4, sp_res.c5, kin)
+            is_m7_pah_run = is_m7_pah_kinetics(kin_id)
+            d_eff6_r_wall = m7_pyrene_diffusivity(cfg, micro, T_K)[1] if is_m7_pah_run else None
+            terms = _surface_terms(
+                cfg, micro, ones_p, zero_mask, 0.01,
+                sp_res.c1, sp_res.c2, sp_res.c3, sp_res.c4, sp_res.c5, kin,
+                d_eff6_r=d_eff6_r_wall,
+            )
             r_flux_mol_m2_s = (
                 terms["base1"] * 1.0 * kin["k_s1"] * sp_res.c1
                 + terms["base2"] * 2.0 * kin["k_s2"] * sp_res.c2
                 + terms["base5"] * 2.0 * kin["k_s5"] * sp_res.c5
                 + terms["base3"] * 6.0 * kin["k_s3"] * sp_res.c3
             )
+            if sp_res.c6 is not None and "k_s6" in kin:
+                r_flux_mol_m2_s = r_flux_mol_m2_s + terms["base3"] * 16.0 * kin["k_s6"] * sp_res.c6
             v_um_h = r_flux_mol_m2_s[:, wall_col] * (M_CARBON / RHO_PYC) * 3600.0 * 1.0e6
 
             exp_y = np.array([p[0] for p in cdata["pts"]], dtype=np.float64)
@@ -1944,7 +2070,7 @@ def _eval_sohda1997(
             all_errs.extend((pred_v - exp_v).tolist())
             conv = sp_res.convergence or {}
             failed = 0 if conv.get("converged", False) else 1
-            cond_rows.append({
+            cond_entry: dict[str, Any] = {
                 "caseId": cond_id,
                 "subBenchmark": "3A-axial-profile",
                 "T_C": t_c,
@@ -1961,7 +2087,12 @@ def _eval_sohda1997(
                 "failedSteps": failed,
                 "carbonImbalancePct": sp_res.instantaneous_carbon_imbalance_pct,
                 "elapsedSec": round(elapsed, 3),
-            })
+            }
+            if is_m7_pah_run:
+                cond_entry["outletPahPpm"] = round(float(sp_res.outlet_pah_ppm), 4)
+                cond_entry["peakPahMolM3"] = float(sp_res.peak_pah_mol_m3)
+                cond_entry["hImbalancePct"] = sp_res.h_imbalance_pct
+            cond_rows.append(cond_entry)
 
         # 3C exhaust MS speciation checkpoints at 1300 C, 20 Torr
         spec_rows: list[dict[str, Any]] = []
@@ -2005,9 +2136,10 @@ def _eval_sohda1997(
             c3_o = float(np.mean(sp_res.c3[-1, out_m]))
             c4_o = float(np.mean(sp_res.c4[-1, out_m]))
             c5_o = float(np.mean(sp_res.c5[-1, out_m]))
-            c_tot = max(c1_o + c2_o + c3_o + c4_o + c5_o, 1.0e-12)
+            c6_o = float(np.mean(sp_res.c6[-1, out_m])) if sp_res.c6 is not None else 0.0
+            c_tot = max(c1_o + c2_o + c3_o + c4_o + c5_o + c6_o, 1.0e-12)
             x_ch4, x_c2h2, x_c6h6 = c1_o / c_tot, c5_o / c_tot, c3_o / c_tot
-            spec_rows.append({
+            spec_entry: dict[str, Any] = {
                 "tau_s": tau_s,
                 "flowSlm": round(flow_slm, 4),
                 "expCH4": pt["CH4"],
@@ -2020,7 +2152,10 @@ def _eval_sohda1997(
                 "predRatioC6H6OverC2H2": round(x_c6h6 / max(x_c2h2, 1.0e-12), 5),
                 "sootCarbonLossPct": round(float(sp_res.soot_carbon_loss_pct), 4),
                 "wallDepositionPct": round(float(sp_res.wall_deposition_pct), 4),
-            })
+            }
+            if sp_res.c6 is not None:
+                spec_entry["predHeavyPahPpm"] = round(c6_o / c_tot * 1.0e6, 3)
+            spec_rows.append(spec_entry)
 
         out = {
             "all45PtsRmseUmH": round(float(np.sqrt(np.mean(np.square(all_errs)))), 3),
@@ -2047,12 +2182,16 @@ def _eval_sohda1997(
         c_imbs: list[float | None] = []
         soot_losses: list[float] = []
         wall_deps: list[float] = []
+        pah_ppms: list[float] = []
+        is_m7_pah_preset = is_m7_pah_kinetics(preset["kineticsModel"])
 
         # Append 3A axial profile cases first
         for ac in axial_bundle["conditions"]:
             c_imbs.append(ac["carbonImbalancePct"])
             soot_losses.append(float(ac.get("sootCarbonLossPct", 0.0)))
             wall_deps.append(float(ac.get("wallDepositionPct", 0.0)))
+            if is_m7_pah_preset:
+                pah_ppms.append(float(ac.get("outletPahPpm", 0.0)))
             display_cases.append({
                 "caseId": ac["caseId"],
                 "condition": f"{ac['T_C']:.0f} °C, {ac['P_torr']:.0f} Torr, 0.27 SLM CH4 ({ac['nPts']} axial pts)",
@@ -2074,7 +2213,7 @@ def _eval_sohda1997(
             t_c = float(c["T_C"])
             hrs = float(c["hours"])
             t0 = time.perf_counter()
-            if preset["kineticsModel"] == "m6-high-t-soot":
+            if preset["kineticsModel"] in HIGH_T_METHANE_KINETICS_MODELS:
                 base_cfg = Config(
                     diameter=d_tube, height=h_tube, layout="single", layers=1, thickness=15.0, gap=5.0,
                     initialDensity=0.10, fiberDensity=rho_f, fiberRadiusUm=rf_um,
@@ -2126,6 +2265,8 @@ def _eval_sohda1997(
             c_imbs.append(c_imb)
             soot_losses.append(soot_pct)
             wall_deps.append(wall_pct)
+            if is_m7_pah_preset:
+                pah_ppms.append(float(na.get("outletPahPpm") or 0.0))
             felt_rows.append({
                 "caseId": c["id"],
                 "subBenchmark": "3B-rayon-felt",
@@ -2172,13 +2313,18 @@ def _eval_sohda1997(
             {"key": "feltInScopeRmse", "label": "Felt In-Scope RMSE", "value": in_scope_rmse, "unit": "g/cm³"},
             {"key": "axial45Rmse", "label": "Axial 45-Pt RMSE", "value": axial_bundle["all45PtsRmseUmH"], "unit": "µm/h"},
         ]
-        if preset["kineticsModel"] == "m6-high-t-soot" or wall_mode != "off":
+        if preset["kineticsModel"] in HIGH_T_METHANE_KINETICS_MODELS or wall_mode != "off":
             primary_metrics.extend([
                 {"key": "felt1400C", "label": "Felt 1400 °C ρ (Exp 0.972)", "value": felt_1400["rhoPredGcm3"], "unit": "g/cm³"},
                 {"key": "maxSootLoss", "label": "Max Soot Carbon Loss", "value": max_soot_pct, "unit": "%"},
                 {"key": "maxWallDep", "label": "Max Wall Deposition", "value": max_wall_pct, "unit": "%"},
             ])
-        model_summaries.append({
+        max_pah_ppm = round(max(pah_ppms), 4) if pah_ppms else None
+        if is_m7_pah_preset and max_pah_ppm is not None:
+            primary_metrics.append(
+                {"key": "maxPahPpm", "label": "Max Heavy-PAH (C₁₆H₁₀)", "value": max_pah_ppm, "unit": "ppm"}
+            )
+        sohda_summary: dict[str, Any] = {
             "modelPreset": preset["id"],
             "microstructureModel": preset["microstructureModel"],
             "kineticsModel": preset["kineticsModel"],
@@ -2205,7 +2351,10 @@ def _eval_sohda1997(
                 "elapsedSec": total_elapsed,
             },
             "displayCases": display_cases,
-        })
+        }
+        if is_m7_pah_preset and max_pah_ppm is not None:
+            sohda_summary["maxOutletPahPpm"] = max_pah_ppm
+        model_summaries.append(sohda_summary)
     return {
         "sourceId": "sohda1997-tanso-methane",
         "split": "blind",

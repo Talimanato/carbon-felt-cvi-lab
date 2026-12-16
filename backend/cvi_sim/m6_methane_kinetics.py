@@ -433,7 +433,7 @@ def m6_methane_activation_velocity(
     """Smooth-wall methane surface activation velocity v_wall_act [m/s] with CRECK/HK ceiling."""
     T = np.clip(np.asarray(T_K, dtype=np.float64), 280.0, 2600.0)
     act_scale = float(np.clip(activation_scale, 0.0, 10.0))
-    if kinetics_model in ("m6-high-t-soot", "m3-lh-pathway"):
+    if kinetics_model in ("m6-high-t-soot", "m7-high-t-pah-soot", "m3-lh-pathway"):
         spec = M3_KINETICS_SPECS["m3-lh-pathway"]
         k_max_t = spec.k_max_1368_s * np.exp(spec.ea_ch4_j_per_mol / R_GAS * (1.0 / spec.t_ref_k - 1.0 / T))
         v_act_raw = k_max_t / spec.s_sat_m_inv

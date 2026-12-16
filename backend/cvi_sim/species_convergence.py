@@ -40,6 +40,7 @@ SPECIES_ATOLS: dict[str, float] = {
     "pah": 1.0e-8,
     "hydrogen": 1.0e-6,
     "acetylene": 1.0e-7,
+    "heavyPah": 1.0e-9,
     "depositionRate": 1.0e-7,
 }
 
@@ -51,6 +52,14 @@ _METHANE_ACTIVE_SPECIES: tuple[str, ...] = (
     "pah",
     "hydrogen",
     "acetylene",
+)
+_METHANE_PAH_ACTIVE_SPECIES: tuple[str, ...] = (
+    "precursor",
+    "ethylene",
+    "pah",
+    "hydrogen",
+    "acetylene",
+    "heavyPah",
 )
 _PROPANE_ACTIVE_SPECIES: tuple[str, ...] = (
     "precursor",
@@ -64,6 +73,8 @@ def active_species_keys(gas: str, has_mechanism: bool = False, kinetics_model: s
     """Return active tracked species keys (never includes passive byproductCarbon)."""
     if not has_mechanism and gas == "propane" and kinetics_model == "legacy":
         return _PROPANE_ACTIVE_SPECIES
+    if not has_mechanism and gas == "methane" and kinetics_model == "m7-high-t-pah-soot":
+        return _METHANE_PAH_ACTIVE_SPECIES
     return _METHANE_ACTIVE_SPECIES
 
 

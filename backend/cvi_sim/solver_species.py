@@ -67,6 +67,17 @@ from .m6_propane_kinetics import (
     m6_propane_lh_site_fraction,
     m6_propane_norinaga_k3_rate,
 )
+from .m7_pah_kinetics import (
+    is_m7_pah_kinetics,
+    m7_creck_c6_base_rate,
+    m7_creck_c6_h2_inhibition,
+    m7_creck_haca_rate,
+    m7_pyrene_diffusivity,
+    m7_pyrene_diffusivity_3d,
+    m7_pyrene_dimerization_rate,
+    m7_pyrene_in_tow_diffusivity,
+    m7_pyrene_surface_velocity,
+)
 from .diagnostics import relative_residual
 from .mechanism import GasMechanism
 from .p0_physics import norinaga_c2h2_aromatization_rate
@@ -118,6 +129,17 @@ class SpeciesResult:
     soot_yield_pct: float = 0.0
     wall_deposition_pct: float = 0.0
     peak_soot_area_m_inv: float = 0.0
+    # Phase M7-A dual-scale micro/macro deposition split (None for single-scale models)
+    r_c_micro: np.ndarray | None = None
+    r_c_macro: np.ndarray | None = None
+    eta_tow: np.ndarray | None = None
+    # Phase M7-B heavy-PAH pyrene surrogate (C16H10) fields & diagnostics
+    c6: np.ndarray | None = None
+    pah_c_flux: float = 0.0
+    pah_flux_mol_s: float = 0.0
+    outlet_pah_ppm: float = 0.0
+    peak_pah_mol_m3: float = 0.0
+    h_imbalance_pct: float | None = None
 
 
 SPECIES_KEYS = ("precursor", "ethylene", "pah", "hydrogen", "acetylene", "byproductCarbon")
@@ -135,6 +157,7 @@ def _byproduct_carbon(config, mechanism, kin, void, c2, solve, volume, outlet):
         or config.gas != "methane"
         or uses_m3_c2h4_pathway(config.kineticsModel)
         or is_m6_methane_kinetics(config.kineticsModel)
+        or is_m7_pah_kinetics(config.kineticsModel)
     ):
         return 0.0, 0.0
     source = 2.0 * (1.0 - kin["y_c2h2"]) * void * kin["k_g2"] * c2
@@ -389,6 +412,9 @@ def _reaction_rates(
             eps_close = effective_closure_porosity(config.microstructureModel, config.fiberOrientation)
             p2_gate = smoothstep_closure_gate(micro.eps, eps_close, M4_P2_CLOSURE_BAND)
             k_g1 = np.where(porous_mask, k_g1 * p2_gate, k_g1)
+        elif micro.microstructure_model == "m7-dual-scale-tow" and micro.dual_geom is not None and porous_mask is not None:
+            open_gate = np.maximum(micro.dual_geom["gate_macro"], micro.dual_geom["gate_micro"])
+            k_g1 = np.where(porous_mask, k_g1 * open_gate, k_g1)
         kinetic_scale = float(np.clip(config.kineticScale, 0.02, 50.0))
         ea_scale = float(np.clip(config.surfaceActivationScale, 0.5, 1.5))
         k_s1 = np.zeros_like(T)
@@ -424,7 +450,7 @@ def _reaction_rates(
             "f_ecvi": f_ecvi,
         }
 
-    if config.gas == "methane" and is_m6_methane_kinetics(config.kineticsModel):
+    if config.gas == "methane" and (is_m6_methane_kinetics(config.kineticsModel) or is_m7_pah_kinetics(config.kineticsModel)):
         k_g1 = m6_gri_ch4_rate(T, config.pressure)
         k_g2 = m6_gri_c2h4_rate(T, config.pressure)
         if porous_mask is not None:
@@ -439,6 +465,10 @@ def _reaction_rates(
             p2_gate = smoothstep_closure_gate(micro.eps, eps_close, M4_P2_CLOSURE_BAND)
             k_g1 = np.where(porous_mask, k_g1 * p2_gate, k_g1)
             k_g1_surface = np.where(porous_mask, k_g1_surface * p2_gate, k_g1_surface)
+        elif micro.microstructure_model == "m7-dual-scale-tow" and micro.dual_geom is not None and porous_mask is not None:
+            open_gate = np.maximum(micro.dual_geom["gate_macro"], micro.dual_geom["gate_micro"])
+            k_g1 = np.where(porous_mask, k_g1 * open_gate, k_g1)
+            k_g1_surface = np.where(porous_mask, k_g1_surface * open_gate, k_g1_surface)
         kinetic_scale = float(np.clip(config.kineticScale, 0.02, 50.0))
         ea_scale = float(np.clip(config.surfaceActivationScale, 0.5, 1.5))
         k_s1 = np.zeros_like(T)
@@ -453,7 +483,7 @@ def _reaction_rates(
             if (config.heatingMode == "ecvi" and config.electrodeCurrent > 0.0)
             else np.ones_like(T)
         )
-        return {
+        kin_out: dict[str, np.ndarray | float] = {
             "saturation_scale": 1.0,
             "k_g1": k_g1,
             "k_g1_surface": k_g1_surface,
@@ -472,6 +502,9 @@ def _reaction_rates(
             "i_h2o": i_h2o,
             "f_ecvi": f_ecvi,
         }
+        if is_m7_pah_kinetics(config.kineticsModel):
+            kin_out["k_s6"] = m7_pyrene_surface_velocity(T, k_s3_raw)
+        return kin_out
 
     if config.gas == "propane":
         k_g1 = 5.5e9 * np.exp(-225000.0 / rt)
@@ -512,6 +545,10 @@ def _reaction_rates(
         p2_gate = smoothstep_closure_gate(micro.eps, eps_close, M4_P2_CLOSURE_BAND)
         k_g1 = np.where(porous_mask, k_g1 * p2_gate, k_g1)
         k_g1_surface = np.where(porous_mask, k_g1_surface * p2_gate, k_g1_surface)
+    elif micro.microstructure_model == "m7-dual-scale-tow" and micro.dual_geom is not None and porous_mask is not None:
+        open_gate = np.maximum(micro.dual_geom["gate_macro"], micro.dual_geom["gate_micro"])
+        k_g1 = np.where(porous_mask, k_g1 * open_gate, k_g1)
+        k_g1_surface = np.where(porous_mask, k_g1_surface * open_gate, k_g1_surface)
 
     if config.gas == "methane":
         if uses_m3_c2h4_pathway(config.kineticsModel):
@@ -663,6 +700,9 @@ def _surface_terms(
     c4: np.ndarray,
     c5: np.ndarray,
     kin: dict[str, np.ndarray | float],
+    *,
+    d_eff6_r: np.ndarray | None = None,
+    d_in_tow_6: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """Species-specific inhibited surface factors [1/m after multiplication by k and c].
 
@@ -673,7 +713,11 @@ def _surface_terms(
     """
     h_scale = float(np.clip(config.hydrogenInhibitionScale, 0.1, 10.0))
     if config.gas == "methane" and config.kineticsModel != "legacy":
-        lh_model = "m3-lh-pathway" if is_m6_methane_kinetics(config.kineticsModel) else config.kineticsModel
+        lh_model = (
+            "m3-lh-pathway"
+            if (is_m6_methane_kinetics(config.kineticsModel) or is_m7_pah_kinetics(config.kineticsModel))
+            else config.kineticsModel
+        )
         theta = m3_lh_site_fraction(lh_model, c2, c4, c5, hydrogen_inhibition_scale=h_scale)
         i1 = i2 = i5 = i3 = theta
     elif config.gas == "propane" and is_m6_propane_kinetics(config.kineticsModel):
@@ -690,18 +734,120 @@ def _surface_terms(
         i5 = _ratio_inhibition(c4, c5, 3.269 * h_scale)
         i3 = _ratio_inhibition(c4, c3, 0.5887 * h_scale)
 
+    d_eff_subgrid = micro.d_eff_radial if micro.d_eff_radial is not None else micro.d_eff
+
+    if (
+        micro.microstructure_model == "m7-dual-scale-tow"
+        and micro.dual_geom is not None
+        and micro.dual_part is not None
+        and micro.d_in_tow_trans is not None
+    ):
+        geom = micro.dual_geom
+        part = micro.dual_part
+        d_in_tow = micro.d_in_tow_trans
+        l_tow = part.l_tow_m
+
+        # Recover fill_frac * i_h2o * f_ecvi inside porous cells from p_porous / micro.s_v
+        sv_tot = np.maximum(micro.s_v, 1.0e-18)
+        scale_porous = np.where(micro.s_v > 1.0e-12, p_porous / sv_tot, 0.0)
+        p_micro_raw = scale_porous * geom["sv_micro_open"]
+        p_macro_raw = scale_porous * geom["sv_macro_open"]
+        active_tow = (part.v_tow > 1.0e-9) & (geom["sv_in_tow_open"] > 1.0e-12)
+
+        def branch_dual(
+            k_s: np.ndarray,
+            inhib: np.ndarray,
+            d_sub_i: np.ndarray,
+            d_tow_i: np.ndarray,
+        ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+            if np.any(active_tow):
+                k_in_tow = geom["sv_in_tow_open"] * inhib * kin["i_h2o"] * kin["f_ecvi"] * k_s
+                phi_tow = np.where(
+                    active_tow,
+                    l_tow * np.sqrt(np.maximum(k_in_tow, 0.0) / np.maximum(d_tow_i, 1.0e-12)),
+                    0.0,
+                )
+                eta_tow = np.where(
+                    active_tow & (phi_tow > 1.0e-8),
+                    np.tanh(phi_tow) / np.maximum(phi_tow, 1.0e-12),
+                    1.0,
+                )
+                eta_tow = np.clip(eta_tow, 0.0, 1.0)
+            else:
+                eta_tow = np.ones_like(k_s, dtype=np.float64)
+
+            sv_eff = geom["sv_micro_open"] * eta_tow + geom["sv_macro_open"]
+            k_app = sv_eff * inhib * kin["i_h2o"] * kin["f_ecvi"] * k_s
+            _, eta_tube = _effectiveness_factor(k_app, d_sub_i * config.diffusivityRadial, half_thick, subgrid_mask)
+            base_mic = p_micro_raw * eta_tow * inhib
+            base_mac = p_macro_raw * inhib
+            base_tot = base_mic + base_mac
+            return (
+                base_tot * eta_tube,
+                eta_tube,
+                base_tot,
+                base_mic * eta_tube,
+                base_mac * eta_tube,
+                eta_tow,
+                p_micro_raw * inhib * eta_tube,
+            )
+
+        surf1, eta1, base1, s1_mic, s1_mac, _et1, s1_mic_unth = branch_dual(kin["k_s1"], i1, d_eff_subgrid[0], d_in_tow[0])
+        surf2, eta2, base2, s2_mic, s2_mac, et2, s2_mic_unth = branch_dual(kin["k_s2"], i2, d_eff_subgrid[1], d_in_tow[1])
+        surf5, eta5, base5, s5_mic, s5_mac, et5, s5_mic_unth = branch_dual(kin["k_s5"], i5, d_eff_subgrid[4], d_in_tow[4])
+        surf3, eta3, base3, s3_mic, s3_mac, et3, s3_mic_unth = branch_dual(kin["k_s3"], i3, d_eff_subgrid[2], d_in_tow[2])
+        out: dict[str, np.ndarray] = {
+            "surf1": surf1,
+            "surf2": surf2,
+            "surf3": surf3,
+            "surf5": surf5,
+            "base1": base1,
+            "base2": base2,
+            "base3": base3,
+            "base5": base5,
+            "eta1": eta1,
+            "eta2": eta2,
+            "eta3": eta3,
+            "eta5": eta5,
+            "surf1_micro": s1_mic,
+            "surf2_micro": s2_mic,
+            "surf5_micro": s5_mic,
+            "surf3_micro": s3_mic,
+            "surf1_macro": s1_mac,
+            "surf2_macro": s2_mac,
+            "surf5_macro": s5_mac,
+            "surf3_macro": s3_mac,
+            "eta_tow_2": et2,
+            "eta_tow_5": et5,
+            "eta_tow_3": et3,
+            "s1_mic_unth": s1_mic_unth,
+            "s2_mic_unth": s2_mic_unth,
+            "s5_mic_unth": s5_mic_unth,
+            "s3_mic_unth": s3_mic_unth,
+        }
+        if "k_s6" in kin and d_eff6_r is not None:
+            d_tow_6 = d_in_tow_6 if d_in_tow_6 is not None else d_in_tow[2]
+            surf6, eta6, base6, s6_mic, s6_mac, et6, s6_mic_unth = branch_dual(kin["k_s6"], i3, d_eff6_r, d_tow_6)
+            out["surf6"] = surf6
+            out["base6"] = base6
+            out["eta6"] = eta6
+            out["surf6_micro"] = s6_mic
+            out["surf6_macro"] = s6_mac
+            out["eta_tow_6"] = et6
+            out["s6_mic_unth"] = s6_mic_unth
+        return out
+
     def branch(k_s: np.ndarray, inhib: np.ndarray, d_eff: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         k_app = micro.s_v * inhib * kin["i_h2o"] * kin["f_ecvi"] * k_s
         _, eta = _effectiveness_factor(k_app, d_eff * config.diffusivityRadial, half_thick, subgrid_mask)
         base = p_porous * inhib
         return base * eta, eta, base
 
-    d_eff_subgrid = micro.d_eff_radial if micro.d_eff_radial is not None else micro.d_eff
     surf1, eta1, base1 = branch(kin["k_s1"], i1, d_eff_subgrid[0])
     surf2, eta2, base2 = branch(kin["k_s2"], i2, d_eff_subgrid[1])
     surf5, eta5, base5 = branch(kin["k_s5"], i5, d_eff_subgrid[4])
     surf3, eta3, base3 = branch(kin["k_s3"], i3, d_eff_subgrid[2])
-    return {
+    out = {
         "surf1": surf1,
         "surf2": surf2,
         "surf3": surf3,
@@ -715,6 +861,12 @@ def _surface_terms(
         "eta3": eta3,
         "eta5": eta5,
     }
+    if "k_s6" in kin and d_eff6_r is not None:
+        surf6, eta6, base6 = branch(kin["k_s6"], i3, d_eff6_r)
+        out["surf6"] = surf6
+        out["base6"] = base6
+        out["eta6"] = eta6
+    return out
 
 
 def _tube_subgrid_mask(config: Config, grid: CylindricalGrid | CartesianGrid3D) -> np.ndarray:
@@ -776,7 +928,11 @@ def _wall_surface_factors(
     """Non-porous graphite wall deposition factors [1/m] matching active surface inhibition law."""
     h_scale = float(np.clip(config.hydrogenInhibitionScale, 0.1, 10.0))
     if config.gas == "methane" and config.kineticsModel != "legacy":
-        lh_model = "m3-lh-pathway" if is_m6_methane_kinetics(config.kineticsModel) else config.kineticsModel
+        lh_model = (
+            "m3-lh-pathway"
+            if (is_m6_methane_kinetics(config.kineticsModel) or is_m7_pah_kinetics(config.kineticsModel))
+            else config.kineticsModel
+        )
         theta = m3_lh_site_fraction(lh_model, c2, c4, c5, hydrogen_inhibition_scale=h_scale)
         pw = sv_wall * kin["i_h2o"] * theta
         return pw, pw, pw, pw
@@ -803,13 +959,59 @@ def _deposition_rate(
     c2: np.ndarray,
     c3: np.ndarray,
     c5: np.ndarray,
+    c6: np.ndarray | None = None,
 ) -> np.ndarray:
-    return (
+    rate = (
         terms["surf1"] * n_c1 * kin["k_s1"] * c1
         + terms["surf2"] * 2.0 * kin["k_s2"] * c2
         + terms["surf5"] * 2.0 * kin["k_s5"] * c5
         + terms["surf3"] * 6.0 * kin["k_s3"] * c3
     )
+    if c6 is not None and "surf6" in terms and "k_s6" in kin:
+        rate = rate + terms["surf6"] * 16.0 * kin["k_s6"] * c6
+    return rate
+
+
+def _dual_scale_deposition_split(
+    terms: dict[str, np.ndarray],
+    kin: dict[str, np.ndarray | float],
+    n_c1: float,
+    c1: np.ndarray,
+    c2: np.ndarray,
+    c3: np.ndarray,
+    c5: np.ndarray,
+    r_c: np.ndarray,
+    c6: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Decompose total volumetric deposition rate r_c into exact (r_c_micro, r_c_macro, eta_tow)."""
+    r_mic_raw = (
+        terms["surf1_micro"] * n_c1 * kin["k_s1"] * c1
+        + terms["surf2_micro"] * 2.0 * kin["k_s2"] * c2
+        + terms["surf5_micro"] * 2.0 * kin["k_s5"] * c5
+        + terms["surf3_micro"] * 6.0 * kin["k_s3"] * c3
+    )
+    r_mac_raw = (
+        terms["surf1_macro"] * n_c1 * kin["k_s1"] * c1
+        + terms["surf2_macro"] * 2.0 * kin["k_s2"] * c2
+        + terms["surf5_macro"] * 2.0 * kin["k_s5"] * c5
+        + terms["surf3_macro"] * 6.0 * kin["k_s3"] * c3
+    )
+    r_mic_unth = (
+        terms["s1_mic_unth"] * n_c1 * kin["k_s1"] * c1
+        + terms["s2_mic_unth"] * 2.0 * kin["k_s2"] * c2
+        + terms["s5_mic_unth"] * 2.0 * kin["k_s5"] * c5
+        + terms["s3_mic_unth"] * 6.0 * kin["k_s3"] * c3
+    )
+    if c6 is not None and "surf6_micro" in terms and "k_s6" in kin:
+        r_mic_raw = r_mic_raw + terms["surf6_micro"] * 16.0 * kin["k_s6"] * c6
+        r_mac_raw = r_mac_raw + terms["surf6_macro"] * 16.0 * kin["k_s6"] * c6
+        r_mic_unth = r_mic_unth + terms["s6_mic_unth"] * 16.0 * kin["k_s6"] * c6
+    r_sum = r_mic_raw + r_mac_raw
+    f_mic = np.where(r_sum > 1.0e-30, r_mic_raw / np.maximum(r_sum, 1.0e-30), 0.0)
+    r_c_micro = r_c * f_mic
+    r_c_macro = r_c - r_c_micro
+    eta_tow = np.where(r_mic_unth > 1.0e-30, np.clip(r_mic_raw / np.maximum(r_mic_unth, 1.0e-30), 0.0, 1.0), 1.0)
+    return r_c_micro, r_c_macro, eta_tow
 
 
 def solve_species_2d(
@@ -917,7 +1119,9 @@ def solve_species_2d(
     porous_mask = grid.region == POROUS
     is_m6_propane = config.gas == "propane" and is_m6_propane_kinetics(config.kineticsModel)
     is_m6_methane = config.gas == "methane" and is_m6_methane_kinetics(config.kineticsModel)
-    use_soot = is_m6_methane and mechanism is None
+    is_m7_pah = config.gas == "methane" and is_m7_pah_kinetics(config.kineticsModel) and mechanism is None
+    use_soot = (is_m6_methane and mechanism is None) or is_m7_pah
+    sp_keys = (*SPECIES_KEYS, "heavyPah") if is_m7_pah else SPECIES_KEYS
     use_wall = config.wallReactionMode == "graphite-wall" and mechanism is None
     sv_wall = (m6_wall_sv_2d(grid) * void) if use_wall else None
     if use_wall and config.gas == "methane":
@@ -927,7 +1131,18 @@ def solve_species_2d(
         k_g1_wall = None
 
     diffusion_r, diffusion_y = _directional_diffusion(config, grid, gas, micro)
-    if use_soot:
+    d_eff6_r: np.ndarray | None = None
+    d_in_tow_6: np.ndarray | None = None
+    if is_m7_pah:
+        d_mol6, d_eff6_r, d_eff6_a = m7_pyrene_diffusivity(config, micro, T_K)
+        dr6 = _species_effective_diff(grid.region, grid.porous_frac, d_mol6, config.diffusivityRadial * d_eff6_r)
+        dy6 = _species_effective_diff(grid.region, grid.porous_frac, d_mol6, config.diffusivityAxial * d_eff6_a)
+        d_soot = np.where(opaque, 1.0e-12, np.where(porous_mask, 1.0e-8, 1.0e-5))
+        diffusion_r = [*diffusion_r, dr6, d_soot]
+        diffusion_y = [*diffusion_y, dy6, d_soot]
+        if micro.microstructure_model == "m7-dual-scale-tow":
+            d_in_tow_6 = m7_pyrene_in_tow_diffusivity(micro, d_mol6, T_K)
+    elif use_soot:
         d_soot = np.where(opaque, 1.0e-12, np.where(porous_mask, 1.0e-8, 1.0e-5))
         diffusion_r = [*diffusion_r, d_soot]
         diffusion_y = [*diffusion_y, d_soot]
@@ -992,10 +1207,10 @@ def solve_species_2d(
         if not np.all(np.isfinite(raw_sol)):
             return raw_sol.reshape(ny, nr)
         sol = np.maximum(raw_sol, 0.0)
-        if sp_idx < len(SPECIES_KEYS):
+        if sp_idx < len(sp_keys):
             res_val = relative_residual(mat @ sol, rhs.ravel())
             if math.isfinite(res_val):
-                residuals[-1][SPECIES_KEYS[sp_idx]] = res_val
+                residuals[-1][sp_keys[sp_idx]] = res_val
         return sol.reshape(ny, nr)
 
     c1 = np.full((ny, nr), c1_in, dtype=np.float64)
@@ -1005,15 +1220,24 @@ def solve_species_2d(
     c5 = np.zeros((ny, nr), dtype=np.float64)
     c1[opaque] = 0.0
     c4[opaque] = 0.0
+    c6_lag = np.zeros((ny, nr), dtype=np.float64) if is_m7_pah else None
     cs_lag = np.zeros((ny, nr), dtype=np.float64) if use_soot else None
     ns_lag = np.zeros((ny, nr), dtype=np.float64) if use_soot else None
     soot_gas_void = np.where(porous_mask | opaque, 0.0, void) if use_soot else None
     i_h2_feed_m6 = (
         m6_gri_h2_inhibition(T_K, config.pressure, x_h2_in / max(x_prec_in, 1.0e-12))
-        if is_m6_methane
+        if (is_m6_methane or is_m7_pah)
         else None
     )
     h_scale_m6 = float(np.clip(config.hydrogenInhibitionScale, 0.1, 10.0))
+    if is_m7_pah:
+        t_clip_m7 = np.clip(T_K, 280.0, 2600.0)
+        k_c6_base_t = m7_creck_c6_base_rate(t_clip_m7, config.pressure)
+        k_haca_bi_t = m7_creck_haca_rate(t_clip_m7)
+        k_dim_t = m7_pyrene_dimerization_rate(t_clip_m7)
+        c_tot_ideal_m7 = p_pa / (R_GAS * t_clip_m7)
+    else:
+        t_clip_m7 = k_c6_base_t = k_haca_bi_t = k_dim_t = c_tot_ideal_m7 = None
 
     p_porous = np.where(porous_mask, grid.porous_frac * micro.s_v * kin["i_h2o"] * kin["f_ecvi"], 0.0)
     subgrid_mask = _tube_subgrid_mask(config, grid)
@@ -1050,8 +1274,13 @@ def solve_species_2d(
         # Hydrogen instead inhibits only the surface/radical-assisted activation
         # branch through active-site competition.
         i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4_lag, c1_lag)
-        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1_lag, c2_lag, c3_lag, c4_lag, c5_lag, kin)
+        terms = _surface_terms(
+            config, micro, p_porous, subgrid_mask, half_thick,
+            c1_lag, c2_lag, c3_lag, c4_lag, c5_lag, kin,
+            d_eff6_r=d_eff6_r, d_in_tow_6=d_in_tow_6,
+        )
         effectiveness = terms["eta2"]
+        c6_s: np.ndarray | None = None
         cs_s: np.ndarray | None = None
         ns_s: np.ndarray | None = None
         a_soot_s: np.ndarray | None = None
@@ -1152,6 +1381,86 @@ def solve_species_2d(
             c4_s = solve_scalar_2d(3, src_4, np.zeros((ny, nr)), c4_in)
             if use_wall and sv_wall is not None:
                 r_c_wall_s = p_wall * (2.0 * kin["k_s2"] * c2_s + 2.0 * kin["k_s5"] * c5_s + 6.0 * kin["k_s3"] * c3_s)
+        elif is_m7_pah:
+            assert (
+                c6_lag is not None
+                and cs_lag is not None
+                and ns_lag is not None
+                and soot_gas_void is not None
+                and i_h2_feed_m6 is not None
+                and t_clip_m7 is not None
+                and k_c6_base_t is not None
+                and k_haca_bi_t is not None
+                and k_dim_t is not None
+                and c_tot_ideal_m7 is not None
+            )
+            theta_w = m3_lh_site_fraction("m3-lh-pathway", c2_lag, c4_lag, c5_lag, hydrogen_inhibition_scale=h_scale_m6)
+            p_wall = (sv_wall * kin["i_h2o"] * theta_w) if (use_wall and sv_wall is not None) else 0.0
+            _, k_c5_grw, k_c3_soot, k_coag_lin, a_soot_s, _ = m6_soot_terms(
+                T_K, cs_lag, ns_lag, soot_gas_void, theta_w, kin["k_s3"],
+            )
+            x_h2_loc = np.clip(c4_lag / np.maximum(c_tot_ideal_m7, 1.0e-12), 0.0, 0.95)
+            f_h2_c6 = m7_creck_c6_h2_inhibition(t_clip_m7, config.pressure, x_h2_loc)
+            k_g4_self = k_c6_base_t * f_h2_c6
+            k_bi_eff = k_haca_bi_t * np.minimum(f_h2_c6, 1.0)
+            k_g4a = k_g4_self + k_bi_eff * np.maximum(c5_lag, 0.0)
+            k_g4b = 5.0 * k_bi_eff * np.maximum(c3_lag, 0.0)
+            k_c6_dim = soot_gas_void * k_dim_t * np.maximum(c6_lag, 0.0)
+            k_c6_cond = soot_gas_void * theta_w * kin["k_s6"] * a_soot_s
+
+            k1_surf_tot = grid.porous_frac * kin["k_g1_surface"] + (k_g1_wall if k_g1_wall is not None else 0.0)
+            k1_eff = void * kin["k_g1"] * i_h2_feed_m6 + k1_surf_tot * i_h2_surface_activation
+            c1_s = solve_scalar_2d(0, np.zeros((ny, nr)), k1_eff, c1_in)
+            c2_s = solve_scalar_2d(1, 0.5 * k1_eff * c1_s, void * kin["k_g2"] + (terms["surf2"] + p_wall) * kin["k_s2"], 0.0)
+            k_g3 = m6_norinaga_aromatization_rate(T_K, config.pressure, c5_lag)
+            c5_s = solve_scalar_2d(
+                4,
+                void * kin["k_g2"] * c2_s,
+                void * (k_g3 + k_g4b) + (terms["surf5"] + p_wall) * kin["k_s5"] + k_c5_grw,
+                0.0,
+            )
+            c3_s = solve_scalar_2d(
+                2,
+                void * (1.0 / 3.0) * k_g3 * c5_s,
+                void * k_g4a + (terms["surf3"] + p_wall) * kin["k_s3"] + k_c3_soot,
+                0.0,
+            )
+            src_6 = void * ((3.0 / 8.0) * k_g4a * c3_s + (1.0 / 8.0) * k_g4b * c5_s)
+            sink_6 = (terms["surf6"] + p_wall) * kin["k_s6"] + k_c6_dim + k_c6_cond
+            c6_s = solve_scalar_2d(6, src_6, sink_6, 0.0)
+
+            r_soot_c_s = (
+                2.0 * k_c5_grw * c5_s
+                + 6.0 * k_c3_soot * c3_s
+                + 16.0 * (k_c6_dim + k_c6_cond) * c6_s
+            )
+            if np.all(np.isfinite(r_soot_c_s)) and np.any(r_soot_c_s > 0.0):
+                cs_s = solve_scalar_2d(7, r_soot_c_s, np.zeros((ny, nr)), 0.0)
+                ns_s = solve_scalar_2d(7, 0.5 * k_c6_dim * c6_s, k_coag_lin, 0.0)
+            else:
+                cs_s = np.zeros((ny, nr), dtype=np.float64)
+                ns_s = np.zeros((ny, nr), dtype=np.float64)
+
+            src_4 = (
+                k1_eff * c1_s
+                + void * kin["k_g2"] * c2_s
+                + void * ((9.0 / 8.0) * k_g4a * c3_s + (3.0 / 8.0) * k_g4b * c5_s)
+                + (terms["surf2"] + p_wall) * 2.0 * kin["k_s2"] * c2_s
+                + (terms["surf5"] + p_wall) * 1.0 * kin["k_s5"] * c5_s
+                + (terms["surf3"] + p_wall) * 3.0 * kin["k_s3"] * c3_s
+                + (terms["surf6"] + p_wall) * 5.0 * kin["k_s6"] * c6_s
+                + k_c5_grw * c5_s
+                + 3.0 * k_c3_soot * c3_s
+                + 5.0 * (k_c6_dim + k_c6_cond) * c6_s
+            )
+            c4_s = solve_scalar_2d(3, src_4, np.zeros((ny, nr)), c4_in)
+            if use_wall and sv_wall is not None:
+                r_c_wall_s = p_wall * (
+                    2.0 * kin["k_s2"] * c2_s
+                    + 2.0 * kin["k_s5"] * c5_s
+                    + 6.0 * kin["k_s3"] * c3_s
+                    + 16.0 * kin["k_s6"] * c6_s
+                )
         elif not use_wall:
             if config.gas == "propane":
                 # The CRECK active-site correction is methane-specific. Propane keeps
@@ -1241,22 +1550,32 @@ def solve_species_2d(
             )
 
         # Keep the exact surface linearization used in the species balance.
-        r_c_s = _deposition_rate(terms, kin, n_c1, c1_s, c2_s, c3_s, c5_s)
+        r_c_s = _deposition_rate(terms, kin, n_c1, c1_s, c2_s, c3_s, c5_s, c6=c6_s)
+        if is_m7_pah and (c6_s is None or not np.all(np.isfinite(c6_s))):
+            r_c_s = np.full_like(r_c_s, np.nan)
         if use_soot and (
             cs_s is None or ns_s is None or not (np.all(np.isfinite(cs_s)) and np.all(np.isfinite(ns_s)))
         ):
             r_c_s = np.full_like(r_c_s, np.nan)
         r_c_unrelaxed = None
-        if omega < 1.0 and all(np.all(np.isfinite(arr)) for arr in (c1_s, c2_s, c3_s, c4_s, c5_s)):
+        if omega < 1.0 and all(np.all(np.isfinite(arr)) for arr in (c1_s, c2_s, c3_s, c4_s, c5_s)) and (
+            not is_m7_pah or (c6_s is not None and np.all(np.isfinite(c6_s)))
+        ):
             terms_eval = _surface_terms(
                 config, micro, p_porous, subgrid_mask, half_thick,
                 c1_s, c2_s, c3_s, c4_s, c5_s, kin,
+                d_eff6_r=d_eff6_r, d_in_tow_6=d_in_tow_6,
             )
-            r_c_unrelaxed = _deposition_rate(terms_eval, kin, n_c1, c1_s, c2_s, c3_s, c5_s)
+            r_c_unrelaxed = _deposition_rate(terms_eval, kin, n_c1, c1_s, c2_s, c3_s, c5_s, c6=c6_s)
 
+        lagged_map = {"precursor": c1_lag, "ethylene": c2_lag, "pah": c3_lag, "hydrogen": c4_lag, "acetylene": c5_lag}
+        solved_map = {"precursor": c1_s, "ethylene": c2_s, "pah": c3_s, "hydrogen": c4_s, "acetylene": c5_s}
+        if is_m7_pah and c6_lag is not None and c6_s is not None:
+            lagged_map["heavyPah"] = c6_lag
+            solved_map["heavyPah"] = c6_s
         decision = tracker.observe(
-            lagged_species={"precursor": c1_lag, "ethylene": c2_lag, "pah": c3_lag, "hydrogen": c4_lag, "acetylene": c5_lag},
-            solved_species={"precursor": c1_s, "ethylene": c2_s, "pah": c3_s, "hydrogen": c4_s, "acetylene": c5_s},
+            lagged_species=lagged_map,
+            solved_species=solved_map,
             deposition_rate=r_c_s,
             linear_residuals=residuals[-1],
             unrelaxed_deposition_rate=r_c_unrelaxed,
@@ -1265,11 +1584,13 @@ def solve_species_2d(
             if residuals and not residuals[-1]:
                 residuals.pop()
             break
-        last_finite = (c1_s, c2_s, c3_s, c4_s, c5_s, r_c_s, terms, cs_s, ns_s, a_soot_s, r_c_wall_s, r_soot_c_s)
+        last_finite = (c1_s, c2_s, c3_s, c4_s, c5_s, c6_s, r_c_s, terms, cs_s, ns_s, a_soot_s, r_c_wall_s, r_soot_c_s)
         if decision.should_stop:
             break
         if omega == 1.0:
             c1_lag, c2_lag, c3_lag, c4_lag, c5_lag = c1_s, c2_s, c3_s, c4_s, c5_s
+            if is_m7_pah and c6_s is not None:
+                c6_lag = c6_s
             if use_soot and cs_s is not None and ns_s is not None:
                 cs_lag, ns_lag = cs_s, ns_s
         else:
@@ -1279,6 +1600,8 @@ def solve_species_2d(
             c3_lag = omega * c3_s + one_minus_omega * c3_lag
             c4_lag = omega * c4_s + one_minus_omega * c4_lag
             c5_lag = omega * c5_s + one_minus_omega * c5_lag
+            if is_m7_pah and c6_s is not None and c6_lag is not None:
+                c6_lag = omega * c6_s + one_minus_omega * c6_lag
             if use_soot and cs_s is not None and ns_s is not None and cs_lag is not None and ns_lag is not None:
                 cs_lag = omega * cs_s + one_minus_omega * cs_lag
                 ns_lag = omega * ns_s + one_minus_omega * ns_lag
@@ -1288,17 +1611,27 @@ def solve_species_2d(
     # removed from the gas phase when the nonlinear H2/precursor ratio is still evolving.
     non_finite_exit = decision is not None and decision.stop_reason == "non_finite"
     if last_finite is not None:
-        c1, c2, c3, c4, c5, r_c, terms, c_soot, n_soot, a_soot, r_c_wall, r_soot_c = last_finite
+        c1, c2, c3, c4, c5, c6, r_c, terms, c_soot, n_soot, a_soot, r_c_wall, r_soot_c = last_finite
     else:
         zeros = np.zeros((ny, nr), dtype=np.float64)
         c1, c2, c3, c4, c5, r_c = zeros, zeros, zeros, np.where(opaque, 0.0, c4_in), zeros, zeros
-        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
+        c6 = zeros if is_m7_pah else None
+        terms = _surface_terms(
+            config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin,
+            d_eff6_r=d_eff6_r, d_in_tow_6=d_in_tow_6,
+        )
         c_soot = zeros if use_soot else None
         n_soot = zeros if use_soot else None
         a_soot = zeros if use_soot else None
         r_c_wall = zeros if use_wall else None
         r_soot_c = zeros if use_soot else None
     effectiveness = terms["eta2"]
+    if micro.microstructure_model == "m7-dual-scale-tow" and "surf2_micro" in terms:
+        r_c_micro, r_c_macro, eta_tow = _dual_scale_deposition_split(
+            terms, kin, n_c1, c1, c2, c3, c5, r_c, c6=c6,
+        )
+    else:
+        r_c_micro, r_c_macro, eta_tow = None, None, None
 
     # Thiele modulus & Weisz-Prater inside porous region
     r_c_intrinsic = (
@@ -1307,8 +1640,12 @@ def solve_species_2d(
         + terms["base5"] * 2.0 * kin["k_s5"] * c5
         + terms["base3"] * 6.0 * kin["k_s3"] * c3
     )
+    if is_m7_pah and c6 is not None and "base6" in terms and "k_s6" in kin:
+        r_c_intrinsic = r_c_intrinsic + terms["base6"] * 16.0 * kin["k_s6"] * c6
     if is_m6_propane:
         c_ref_wp = np.maximum(n_c1 * c1 + 2.0 * (c2 + c5) + 6.0 * c3, 1.0e-9)
+    elif is_m7_pah and c6 is not None:
+        c_ref_wp = np.maximum(c1 + 2.0 * (c2 + c5) + 6.0 * c3 + 16.0 * c6, 1.0e-9)
     else:
         c_ref_wp = np.maximum(c1 + 2.0 * (c2 + c5) + 6.0 * c3, 1.0e-9)
     k_app = np.where(porous_mask, r_c / c_ref_wp, 0.0)
@@ -1352,7 +1689,32 @@ def solve_species_2d(
             non_finite_exit = True
             tracker.stop_reason = "non_finite"
             tracker.converged = False
-    outlet_c_flux = byproduct_flux + float(np.sum((q_out_cells * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5))[grid.outlet_mask]))
+    if is_m7_pah and not non_finite_exit and c6 is not None:
+        pah_flux_mol_s = float(np.sum((q_out_cells * c6)[grid.outlet_mask]))
+        pah_c_flux = 16.0 * pah_flux_mol_s
+        h_in_2d = float(np.sum(q_in_cell[grid.inlet_mask]) * (4.0 * c1_in + 2.0 * c4_in))
+        h_out_2d = float(
+            np.sum((q_out_cells * (4.0 * c1 + 4.0 * c2 + 2.0 * c5 + 6.0 * c3 + 10.0 * c6 + 2.0 * c4))[grid.outlet_mask])
+        )
+        h_imbalance_pct = finite_or_none(100.0 * abs(h_in_2d - h_out_2d) / max(h_in_2d, 1.0e-18)) if h_in_2d > 0.0 else None
+        if np.any(grid.outlet_mask):
+            q_o = q_out_cells[grid.outlet_mask]
+            w_o = q_o if float(np.sum(q_o)) > 1.0e-18 else np.ones_like(q_o)
+            x_inert_in = max(0.0, 1.0 - x_prec_in - x_h2_in)
+            c_inert_o = x_inert_in * (p_pa / (R_GAS * np.maximum(T_K[grid.outlet_mask], 250.0))) if x_inert_in > 1.0e-9 else 0.0
+            c_tot_o = (c1 + c2 + c3 + c4 + c5 + c6)[grid.outlet_mask] + c_inert_o
+            outlet_pah_ppm = float(np.sum(w_o * c6[grid.outlet_mask]) / max(float(np.sum(w_o * c_tot_o)), 1.0e-18)) * 1.0e6
+        else:
+            outlet_pah_ppm = 0.0
+        peak_pah_mol_m3 = float(np.max(c6)) if c6.size else 0.0
+    else:
+        pah_flux_mol_s = 0.0
+        pah_c_flux = 0.0
+        outlet_pah_ppm = 0.0
+        peak_pah_mol_m3 = 0.0
+        h_imbalance_pct = None
+
+    outlet_c_flux = byproduct_flux + pah_c_flux + float(np.sum((q_out_cells * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5))[grid.outlet_mask]))
     efficiency = (total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
     inst_imbalance_pct = (
         None if non_finite_exit or inlet_c_flux <= 0.0
@@ -1395,6 +1757,15 @@ def solve_species_2d(
         soot_yield_pct=soot_yield_pct,
         wall_deposition_pct=wall_deposition_pct,
         peak_soot_area_m_inv=peak_soot_area_m_inv,
+        r_c_micro=r_c_micro,
+        r_c_macro=r_c_macro,
+        eta_tow=eta_tow,
+        c6=c6,
+        pah_c_flux=pah_c_flux,
+        pah_flux_mol_s=pah_flux_mol_s,
+        outlet_pah_ppm=outlet_pah_ppm,
+        peak_pah_mol_m3=peak_pah_mol_m3,
+        h_imbalance_pct=h_imbalance_pct,
     )
 
 
@@ -1507,7 +1878,9 @@ def solve_species_3d(
     porous_mask = grid.region == POROUS
     is_m6_propane = config.gas == "propane" and is_m6_propane_kinetics(config.kineticsModel)
     is_m6_methane = config.gas == "methane" and is_m6_methane_kinetics(config.kineticsModel)
-    use_soot = is_m6_methane and mechanism is None
+    is_m7_pah = config.gas == "methane" and is_m7_pah_kinetics(config.kineticsModel) and mechanism is None
+    use_soot = (is_m6_methane and mechanism is None) or is_m7_pah
+    sp_keys = (*SPECIES_KEYS, "heavyPah") if is_m7_pah else SPECIES_KEYS
     use_wall = config.wallReactionMode == "graphite-wall" and mechanism is None
     sv_wall = (m6_wall_sv_3d(grid) * void) if use_wall else None
     if use_wall and config.gas == "methane":
@@ -1517,7 +1890,27 @@ def solve_species_3d(
         k_g1_wall = None
 
     diffusion_x, diffusion_y, diffusion_z = _directional_diffusion_3d(config, grid, gas, micro)
-    if use_soot:
+    d_eff6_r: np.ndarray | None = None
+    d_in_tow_6: np.ndarray | None = None
+    if is_m7_pah:
+        d_mol6, d_eff6_r, d_eff6_a, d_eff6_th = m7_pyrene_diffusivity_3d(config, micro, T_K)
+        if d_eff6_th is d_eff6_r:
+            dx6 = _species_effective_diff(grid.region, grid.porous_frac, d_mol6, config.diffusivityRadial * d_eff6_r)
+            dz6 = dx6
+        else:
+            cos2, sin2 = _cylindrical_projection_weights_3d(grid)
+            dr6_proj = config.diffusivityRadial * d_eff6_r
+            dt6_proj = config.diffusivityRadial * d_eff6_th
+            dx6 = _species_effective_diff(grid.region, grid.porous_frac, d_mol6, dr6_proj * cos2 + dt6_proj * sin2)
+            dz6 = _species_effective_diff(grid.region, grid.porous_frac, d_mol6, dr6_proj * sin2 + dt6_proj * cos2)
+        dy6 = _species_effective_diff(grid.region, grid.porous_frac, d_mol6, config.diffusivityAxial * d_eff6_a)
+        d_soot = np.where(opaque, 1.0e-12, np.where(porous_mask, 1.0e-8, 1.0e-5))
+        diffusion_x = [*diffusion_x, dx6, d_soot]
+        diffusion_y = [*diffusion_y, dy6, d_soot]
+        diffusion_z = [*diffusion_z, dz6, d_soot]
+        if micro.microstructure_model == "m7-dual-scale-tow":
+            d_in_tow_6 = m7_pyrene_in_tow_diffusivity(micro, d_mol6, T_K)
+    elif use_soot:
         d_soot = np.where(opaque, 1.0e-12, np.where(porous_mask, 1.0e-8, 1.0e-5))
         diffusion_x = [*diffusion_x, d_soot]
         diffusion_y = [*diffusion_y, d_soot]
@@ -1589,34 +1982,51 @@ def solve_species_3d(
         rhs_vec = rhs.ravel()
         b_norm = float(np.linalg.norm(rhs_vec))
         if b_norm <= 1.0e-250:
-            if sp_idx < len(SPECIES_KEYS):
-                residuals[-1][SPECIES_KEYS[sp_idx]] = 0.0
+            if sp_idx < len(sp_keys):
+                residuals[-1][sp_keys[sp_idx]] = 0.0
             return np.zeros((nz, ny, nx), dtype=np.float64)
         vals = np.concatenate([ap_m.ravel(), -ae_m.ravel(), -aw_m.ravel(), -an_m.ravel(), -as_m.ravel(), -af_m.ravel(), -ab_m.ravel()])
         mat = sp.coo_matrix((vals, (row_cat, col_cat)), shape=(n_tot, n_tot)).tocsr()
         inv_d = 1.0 / np.maximum(ap_m.ravel(), 1.0e-18)
         m_pre = spla.LinearOperator((n_tot, n_tot), matvec=lambda v: inv_d * v)
-        if b_norm < 1.0e-12:
-            # SciPy BiCGSTAB aborts (info=-10) when ||r||^2 < eps^2 (~4.9e-32, i.e. ||b|| < 2.2e-16).
-            # Unit-normalizing the RHS solves near-zero-reaction 3D flows cleanly while leaving
-            # all heated runs (||b|| >= 1e-12) bit-identical.
-            with np.errstate(over="ignore", invalid="ignore"):
-                x0_scaled = x0.ravel() / b_norm
-            if not np.all(np.isfinite(x0_scaled)):
-                x0_scaled = np.zeros(n_tot, dtype=np.float64)
-            raw_scaled, _ = spla.bicgstab(
-                mat, rhs_vec / b_norm, x0=x0_scaled, M=m_pre, rtol=linear_rtol, maxiter=linear_maxiter
-            )
-            raw_sol = raw_scaled * b_norm
+        if is_m7_pah:
+            if b_norm < 1.0e-12:
+                with np.errstate(over="ignore", invalid="ignore"):
+                    x0_scaled = x0.ravel() / b_norm
+                if not np.all(np.isfinite(x0_scaled)):
+                    x0_scaled = np.zeros(n_tot, dtype=np.float64)
+                raw_scaled, info = spla.bicgstab(
+                    mat, rhs_vec / b_norm, x0=x0_scaled, M=m_pre, rtol=linear_rtol, atol=0.0, maxiter=linear_maxiter
+                )
+                raw_sol = raw_scaled * b_norm
+            else:
+                raw_sol, info = spla.bicgstab(
+                    mat, rhs_vec, x0=x0.ravel(), M=m_pre, rtol=linear_rtol, atol=0.0, maxiter=linear_maxiter
+                )
+            if info != 0 or not np.all(np.isfinite(raw_sol)):
+                raw_sol = spla.spsolve(mat.tocsc(), rhs_vec)
         else:
-            raw_sol, _ = spla.bicgstab(mat, rhs_vec, x0=x0.ravel(), M=m_pre, rtol=linear_rtol, maxiter=linear_maxiter)
+            if b_norm < 1.0e-12:
+                # SciPy BiCGSTAB aborts (info=-10) when ||r||^2 < eps^2 (~4.9e-32, i.e. ||b|| < 2.2e-16).
+                # Unit-normalizing the RHS solves near-zero-reaction 3D flows cleanly while leaving
+                # all heated runs (||b|| >= 1e-12) bit-identical.
+                with np.errstate(over="ignore", invalid="ignore"):
+                    x0_scaled = x0.ravel() / b_norm
+                if not np.all(np.isfinite(x0_scaled)):
+                    x0_scaled = np.zeros(n_tot, dtype=np.float64)
+                raw_scaled, _ = spla.bicgstab(
+                    mat, rhs_vec / b_norm, x0=x0_scaled, M=m_pre, rtol=linear_rtol, maxiter=linear_maxiter
+                )
+                raw_sol = raw_scaled * b_norm
+            else:
+                raw_sol, _ = spla.bicgstab(mat, rhs_vec, x0=x0.ravel(), M=m_pre, rtol=linear_rtol, maxiter=linear_maxiter)
         if not np.all(np.isfinite(raw_sol)):
             return raw_sol.reshape(nz, ny, nx)
         sol_pos = np.maximum(raw_sol, 0.0)
-        if sp_idx < len(SPECIES_KEYS):
+        if sp_idx < len(sp_keys):
             res_val = relative_residual(mat @ sol_pos, rhs_vec)
             if math.isfinite(res_val):
-                residuals[-1][SPECIES_KEYS[sp_idx]] = res_val
+                residuals[-1][sp_keys[sp_idx]] = res_val
         return sol_pos.reshape(nz, ny, nx)
 
     c1 = np.where(opaque, 0.0, c1_in)
@@ -1624,15 +2034,24 @@ def solve_species_3d(
     c3 = np.zeros((nz, ny, nx), dtype=np.float64)
     c4 = np.where(opaque, 0.0, c4_in)
     c5 = np.zeros((nz, ny, nx), dtype=np.float64)
+    c6_lag = np.zeros((nz, ny, nx), dtype=np.float64) if is_m7_pah else None
     cs_lag = np.zeros((nz, ny, nx), dtype=np.float64) if use_soot else None
     ns_lag = np.zeros((nz, ny, nx), dtype=np.float64) if use_soot else None
     soot_gas_void = np.where(porous_mask | opaque, 0.0, void) if use_soot else None
     i_h2_feed_m6 = (
         m6_gri_h2_inhibition(T_K, config.pressure, x_h2_in / max(x_prec_in, 1.0e-12))
-        if is_m6_methane
+        if (is_m6_methane or is_m7_pah)
         else None
     )
     h_scale_m6 = float(np.clip(config.hydrogenInhibitionScale, 0.1, 10.0))
+    if is_m7_pah:
+        t_clip_m7 = np.clip(T_K, 280.0, 2600.0)
+        k_c6_base_t = m7_creck_c6_base_rate(t_clip_m7, config.pressure)
+        k_haca_bi_t = m7_creck_haca_rate(t_clip_m7)
+        k_dim_t = m7_pyrene_dimerization_rate(t_clip_m7)
+        c_tot_ideal_m7 = p_pa / (R_GAS * t_clip_m7)
+    else:
+        t_clip_m7 = k_c6_base_t = k_haca_bi_t = k_dim_t = c_tot_ideal_m7 = None
 
     p_porous = np.where(porous_mask, grid.porous_frac * micro.s_v * kin["i_h2o"] * kin["f_ecvi"], 0.0)
     subgrid_mask = _tube_subgrid_mask(config, grid)
@@ -1661,8 +2080,13 @@ def solve_species_3d(
         _check_cancel(cancel_event)
         residuals.append({})
         i_h2_surface_activation = _creck_methane_activation_h2_inhibition(T_K, c4_lag, c1_lag)
-        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1_lag, c2_lag, c3_lag, c4_lag, c5_lag, kin)
+        terms = _surface_terms(
+            config, micro, p_porous, subgrid_mask, half_thick,
+            c1_lag, c2_lag, c3_lag, c4_lag, c5_lag, kin,
+            d_eff6_r=d_eff6_r, d_in_tow_6=d_in_tow_6,
+        )
         effectiveness = terms["eta2"]
+        c6_s: np.ndarray | None = None
         cs_s: np.ndarray | None = None
         ns_s: np.ndarray | None = None
         a_soot_s: np.ndarray | None = None
@@ -1767,6 +2191,90 @@ def solve_species_3d(
             c4_s = solve_scalar_3d(3, src_4, np.zeros((nz, ny, nx)), c4_in, c4_lag)
             if use_wall and sv_wall is not None:
                 r_c_wall_s = p_wall * (2.0 * kin["k_s2"] * c2_s + 2.0 * kin["k_s5"] * c5_s + 6.0 * kin["k_s3"] * c3_s)
+        elif is_m7_pah:
+            assert (
+                c6_lag is not None
+                and cs_lag is not None
+                and ns_lag is not None
+                and soot_gas_void is not None
+                and i_h2_feed_m6 is not None
+                and t_clip_m7 is not None
+                and k_c6_base_t is not None
+                and k_haca_bi_t is not None
+                and k_dim_t is not None
+                and c_tot_ideal_m7 is not None
+            )
+            theta_w = m3_lh_site_fraction("m3-lh-pathway", c2_lag, c4_lag, c5_lag, hydrogen_inhibition_scale=h_scale_m6)
+            p_wall = (sv_wall * kin["i_h2o"] * theta_w) if (use_wall and sv_wall is not None) else 0.0
+            _, k_c5_grw, k_c3_soot, k_coag_lin, a_soot_s, _ = m6_soot_terms(
+                T_K, cs_lag, ns_lag, soot_gas_void, theta_w, kin["k_s3"],
+            )
+            x_h2_loc = np.clip(c4_lag / np.maximum(c_tot_ideal_m7, 1.0e-12), 0.0, 0.95)
+            f_h2_c6 = m7_creck_c6_h2_inhibition(t_clip_m7, config.pressure, x_h2_loc)
+            k_g4_self = k_c6_base_t * f_h2_c6
+            k_bi_eff = k_haca_bi_t * np.minimum(f_h2_c6, 1.0)
+            k_g4a = k_g4_self + k_bi_eff * np.maximum(c5_lag, 0.0)
+            k_g4b = 5.0 * k_bi_eff * np.maximum(c3_lag, 0.0)
+            k_c6_dim = soot_gas_void * k_dim_t * np.maximum(c6_lag, 0.0)
+            k_c6_cond = soot_gas_void * theta_w * kin["k_s6"] * a_soot_s
+
+            k1_surf_tot = grid.porous_frac * kin["k_g1_surface"] + (k_g1_wall if k_g1_wall is not None else 0.0)
+            k1_eff = void * kin["k_g1"] * i_h2_feed_m6 + k1_surf_tot * i_h2_surface_activation
+            c1_s = solve_scalar_3d(0, np.zeros((nz, ny, nx)), k1_eff, c1_in, c1_lag)
+            c2_s = solve_scalar_3d(
+                1, 0.5 * k1_eff * c1_s, void * kin["k_g2"] + (terms["surf2"] + p_wall) * kin["k_s2"], 0.0, c2_lag,
+            )
+            k_g3 = m6_norinaga_aromatization_rate(T_K, config.pressure, c5_lag)
+            c5_s = solve_scalar_3d(
+                4,
+                void * kin["k_g2"] * c2_s,
+                void * (k_g3 + k_g4b) + (terms["surf5"] + p_wall) * kin["k_s5"] + k_c5_grw,
+                0.0,
+                c5_lag,
+            )
+            c3_s = solve_scalar_3d(
+                2,
+                void * (1.0 / 3.0) * k_g3 * c5_s,
+                void * k_g4a + (terms["surf3"] + p_wall) * kin["k_s3"] + k_c3_soot,
+                0.0,
+                c3_lag,
+            )
+            src_6 = void * ((3.0 / 8.0) * k_g4a * c3_s + (1.0 / 8.0) * k_g4b * c5_s)
+            sink_6 = (terms["surf6"] + p_wall) * kin["k_s6"] + k_c6_dim + k_c6_cond
+            c6_s = solve_scalar_3d(6, src_6, sink_6, 0.0, c6_lag)
+
+            r_soot_c_s = (
+                2.0 * k_c5_grw * c5_s
+                + 6.0 * k_c3_soot * c3_s
+                + 16.0 * (k_c6_dim + k_c6_cond) * c6_s
+            )
+            if np.all(np.isfinite(r_soot_c_s)) and np.any(r_soot_c_s > 0.0):
+                cs_s = solve_scalar_3d(7, r_soot_c_s, np.zeros((nz, ny, nx)), 0.0, cs_lag)
+                ns_s = solve_scalar_3d(7, 0.5 * k_c6_dim * c6_s, k_coag_lin, 0.0, ns_lag)
+            else:
+                cs_s = np.zeros((nz, ny, nx), dtype=np.float64)
+                ns_s = np.zeros((nz, ny, nx), dtype=np.float64)
+
+            src_4 = (
+                k1_eff * c1_s
+                + void * kin["k_g2"] * c2_s
+                + void * ((9.0 / 8.0) * k_g4a * c3_s + (3.0 / 8.0) * k_g4b * c5_s)
+                + (terms["surf2"] + p_wall) * 2.0 * kin["k_s2"] * c2_s
+                + (terms["surf5"] + p_wall) * 1.0 * kin["k_s5"] * c5_s
+                + (terms["surf3"] + p_wall) * 3.0 * kin["k_s3"] * c3_s
+                + (terms["surf6"] + p_wall) * 5.0 * kin["k_s6"] * c6_s
+                + k_c5_grw * c5_s
+                + 3.0 * k_c3_soot * c3_s
+                + 5.0 * (k_c6_dim + k_c6_cond) * c6_s
+            )
+            c4_s = solve_scalar_3d(3, src_4, np.zeros((nz, ny, nx)), c4_in, c4_lag)
+            if use_wall and sv_wall is not None:
+                r_c_wall_s = p_wall * (
+                    2.0 * kin["k_s2"] * c2_s
+                    + 2.0 * kin["k_s5"] * c5_s
+                    + 6.0 * kin["k_s3"] * c3_s
+                    + 16.0 * kin["k_s6"] * c6_s
+                )
         elif not use_wall:
             if config.gas == "propane":
                 # The CRECK active-site correction is methane-specific. Propane keeps
@@ -1855,22 +2363,32 @@ def solve_species_3d(
                 + pw3 * 6.0 * kin["k_s3"] * c3_s
             )
 
-        r_c_s = _deposition_rate(terms, kin, n_c1, c1_s, c2_s, c3_s, c5_s)
+        r_c_s = _deposition_rate(terms, kin, n_c1, c1_s, c2_s, c3_s, c5_s, c6=c6_s)
+        if is_m7_pah and (c6_s is None or not np.all(np.isfinite(c6_s))):
+            r_c_s = np.full_like(r_c_s, np.nan)
         if use_soot and (
             cs_s is None or ns_s is None or not (np.all(np.isfinite(cs_s)) and np.all(np.isfinite(ns_s)))
         ):
             r_c_s = np.full_like(r_c_s, np.nan)
         r_c_unrelaxed = None
-        if omega < 1.0 and all(np.all(np.isfinite(arr)) for arr in (c1_s, c2_s, c3_s, c4_s, c5_s)):
+        if omega < 1.0 and all(np.all(np.isfinite(arr)) for arr in (c1_s, c2_s, c3_s, c4_s, c5_s)) and (
+            not is_m7_pah or (c6_s is not None and np.all(np.isfinite(c6_s)))
+        ):
             terms_eval = _surface_terms(
                 config, micro, p_porous, subgrid_mask, half_thick,
                 c1_s, c2_s, c3_s, c4_s, c5_s, kin,
+                d_eff6_r=d_eff6_r, d_in_tow_6=d_in_tow_6,
             )
-            r_c_unrelaxed = _deposition_rate(terms_eval, kin, n_c1, c1_s, c2_s, c3_s, c5_s)
+            r_c_unrelaxed = _deposition_rate(terms_eval, kin, n_c1, c1_s, c2_s, c3_s, c5_s, c6=c6_s)
 
+        lagged_map = {"precursor": c1_lag, "ethylene": c2_lag, "pah": c3_lag, "hydrogen": c4_lag, "acetylene": c5_lag}
+        solved_map = {"precursor": c1_s, "ethylene": c2_s, "pah": c3_s, "hydrogen": c4_s, "acetylene": c5_s}
+        if is_m7_pah and c6_lag is not None and c6_s is not None:
+            lagged_map["heavyPah"] = c6_lag
+            solved_map["heavyPah"] = c6_s
         decision = tracker.observe(
-            lagged_species={"precursor": c1_lag, "ethylene": c2_lag, "pah": c3_lag, "hydrogen": c4_lag, "acetylene": c5_lag},
-            solved_species={"precursor": c1_s, "ethylene": c2_s, "pah": c3_s, "hydrogen": c4_s, "acetylene": c5_s},
+            lagged_species=lagged_map,
+            solved_species=solved_map,
             deposition_rate=r_c_s,
             linear_residuals=residuals[-1],
             unrelaxed_deposition_rate=r_c_unrelaxed,
@@ -1879,11 +2397,13 @@ def solve_species_3d(
             if residuals and not residuals[-1]:
                 residuals.pop()
             break
-        last_finite = (c1_s, c2_s, c3_s, c4_s, c5_s, r_c_s, terms, cs_s, ns_s, a_soot_s, r_c_wall_s, r_soot_c_s)
+        last_finite = (c1_s, c2_s, c3_s, c4_s, c5_s, c6_s, r_c_s, terms, cs_s, ns_s, a_soot_s, r_c_wall_s, r_soot_c_s)
         if decision.should_stop:
             break
         if omega == 1.0:
             c1_lag, c2_lag, c3_lag, c4_lag, c5_lag = c1_s, c2_s, c3_s, c4_s, c5_s
+            if is_m7_pah and c6_s is not None:
+                c6_lag = c6_s
             if use_soot and cs_s is not None and ns_s is not None:
                 cs_lag, ns_lag = cs_s, ns_s
         else:
@@ -1893,6 +2413,8 @@ def solve_species_3d(
             c3_lag = omega * c3_s + one_minus_omega * c3_lag
             c4_lag = omega * c4_s + one_minus_omega * c4_lag
             c5_lag = omega * c5_s + one_minus_omega * c5_lag
+            if is_m7_pah and c6_s is not None and c6_lag is not None:
+                c6_lag = omega * c6_s + one_minus_omega * c6_lag
             if use_soot and cs_s is not None and ns_s is not None and cs_lag is not None and ns_lag is not None:
                 cs_lag = omega * cs_s + one_minus_omega * cs_lag
                 ns_lag = omega * ns_s + one_minus_omega * ns_lag
@@ -1902,17 +2424,27 @@ def solve_species_3d(
     # removed from the gas phase when the nonlinear H2/precursor ratio is still evolving.
     non_finite_exit = decision is not None and decision.stop_reason == "non_finite"
     if last_finite is not None:
-        c1, c2, c3, c4, c5, r_c, terms, c_soot, n_soot, a_soot, r_c_wall, r_soot_c = last_finite
+        c1, c2, c3, c4, c5, c6, r_c, terms, c_soot, n_soot, a_soot, r_c_wall, r_soot_c = last_finite
     else:
         zeros = np.zeros((nz, ny, nx), dtype=np.float64)
         c1, c2, c3, c4, c5, r_c = zeros, zeros, zeros, np.where(opaque, 0.0, c4_in), zeros, zeros
-        terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
+        c6 = zeros if is_m7_pah else None
+        terms = _surface_terms(
+            config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin,
+            d_eff6_r=d_eff6_r, d_in_tow_6=d_in_tow_6,
+        )
         c_soot = zeros if use_soot else None
         n_soot = zeros if use_soot else None
         a_soot = zeros if use_soot else None
         r_c_wall = zeros if use_wall else None
         r_soot_c = zeros if use_soot else None
     effectiveness = terms["eta2"]
+    if micro.microstructure_model == "m7-dual-scale-tow" and "surf2_micro" in terms:
+        r_c_micro, r_c_macro, eta_tow = _dual_scale_deposition_split(
+            terms, kin, n_c1, c1, c2, c3, c5, r_c, c6=c6,
+        )
+    else:
+        r_c_micro, r_c_macro, eta_tow = None, None, None
 
     r_c_intrinsic = (
         terms["base1"] * n_c1 * kin["k_s1"] * c1
@@ -1920,8 +2452,12 @@ def solve_species_3d(
         + terms["base5"] * 2.0 * kin["k_s5"] * c5
         + terms["base3"] * 6.0 * kin["k_s3"] * c3
     )
+    if is_m7_pah and c6 is not None and "base6" in terms and "k_s6" in kin:
+        r_c_intrinsic = r_c_intrinsic + terms["base6"] * 16.0 * kin["k_s6"] * c6
     if is_m6_propane:
         c_ref_wp = np.maximum(n_c1 * c1 + 2.0 * (c2 + c5) + 6.0 * c3, 1.0e-9)
+    elif is_m7_pah and c6 is not None:
+        c_ref_wp = np.maximum(c1 + 2.0 * (c2 + c5) + 6.0 * c3 + 16.0 * c6, 1.0e-9)
     else:
         c_ref_wp = np.maximum(c1 + 2.0 * (c2 + c5) + 6.0 * c3, 1.0e-9)
     k_app = np.where(porous_mask, r_c / c_ref_wp, 0.0)
@@ -1965,7 +2501,30 @@ def solve_species_3d(
             non_finite_exit = True
             tracker.stop_reason = "non_finite"
             tracker.converged = False
-    outlet_c_flux = byproduct_flux + float(np.sum(q_out_field * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5)))
+    if is_m7_pah and not non_finite_exit and c6 is not None:
+        pah_flux_mol_s = float(np.sum(q_out_field * c6))
+        pah_c_flux = 16.0 * pah_flux_mol_s
+        h_in_3d = float(np.sum(q_in_cell[grid.inlet_mask]) * (4.0 * c1_in + 2.0 * c4_in))
+        h_out_3d = float(np.sum(q_out_field * (4.0 * c1 + 4.0 * c2 + 2.0 * c5 + 6.0 * c3 + 10.0 * c6 + 2.0 * c4)))
+        h_imbalance_pct = finite_or_none(100.0 * abs(h_in_3d - h_out_3d) / max(h_in_3d, 1.0e-18)) if h_in_3d > 0.0 else None
+        if np.any(grid.outlet_mask):
+            q_o = q_out_field[grid.outlet_mask]
+            w_o = q_o if float(np.sum(q_o)) > 1.0e-18 else np.ones_like(q_o)
+            x_inert_in = max(0.0, 1.0 - x_prec_in - x_h2_in)
+            c_inert_o = x_inert_in * (p_pa / (R_GAS * np.maximum(T_K[grid.outlet_mask], 250.0))) if x_inert_in > 1.0e-9 else 0.0
+            c_tot_o = (c1 + c2 + c3 + c4 + c5 + c6)[grid.outlet_mask] + c_inert_o
+            outlet_pah_ppm = float(np.sum(w_o * c6[grid.outlet_mask]) / max(float(np.sum(w_o * c_tot_o)), 1.0e-18)) * 1.0e6
+        else:
+            outlet_pah_ppm = 0.0
+        peak_pah_mol_m3 = float(np.max(c6)) if c6.size else 0.0
+    else:
+        pah_flux_mol_s = 0.0
+        pah_c_flux = 0.0
+        outlet_pah_ppm = 0.0
+        peak_pah_mol_m3 = 0.0
+        h_imbalance_pct = None
+
+    outlet_c_flux = byproduct_flux + pah_c_flux + float(np.sum(q_out_field * (n_c1 * c1 + 2.0 * c2 + 6.0 * c3 + 2.0 * c5)))
     efficiency = (total_c_rate / max(inlet_c_flux, 1.0e-15)) if inlet_c_flux > 0 else 0.0
     inst_imbalance_pct = (
         None if non_finite_exit or inlet_c_flux <= 0.0
@@ -2008,6 +2567,15 @@ def solve_species_3d(
         soot_yield_pct=soot_yield_pct,
         wall_deposition_pct=wall_deposition_pct,
         peak_soot_area_m_inv=peak_soot_area_m_inv,
+        r_c_micro=r_c_micro,
+        r_c_macro=r_c_macro,
+        eta_tow=eta_tow,
+        c6=c6,
+        pah_c_flux=pah_c_flux,
+        pah_flux_mol_s=pah_flux_mol_s,
+        outlet_pah_ppm=outlet_pah_ppm,
+        peak_pah_mol_m3=peak_pah_mol_m3,
+        h_imbalance_pct=h_imbalance_pct,
     )
 
 
@@ -2048,13 +2616,26 @@ def compute_net_molar_source(
     c3 = spec_res.c3
     c4 = spec_res.c4
     c5 = spec_res.c5 if spec_res.c5 is not None else np.zeros_like(c1)
-
-    x_prec_in = config.fraction / 100.0
-    x_h2_in = (1.0 - x_prec_in) if config.carrier == "hydrogen" else 0.0
-    terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
+    c6 = spec_res.c6 if spec_res.c6 is not None else np.zeros_like(c1)
 
     is_m6_propane = config.gas == "propane" and is_m6_propane_kinetics(config.kineticsModel)
     is_m6_methane = config.gas == "methane" and is_m6_methane_kinetics(config.kineticsModel)
+    is_m7_pah = config.gas == "methane" and is_m7_pah_kinetics(config.kineticsModel)
+
+    d_eff6_r: np.ndarray | None = None
+    d_in_tow_6: np.ndarray | None = None
+    if is_m7_pah:
+        d_mol6, d_eff6_r, _ = m7_pyrene_diffusivity(config, micro, T_K)
+        if micro.microstructure_model == "m7-dual-scale-tow":
+            d_in_tow_6 = m7_pyrene_in_tow_diffusivity(micro, d_mol6, T_K)
+
+    x_prec_in = config.fraction / 100.0
+    x_h2_in = (1.0 - x_prec_in) if config.carrier == "hydrogen" else 0.0
+    terms = _surface_terms(
+        config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin,
+        d_eff6_r=d_eff6_r, d_in_tow_6=d_in_tow_6,
+    )
+
     use_wall = config.wallReactionMode == "graphite-wall"
     sv_wall = (
         (m6_wall_sv_3d(grid) if isinstance(grid, CartesianGrid3D) else m6_wall_sv_2d(grid)) * void
@@ -2066,10 +2647,14 @@ def compute_net_molar_source(
         s1_tot = terms["surf1"] + pw1
         s2_tot = terms["surf2"] + pw2
         s3_tot = terms["surf3"] + pw3
+        s6_tot = (terms["surf6"] + pw3) if ("surf6" in terms) else None
     else:
         s1_tot, s2_tot, s3_tot = terms["surf1"], terms["surf2"], terms["surf3"]
+        s6_tot = terms["surf6"] if ("surf6" in terms) else None
 
-    dn_soot = 0.0
+    dn_soot: np.ndarray | float = 0.0
+    dn_g4: np.ndarray | float = 0.0
+    dn_s6: np.ndarray | float = 0.0
     if is_m6_propane:
         k1_eff = void * kin["k_g1"]
         k_g2a = kin["k_g2a"]
@@ -2098,6 +2683,39 @@ def compute_net_molar_source(
             theta_s = m3_lh_site_fraction("m3-lh-pathway", c2, c4, c5, hydrogen_inhibition_scale=h_scale)
             _, _, k_c3_soot, _, _, _ = m6_soot_terms(T_K, spec_res.c_soot, spec_res.n_soot, soot_gas_void, theta_s, kin["k_s3"])
             dn_soot = 2.0 * k_c3_soot * c3
+    elif is_m7_pah:
+        feed_ratio = x_h2_in / max(x_prec_in, 1.0e-12)
+        i_h2_feed_hom = m6_gri_h2_inhibition(T_K, config.pressure, feed_ratio)
+        i_h2_surf_act = _creck_methane_activation_h2_inhibition(T_K, c4, c1)
+        if use_wall and sv_wall is not None:
+            act_scale_wall = float(np.clip(getattr(config, "methaneActivationScale", 1.0), 0.0, 10.0))
+            k_g1_wall = m6_methane_activation_velocity(T_K, activation_scale=act_scale_wall, kinetics_model=config.kineticsModel) * sv_wall
+        else:
+            k_g1_wall = 0.0
+        k1_eff = void * kin["k_g1"] * i_h2_feed_hom + (grid.porous_frac * kin["k_g1_surface"] + k_g1_wall) * i_h2_surf_act
+        dn_g1 = (kin["nu_c2_from_1"] + kin["nu_h2_from_1"] - 1.0) * k1_eff * c1
+        dn_g2 = void * kin["y_c2h2"] * kin["k_g2"] * c2
+        k_g3 = m6_norinaga_aromatization_rate(T_K, config.pressure, c5)
+        dn_g3 = -(2.0 / 3.0) * void * k_g3 * c5
+        t_clip = np.clip(T_K, 280.0, 2600.0)
+        c_tot_id = (config.pressure * 1000.0) / (R_GAS * t_clip)
+        x_h2_loc = np.clip(c4 / np.maximum(c_tot_id, 1.0e-12), 0.0, 0.95)
+        f_h2_c6 = m7_creck_c6_h2_inhibition(t_clip, config.pressure, x_h2_loc)
+        k_g4_self = m7_creck_c6_base_rate(t_clip, config.pressure) * f_h2_c6
+        k_bi_eff = m7_creck_haca_rate(t_clip) * np.minimum(f_h2_c6, 1.0)
+        k_g4a = k_g4_self + k_bi_eff * np.maximum(c5, 0.0)
+        k_g4b = 5.0 * k_bi_eff * np.maximum(c3, 0.0)
+        dn_g4 = void * (0.5 * k_g4a * c3 - 0.5 * k_g4b * c5)
+        if s6_tot is not None and "k_s6" in kin:
+            dn_s6 = s6_tot * 4.0 * kin["k_s6"] * c6
+        if spec_res.c_soot is not None and spec_res.n_soot is not None:
+            soot_gas_void = np.where(porous | opaque, 0.0, void)
+            h_scale = float(np.clip(config.hydrogenInhibitionScale, 0.1, 10.0))
+            theta_s = m3_lh_site_fraction("m3-lh-pathway", c2, c4, c5, hydrogen_inhibition_scale=h_scale)
+            _, _, k_c3_soot, _, a_soot, _ = m6_soot_terms(T_K, spec_res.c_soot, spec_res.n_soot, soot_gas_void, theta_s, kin["k_s3"])
+            k_c6_dim = soot_gas_void * m7_pyrene_dimerization_rate(t_clip) * np.maximum(c6, 0.0)
+            k_c6_cond = soot_gas_void * theta_s * kin["k_s6"] * a_soot
+            dn_soot = 2.0 * k_c3_soot * c3 + 4.0 * (k_c6_dim + k_c6_cond) * c6
     elif config.gas == "propane":
         k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) / (1.0 + 2.2 * c4)
         dn_g1 = (kin["nu_c2_from_1"] + kin["nu_h2_from_1"] - 1.0) * k1_eff * c1
@@ -2123,7 +2741,7 @@ def compute_net_molar_source(
     dn_s5 = 0.0
     dn_s3 = s3_tot * 2.0 * kin["k_s3"] * c3
 
-    n_dot = dn_g1 + dn_g2 + dn_g3 + dn_s1 + dn_s2 + dn_s5 + dn_s3 + dn_soot
+    n_dot = dn_g1 + dn_g2 + dn_g3 + dn_g4 + dn_s1 + dn_s2 + dn_s5 + dn_s3 + dn_s6 + dn_soot
 
     # Mandatory Darcy-percolation gate: g = (k_eff / (k_eff + 1e-10)) * smoothstep(eps, eps_close + 0.01, 0.04)
     k_eff_dir = micro.kappa
@@ -2133,7 +2751,14 @@ def compute_net_molar_source(
         k_eff_dir = np.maximum(k_eff_dir, micro.kappa_theta)
     eps_close = stefan_percolation_porosity(config.microstructureModel, config.fiberOrientation)
     darcy_gate = k_eff_dir / (k_eff_dir + 1.0e-10)
-    perc_gate = smoothstep_closure_gate(micro.eps, eps_close + 0.01, 0.04)
+    if (
+        micro.microstructure_model == "m7-dual-scale-tow"
+        and micro.eps_macro is not None
+        and micro.dual_part is not None
+    ):
+        perc_gate = smoothstep_closure_gate(micro.eps_macro, micro.dual_part.eps_macro_closed + 0.01, 0.04)
+    else:
+        perc_gate = smoothstep_closure_gate(micro.eps, eps_close + 0.01, 0.04)
     porous_gate = np.where(porous, darcy_gate * perc_gate, 1.0)
     return np.where(opaque | grid.outlet_mask, 0.0, n_dot * porous_gate)
 
@@ -2150,6 +2775,8 @@ def compute_c_sum_over_c_ideal(
     c_ideal = p_pa / (R_GAS * np.maximum(T_K, 250.0))
     c5 = spec_res.c5 if spec_res.c5 is not None else np.zeros_like(spec_res.c1)
     c_sum = spec_res.c1 + spec_res.c2 + spec_res.c3 + spec_res.c4 + c5
+    if spec_res.c6 is not None:
+        c_sum = c_sum + spec_res.c6
     x_prec_in = 0.0 if config.gas == "argon" else config.fraction / 100.0
     x_h2_in = (1.0 - x_prec_in) if config.carrier == "hydrogen" else 0.0
     x_inert = max(0.0, 1.0 - x_prec_in - x_h2_in)

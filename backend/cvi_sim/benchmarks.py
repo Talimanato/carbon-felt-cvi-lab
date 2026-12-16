@@ -541,6 +541,8 @@ class BenchmarkRunRequest(BaseModel):
             raise ValueError("固定迭代模式不支持自定义欠松弛系数，请切换到自适应组分收敛模式")
         if self.kineticsModel in PROPANE_KINETICS_MODELS:
             raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m6-propane-pathway)")
+        if self.kineticsModel == "m7-high-t-pah-soot" and bool(self.hydrogenSiteSaturation):
+            raise ValueError("M7 高温多环芳烃炭黑动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
         if self.kineticsModel == "m6-high-t-soot" and bool(self.hydrogenSiteSaturation):
             raise ValueError("M6 高温/低压甲烷动力学模型 (m6-high-t-soot) 不能与传统氢气双位点/局部饱和模型同时启用")
         if self.kineticsModel != "legacy" and bool(self.hydrogenSiteSaturation):
@@ -1150,13 +1152,17 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         ((row.get("prediction") or {}).get("boundaryAudit") or {}).get("controlMode") not in (None, "flow")
         for row in rows
     )
+    is_m7_trial = (
+        req.microstructureModel == "m7-dual-scale-tow"
+        or req.kineticsModel == "m7-high-t-pah-soot"
+    )
     is_m6_trial = (
         req.kineticsModel == "m6-high-t-soot"
         or req.wallReactionMode != "off"
     )
     is_m3_trial = (
-        req.microstructureModel != "legacy"
-        or (req.kineticsModel not in ("legacy", "m6-high-t-soot"))
+        req.microstructureModel not in ("legacy", "m7-dual-scale-tow")
+        or (req.kineticsModel not in ("legacy", "m6-high-t-soot", "m7-high-t-pah-soot"))
         or req.fiberOrientation != "isotropic"
     )
     is_m4_trial = (
@@ -1174,10 +1180,36 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         or is_m3_trial
         or is_m4_trial
         or is_m6_trial
+        or is_m7_trial
     )
     score = fixed_scorecard(rows, mean_abs) if fixed_suite else None
     interpretation_params: dict[str, Any] = {}
-    if is_m6_trial:
+    if is_m7_trial:
+        m7_parts: list[str] = []
+        if req.microstructureModel != "legacy":
+            m7_parts.append(f"微结构={req.microstructureModel}")
+        if req.kineticsModel != "legacy":
+            m7_parts.append(f"动力学={req.kineticsModel}")
+        if req.wallReactionMode != "off":
+            m7_parts.append(f"炉壁反应={req.wallReactionMode}")
+        if req.fiberOrientation != "isotropic":
+            m7_parts.append(f"纤维取向={req.fiberOrientation}")
+        if req.thermalBoundaryMode != "legacy":
+            m7_parts.append(f"热边界={req.thermalBoundaryMode}")
+        if req.substepConservationMode != "legacy-frozen":
+            m7_parts.append(f"子步守恒={req.substepConservationMode}")
+        if req.textureDensityModel != "legacy":
+            m7_parts.append(f"织构密度={req.textureDensityModel}")
+        elif req.textureDensityCoupling:
+            m7_parts.append("织构密度耦合=legacy")
+        if req.molarExpansionFlow:
+            m7_parts.append("摩尔膨胀流=on")
+        interpretation_code = "BENCHMARK_INTERP_M7_TRIAL"
+        interpretation = (
+            f"M7 物理候选试算（{'，'.join(m7_parts)}），不计入固定 CVI-7/1 验收；"
+            "仅在 developmentMetrics 中汇报对照指标。"
+        )
+    elif is_m6_trial:
         m6_parts: list[str] = []
         if req.kineticsModel != "legacy":
             m6_parts.append(f"动力学={req.kineticsModel}")
@@ -1363,6 +1395,8 @@ def run_sealed2mm_ablation(
     unknown = [cid for cid in selected_ids if cid not in SEALED2MM_ABLATION_SPECS]
     if unknown:
         raise ValueError("未知 sealed-2mm 消融算例: " + ", ".join(unknown))
+    if kinetics_model == "m7-high-t-pah-soot" and any(bool(sm) for sm in site_models):
+        raise ValueError("M7 高温多环芳烃炭黑动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
     if kinetics_model == "m6-high-t-soot" and any(bool(sm) for sm in site_models):
         raise ValueError("M6 高温/低压甲烷动力学模型 (m6-high-t-soot) 不能与传统氢气双位点/局部饱和模型同时启用")
     if kinetics_model != "legacy" and any(bool(sm) for sm in site_models):

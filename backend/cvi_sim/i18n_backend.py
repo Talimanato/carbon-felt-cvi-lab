@@ -188,11 +188,14 @@ _EXACT_ERRORS_EN: dict[str, str] = {
     "织构或双位点模型仅支持 Python FVM 双向耦合": "Texture or two-site models are only supported in Python FVM two-way coupled mode",
     "氢气双位点模型仅支持内置甲烷机理，不能叠加原织构模型": "Hydrogen two-site saturation only supports the built-in methane mechanism and cannot be combined with legacy texture coupling",
     "M3 微结构模型仅支持 Python FVM 双向耦合求解器": "M3 microstructure models only support the Python FVM two-way coupled solver",
+    "M7 双尺度微结构模型 (m7-dual-scale-tow) 仅支持 Python FVM 双向耦合求解器": "M7 dual-scale tow microstructure model (m7-dual-scale-tow) only supports the Python FVM two-way coupled solver",
     "M3 动力学模型仅支持 Python FVM 双向耦合内置甲烷机理": "M3 kinetics models only support the built-in methane mechanism in Python FVM two-way coupled mode",
     "M3 动力学模型不能与传统氢气双位点/局部饱和模型同时启用": "M3 kinetics models cannot be combined with legacy hydrogen two-site or local saturation models",
     "M6 高温炭黑动力学模型 (m6-high-t-soot) 仅支持 Python FVM 双向耦合内置甲烷机理": "M6 high-temperature soot kinetics model (m6-high-t-soot) only supports the built-in methane mechanism in Python FVM two-way coupled mode",
     "M6 高温炭黑动力学模型不能与传统氢气双位点/局部饱和模型同时启用": "M6 high-temperature soot kinetics model cannot be combined with legacy hydrogen two-site or local saturation models",
     "M6 高温/低压甲烷动力学模型 (m6-high-t-soot) 不能与传统氢气双位点/局部饱和模型同时启用": "M6 high-temperature/low-pressure methane kinetics model (m6-high-t-soot) cannot be combined with legacy hydrogen two-site or local saturation models",
+    "M7 高温多环芳烃炭黑动力学模型 (m7-high-t-pah-soot) 仅支持 Python FVM 双向耦合内置甲烷机理": "M7 high-temperature heavy-PAH soot kinetics model (m7-high-t-pah-soot) only supports the built-in methane mechanism in Python FVM two-way coupled mode",
+    "M7 高温多环芳烃炭黑动力学模型不能与传统氢气双位点/局部饱和模型同时启用": "M7 high-temperature heavy-PAH soot kinetics model cannot be combined with legacy hydrogen two-site or local saturation models",
     "M6 丙烷动力学模型 (m6-propane-pathway) 仅支持 Python FVM 双向耦合内置丙烷机理": "M6 propane kinetics model (m6-propane-pathway) only supports the built-in propane mechanism in Python FVM two-way coupled mode",
     "M6 丙烷动力学模型不能与传统氢气双位点/局部饱和模型同时启用": "M6 propane kinetics model cannot be combined with legacy hydrogen two-site or local saturation models",
     "高温石墨壁面反应模式 (graphite-wall) 仅支持 Python FVM 双向耦合内置甲烷或丙烷机理": "Hot graphite wall reaction mode (graphite-wall) only supports built-in methane or propane mechanisms in Python FVM two-way coupled mode",
@@ -200,6 +203,10 @@ _EXACT_ERRORS_EN: dict[str, str] = {
     "低于 1.0 kPa 的超低压工况仅支持 M6 高温炭黑动力学模型 (m6-high-t-soot)，当前模型须满足 1.0–100 kPa": "Ultra-low pressures below 1.0 kPa require the M6 high-temperature soot kinetics model (m6-high-t-soot); the selected model is limited to 1.0–100 kPa",
     "工艺时间表温度超过 1300 °C 仅支持 M6 高温炭黑动力学模型 (m6-high-t-soot)，当前模型须满足 800–1300 °C": "Process schedule temperatures above 1300 °C require the M6 high-temperature soot kinetics model (m6-high-t-soot); the selected model is limited to 800–1300 °C",
     "工艺时间表压力低于 1.0 kPa 仅支持 M6 高温炭黑动力学模型 (m6-high-t-soot)，当前模型须满足 1.0–100 kPa": "Process schedule pressures below 1.0 kPa require the M6 high-temperature soot kinetics model (m6-high-t-soot); the selected model is limited to 1.0–100 kPa",
+    "炉温超过 1300 °C 仅支持 M6/M7 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot)，当前模型须满足 800–1300 °C": "Temperatures above 1300 °C require an M6/M7 high-temperature soot kinetics model (m6-high-t-soot or m7-high-t-pah-soot); the selected model is limited to 800–1300 °C",
+    "低于 1.0 kPa 的超低压工况仅支持 M6/M7 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot)，当前模型须满足 1.0–100 kPa": "Ultra-low pressures below 1.0 kPa require an M6/M7 high-temperature soot kinetics model (m6-high-t-soot or m7-high-t-pah-soot); the selected model is limited to 1.0–100 kPa",
+    "工艺时间表温度超过 1300 °C 仅支持 M6/M7 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot)，当前模型须满足 800–1300 °C": "Process schedule temperatures above 1300 °C require an M6/M7 high-temperature soot kinetics model (m6-high-t-soot or m7-high-t-pah-soot); the selected model is limited to 800–1300 °C",
+    "工艺时间表压力低于 1.0 kPa 仅支持 M6/M7 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot)，当前模型须满足 1.0–100 kPa": "Process schedule pressures below 1.0 kPa require an M6/M7 high-temperature soot kinetics model (m6-high-t-soot or m7-high-t-pah-soot); the selected model is limited to 1.0–100 kPa",
     "CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m6-propane-pathway)": "CVI-7/1 literature benchmarks cover methane cases only and do not support the propane kinetics model (m6-propane-pathway)",
     "M4 热边界模式 (danckwerts-pid) 仅支持 Python FVM 双向耦合求解器": "M4 thermal boundary mode (danckwerts-pid) only supports the Python FVM two-way coupled solver",
     "M4 子步守恒模式仅支持 Python FVM 双向耦合求解器": "M4 substep conservation mode only supports the Python FVM two-way coupled solver",
@@ -318,6 +325,7 @@ _EXACT_ERRORS_EN: dict[str, str] = {
     "自定义气相机理在当前温压条件生成了非有限速率": "Custom gas mechanism produced non-finite reaction rates at the current temperature and pressure",
     # openfoam_engine.py
     "OpenFOAM 算例导出与求解暂不支持 M3/M4 候选微结构、动力学、热边界、子步守恒、织构密度或摩尔膨胀流模型，请先切回 legacy 默认模型": "OpenFOAM case export and solve do not yet support M3/M4 microstructure, kinetics, thermal boundary, substep conservation, texture-density, or molar-expansion models; switch back to legacy defaults first",
+    "OpenFOAM 算例导出与求解暂不支持 M3/M4/M6/M7 候选微结构、动力学、壁面反应、热边界、子步守恒、织构密度或摩尔膨胀流模型，请先切回 legacy 默认模型": "OpenFOAM case export and solve do not yet support M3/M4/M6/M7 microstructure, kinetics, wall reaction, thermal boundary, substep conservation, texture-density, or molar-expansion models; switch back to legacy defaults first",
     "OpenFOAM 引擎仅支持流量控制模式 (flow)": "OpenFOAM engine only supports flow-control mode (flow)",
     "OpenFOAM 仿真已取消": "OpenFOAM simulation cancelled",
     "OpenFOAM + Cantera 耦合求解": "OpenFOAM + Cantera coupled solve",
@@ -470,6 +478,8 @@ _WINDOW_ISSUE_EN: dict[str, str] = {
     "WINDOW_M3_LH_PATHWAY": "M3 trial kinetics model (m3-lh-pathway / F4) active: competitive single-site LH inhibition (K_H2=3.8, K_HC=2.5 m³/mol), wall-saturated CH₄ activation (S_sat=1.8×10⁴ m⁻¹), and Cantera GRI-3.0 1% C₂H₄ (0.2 s, y_C2H2=1.0) carbon/hydrogen-conserving pathway; excluded from fixed CVI-7/1 acceptance.",
     "WINDOW_M6_PROPANE_PATHWAY": "M6 atom-balanced propane kinetics model (m6-propane-pathway) active: CRECK C1–C3 HT homogeneous cracking tables, explicit C₂H₂ aromatization pathway, and competitive single-site LH H₂ inhibition (propane feed only); excluded from fixed CVI-7/1 acceptance.",
     "WINDOW_M6_HIGH_T_SOOT": "M6 high-temperature/low-pressure methane & soot kinetics model (m6-high-t-soot) active: isothermal Cantera GRI-3.0 tables, CRECK site-saturation & Hertz–Knudsen collision ceilings, and carbon-conserving Leung–Lindstedt–Jones + LH soot aerosol sink; excluded from fixed CVI-7/1 acceptance.",
+    "WINDOW_M7_DUAL_SCALE_TOW": "M7 coupled dual-scale tow + inter-tow macropore microstructure model (m7-dual-scale-tow / D3_cmt_cc2_ec06) active: zero-fitting Coindreau–Vignoles (2005) & Vignoles (2007) synchrotron CMT parameters tracking intra-tow micropores and inter-tow macropores explicitly; excluded from fixed CVI-7/1 acceptance.",
+    "WINDOW_M7_HIGH_T_PAH_SOOT": "M7 high-temperature heavy-PAH & soot kinetics model (m7-high-t-pah-soot / P6-pure-pah) active: static CRECK CVICVD_2210 tables tracking pyrene surrogate (C₁₆H₁₀), pure PAH-dimerization nucleation, and carbon/hydrogen-conserving soot growth; excluded from fixed CVI-7/1 acceptance.",
     "WINDOW_M6_GRAPHITE_WALL": "M6 hot graphite furnace wall reaction mode (wallReactionMode=graphite-wall) active: geometry-based smooth-wall CH₄ activation and pyrocarbon wall deposition competition on FVM wall faces; excluded from fixed CVI-7/1 acceptance.",
     "WINDOW_HIGH_T_ABOVE_1300C": "Furnace temperature exceeds 1300 °C (M6 extended 1300–1450 °C regime): gas-phase soot nucleation and hot-wall carbon depletion risk is elevated; interpret alongside high-T blind benchmarks and carbon-balance audits.",
     "WINDOW_M4_THERMAL_DANCKWERTS": "M4 thermal boundary mode (danckwerts-pid) active: Danckwerts convective inlet enthalpy, solid matrix conduction across opaque faces, hot-zone PID control, and thin-wall tube subgrid threshold aligned to wall < dx; excluded from fixed CVI-7/1 acceptance.",
@@ -503,6 +513,8 @@ _WINDOW_ISSUE_ZH_TO_CODE: dict[str, str] = {
     "已启用 M3 试算动力学模型 (m3-lh-pathway / F4)：采用竞争单活性位点 LH 抑制 (K_H2=3.8, K_HC=2.5 m³/mol)、壁面饱和 CH₄ 活化 (S_sat=1.8×10⁴ m⁻¹) 与 Cantera GRI-3.0 1% C₂H₄ (0.2 s, y_C2H2=1.0) 碳氢守恒路径，不计入固定 CVI-7/1 验收。": "WINDOW_M3_LH_PATHWAY",
     "已启用 M6 丙烷原子守恒动力学模型 (m6-propane-pathway)：采用 CRECK C1–C3 高温均相裂解表、显式 C₂H₂ 芳构化路径及竞争单活性位点 LH 氢抑制，仅适用于丙烷气源，不计入固定 CVI-7/1 验收。": "WINDOW_M6_PROPANE_PATHWAY",
     "已启用 M6 高温/低压甲烷与烟炱动力学模型 (m6-high-t-soot)：采用等温 Cantera GRI-3.0 查表、CRECK 位点饱和与 Hertz–Knudsen 碰撞上限，以及 Leung–Lindstedt–Jones + LH 碳守恒烟炱气溶胶沉降通道，不计入固定 CVI-7/1 验收。": "WINDOW_M6_HIGH_T_SOOT",
+    "已启用 M7 双尺度纤维束-束间大孔微结构模型 (m7-dual-scale-tow / D3_cmt_cc2_ec06)：基于 Coindreau–Vignoles (2005) 与 Vignoles (2007) 同步辐射 CMT 零拟合参数显式追踪束内微孔与束间大孔，不计入固定 CVI-7/1 验收。": "WINDOW_M7_DUAL_SCALE_TOW",
+    "已启用 M7 高温多环芳烃与炭黑动力学模型 (m7-high-t-pah-soot / P6-pure-pah)：基于 CRECK CVICVD_2210 静态查表显式追踪芘代理重芳烃 (C₁₆H₁₀)、纯 PAH 二聚成核及碳氢双守恒烟炱生长，不计入固定 CVI-7/1 验收。": "WINDOW_M7_HIGH_T_PAH_SOOT",
     "已启用 M6 热石墨炉壁非均相反应 (wallReactionMode=graphite-wall)：仅依据 FVM 边界几何面积引入光滑石墨壁面活化与热解碳壁面沉积竞争，不计入固定 CVI-7/1 验收。": "WINDOW_M6_GRAPHITE_WALL",
     "炉温高于 1300 °C（1300–1450 °C M6 高温扩展区），烟炱成核与热炉壁碳消耗风险显著升高，需结合高温盲测与碳守恒审计解释。": "WINDOW_HIGH_T_ABOVE_1300C",
     "已启用 M4 热边界模式 (danckwerts-pid)：采用 Danckwerts 入口对流焓边界、不透明界面基体导热及热区控温 PID（并将薄壁圆筒 subgrid 阈值对齐至 wall < dx），不计入固定 CVI-7/1 验收。": "WINDOW_M4_THERMAL_DANCKWERTS",
@@ -715,6 +727,10 @@ _BLIND_PRESET_LABELS_ZH: dict[str, str] = {
     "m6-propane-pathway": "冻结 TS-Bosanquet + M6 丙烷路径 (M1 自适应)",
     "m6-high-t-soot": "冻结 TS-Bosanquet + M6 高温烟炱 (M1 自适应)",
     "m6-high-t-soot-wall": "冻结 TS-Bosanquet + M6 高温烟炱 + 石墨炉壁 (M1 自适应)",
+    "m7-dual-scale-propane": "冻结 M7 双尺度纤维束 + M6 丙烷路径 (M1 自适应)",
+    "m7-dual-scale-methane": "冻结 M7 双尺度纤维束 + M3 LH-Pathway F4 (M1 自适应)",
+    "m7-high-t-pah-soot": "冻结 TS-Bosanquet + M7 高温多环芳烃烟炱 (M1 自适应)",
+    "m7-high-t-pah-soot-wall": "冻结 TS-Bosanquet + M7 高温多环芳烃烟炱 + 石墨炉壁 (M1 自适应)",
 }
 
 _BLIND_GAP_DETAIL_ZH: dict[str, str] = {
@@ -756,6 +772,31 @@ def _localize_interpretation_en(payload: Mapping[str, Any]) -> str:
     scm = payload.get("speciesConvergenceMode", "fixed")
     hss = payload.get("hydrogenSiteSaturation", False)
 
+    is_m7 = (code == "BENCHMARK_INTERP_M7_TRIAL") or (mm == "m7-dual-scale-tow" or km == "m7-high-t-pah-soot")
+    if is_m7:
+        parts: list[str] = []
+        if mm != "legacy":
+            parts.append(f"microstructure={mm}")
+        if km != "legacy":
+            parts.append(f"kinetics={km}")
+        if wm != "off":
+            parts.append(f"wallReaction={wm}")
+        if fo != "isotropic":
+            parts.append(f"orientation={fo}")
+        if tb != "legacy":
+            parts.append(f"thermal={tb}")
+        if sc != "legacy-frozen":
+            parts.append(f"substep={sc}")
+        if tdm != "legacy":
+            parts.append(f"texture={tdm}")
+        elif tdc:
+            parts.append("textureCoupling=legacy")
+        if mef:
+            parts.append("molarExpansion=on")
+        return (
+            f"M7 candidate physics trial ({', '.join(parts)}), excluded from fixed CVI-7/1 acceptance; "
+            "comparative metrics are reported in developmentMetrics only."
+        )
     is_m6 = (code == "BENCHMARK_INTERP_M6_TRIAL") or (km == "m6-high-t-soot" or wm != "off")
     if is_m6:
         parts: list[str] = []
@@ -1014,7 +1055,14 @@ def _localize_blind_zh(payload: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(r, Mapping) and r.get("skipped") and r.get("skipCode") == "PRESET_METHANE_ONLY":
                 pid = str(r.get("modelPreset", ""))
                 km = str(r.get("kineticsModel", ""))
-                prefix = "M6 甲烷动力学预设" if km.startswith("m6-") else "M3 动力学预设"
+                if km == "m7-high-t-pah-soot":
+                    prefix = "M7 高温多环芳烃烟炱预设"
+                elif pid.startswith("m7-"):
+                    prefix = "M7 双尺度甲烷预设"
+                elif km.startswith("m6-"):
+                    prefix = "M6 甲烷动力学预设"
+                else:
+                    prefix = "M3 动力学预设"
                 res_rows.append({
                     **r,
                     "skipReason": f"{prefix}「{pid}」({km}) 仅支持甲烷 (CH4)，已在丙烷数据集上自动跳过。",
@@ -1022,9 +1070,10 @@ def _localize_blind_zh(payload: Mapping[str, Any]) -> dict[str, Any]:
             elif isinstance(r, Mapping) and r.get("skipped") and r.get("skipCode") == "PRESET_PROPANE_ONLY":
                 pid = str(r.get("modelPreset", ""))
                 km = str(r.get("kineticsModel", ""))
+                prefix = "M7 双尺度丙烷预设" if pid.startswith("m7-") else "M6 丙烷动力学预设"
                 res_rows.append({
                     **r,
-                    "skipReason": f"M6 丙烷动力学预设「{pid}」({km}) 仅支持丙烷 (C3H8)，已在甲烷数据集上自动跳过。",
+                    "skipReason": f"{prefix}「{pid}」({km}) 仅支持丙烷 (C3H8)，已在甲烷数据集上自动跳过。",
                 })
             else:
                 res_rows.append(r)
