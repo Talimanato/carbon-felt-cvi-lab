@@ -1,0 +1,368 @@
+# Independent Ground-Truth (GT) Registry & Blind Validation Audit
+
+This registry is the single engineering source of truth for the read-only independent international-journal blind validation suite in `carbon-felt-cvi-lab`, maintained under the provenance and separation rules of [gemini-handoff.md](gemini-handoff.md) (Section 5).
+
+---
+
+## 1. Governance Rules & Evaluation Protocol
+
+Every dataset recorded in this registry and exposed via [blind_validation.py](../../backend/cvi_sim/blind_validation.py) (`GET /api/validation/blind-catalog`, `POST /api/validation/blind`, and the interactive **Run Frozen Blind Validation** panel under **Results → Studies**) adheres strictly to the following non-negotiable rules:
+
+1. **Strict Split Isolation**: Every dataset carries `split = "blind"`, `scored = false`, `scorecard = null`, `frozenParameters = true`, and `zeroFitting = true`. Blind datasets never enter `CVI-7/1` fixed acceptance, `Li 2008` cross-condition transfer, or any calibration loop (`POST /api/calibrate`, `POST /api/calibrate/multi`).
+2. **Zero Parameter Tuning**: All frozen blind evaluations execute with `kineticScale = 1.0`, `hydrogenInhibitionScale = 1.0`, `surfaceActivationScale = 1.0`, `methaneActivationScale = 1.0`, M1 adaptive species convergence (`speciesConvergenceMode = "adaptive"`, `speciesRtol = 1e-3`, `speciesMaxIterations = 40`, `speciesRelaxation = 0.7`), and `substepConservationMode = "legacy-frozen"` unless an isolated diagnostic (such as M4 `reconcile-outlet` on Park `No. 6`) is explicitly labeled as such.
+3. **Zero Fabrication & Sanctioned Access Only**: Every ground-truth value is verified directly from primary peer-reviewed tables (`digitizedFlag = false`) or pixel-calibrated, crosshair-verified 350–600 DPI figure digitizations (`digitizedFlag = true`) obtained through open-access primary sources. Subscription-paywalled papers without open-access full text and portals protected by anti-bot proof-of-work challenges (`hal.science` Anubis) are strictly excluded rather than transcribed from memory or bypassed.
+4. **Honest Precursor Compatibility**: M3 methane kinetics presets (`m3-lh-saturated`, `m3-lh-pathway`) are defined only for built-in methane (`gas == "methane"`, enforced in [config.py](../../backend/cvi_sim/config.py)). When a mixed methane + propane blind batch runs, `POST /api/validation/blind` automatically emits a structured skipped row (`skipped = true`, `skipCode = "PRESET_METHANE_ONLY"`) for methane-only presets on propane datasets instead of failing the batch or silently substituting another model.
+5. **Non-Leakage Rule**: If any blind or holdout run is ever used to tune model parameters or select closures, that dataset permanently loses blind status and must be reclassified into a development split with fresh independent data sourced to replace it.
+
+---
+
+## 2. Master Summary Matrix (All 6 Verified Blind Datasets)
+
+| `sourceId` | Phase | Precursor / Gas | Lab & Lineage | Reactor Scale | Reproducible Cases | Spatial Readings | `digitizedFlag` | Role / Stress-Test Tag |
+|---|---|---|---|---|---:|---:|---|---|
+| `jeong2019-kicet` | M4 | $\text{CH}_4/\text{H}_2$ | KICET, South Korea (`independent-lab`) | Lab ($\varnothing 120\text{ mm}$ proxy) | 2 | 6 | `false` | 2.5D PAN felt Top/Center/Bottom FE-SEM growth rates & texture |
+| `nam2020-vast` | M4 | $\text{CH}_4/\text{H}_2$ (1:2) | VAST, Vietnam (`independent-lab`) | Lab ($\varnothing 45\text{ mm}$ proxy) | 9 | 0 | `false` | Pre-carbonized C/C cloth/pitch $P$ (`6.6–93.3 kPa`) & $T$ (`1000–1150 °C`) sweep |
+| `benzinger1998-1999-part23` | M4 | $\text{CH}_4/\text{Ar}$ | Univ. Karlsruhe, Germany (`same-lab-cross-substrate`) | Lab ($\varnothing 22\text{ mm}$ TGA) | 10 | 0 | `true` | Porous sintered $\alpha\text{-Al}_2\text{O}_3$ ceramic domain-boundary stress test (9 curves / 69 time pts + 1 `P100` check) |
+| `vignoles2012-lcts-propane` | M5 | Pure $\text{C}_3\text{H}_8$ | CNRS / LCTS Bordeaux, France (`independent-lab`) | Lab ($\varnothing 34\text{ mm}$) | 7 | 10 | `false` | 5 fibrous 2.5D preforms (10 Border/Center PyC thicknesses) + 2 60-ppi carbon foam stress tests |
+| `park1994-krict-propane` | M5 | $\text{C}_3\text{H}_8/\text{N}_2$ | KRICT / KAIST / ADD, South Korea (`independent-lab`) | Lab ($\varnothing 150\text{ mm}$) | 8 | 64 | `false` (Tables 3–4) / `true` (Fig. 2) | Full $L_8$ matrix (16 bulk density/porosity tabular pts + crusts) + 64 2 mm slice spatial densities |
+| `sohda1997-tanso-methane` | M5 | Pure $\text{CH}_4$ | Nippon Oil (Japan) / Clemson Univ. (USA) (`independent-lab`) | Lab ($\varnothing 74\text{ mm}$, $9\text{ mm}$ annulus) | 9 | 45 | `true` | 6 axial wall deposition profiles (45 spatial pts) + 3 rayon felt runs (`1400 °C` OOW) + 4 MS speciation checkpoints |
+| **M4 Subtotal** | M4 | 3 $\text{CH}_4$ | 2 independent + 1 Karlsruhe | All lab-scale | **21** *(11 indep.)* | **6** | — | 0 propane cases |
+| **M5 New Subtotal** | M5 | 2 $\text{C}_3\text{H}_8$ + 1 $\text{CH}_4$ | **3 independent** | All lab-scale | **24** *(24 indep.)* | **119** *(74 fibrous + 45 wall)* | — | **+15 propane cases, +119 spatial readings** |
+| **Cumulative Blind Total** | **M4 + M5** | **4 $\text{CH}_4$ + 2 $\text{C}_3\text{H}_8$** | **5 independent + 1 Karlsruhe** | **All lab-scale** | **45** *(35 indep.-lab; 33 excl. $\text{Al}_2\text{O}_3$/foam)* | **125** *(80 fibrous + 45 wall)* | — | **15 propane cases across 2 independent labs; zero overlap with `CVI-7/1` or Li 2008** |
+
+> **Counting transparency**:
+> - **45 reproducible cases** = `2` (Jeong) + `9` (Nam) + `10` (Benzinger) + `7` (Vignoles) + `8` (Park) + `9` (Sohda: 6 axial wall profiles + 3 rayon felt runs). Sohda's 4 exhaust MS gas-speciation checkpoints are tracked separately as diagnostic speciation points and are **not** added to the 45-case count.
+> - **35 strictly independent-lab cases** exclude Benzinger Parts II & III (`10` same-lab Karlsruhe cases); **33 non-stress-test cases** additionally exclude the `2` Vignoles 60-ppi vitreous carbon foam stress tests (`F1`, `F2`).
+> - **125 spatial readings** = `6` (Jeong Top/Center/Bottom) + `10` (Vignoles fibrous Border/Center) + `64` (Park 8 runs × 8 through-thickness 2 mm slices) + `45` (Sohda 6 axial wall profiles across $y = 12$–$190\text{ mm}$). Both the **125 total** and the **80 strictly inside fibrous preforms** sub-count are reported explicitly.
+
+---
+
+## 3. Verified Blind Dataset Cards (`gemini-handoff.md` §5 Metadata & Frozen-Model Findings)
+
+### 3.1 `jeong2019-kicet` — KICET 2.5D PAN Carbon Felt Vacuum ICVI (M4, South Korea)
+
+| §5 Field | Verified Primary Value |
+|---|---|
+| **`sourceId`** | `jeong2019-kicet` |
+| **`doi`** | [`10.4191/kcers.2019.56.3.09`](https://doi.org/10.4191/kcers.2019.56.3.09) — Jeong, Choi & Yoon, *J. Korean Ceram. Soc.* **56**(3) (2019) 291–297 |
+| **`lab`** | Korea Institute of Ceramic Engineering and Technology (KICET), Icheon, South Korea |
+| **`labLineage`** | `independent-lab` (South Korea — KICET; zero overlap with Karlsruhe/KIT, CSU, NPU, VAST, LCTS, KRICT, or Nippon Oil/Clemson) |
+| **`furnace`** | Vertical hot-wall tubular ICVI furnace (reconstructed isothermal zone $D = 120\text{ mm}$, $H = 240\text{ mm}$ matching printed $\tau = 1.3\text{ s}$ -> computed $\tau = 1.315\text{ s}$) |
+| **`specimens`** | 2 runs: `P5` (`5% CH4 / 95% H2`) and `P100` (`100% CH4`) |
+| **`material`** | 2.5D needle-punched PAN carbon felt disc, $\varnothing 50 \times 10\text{ mm}$, $\rho_0 = 0.45\text{ g/cm}^3$ (PAN $\rho_f = 1.76\text{ g/cm}^3 \Rightarrow \varepsilon_0 = 0.7443$, nominal $r_f = 3.5\text{ }\mu\text{m}$) |
+| **`fixture`** | Horizontal disc in vertical tubular hot zone; spatial FE-SEM sampling at Top (inlet-facing), Center, and Bottom (outlet-facing) across the $10\text{ mm}$ thickness |
+| **`gasBasis`** | Total flow $300\text{ sccm}$ (`0.30 SLM` at STP `273.15 K / 101.325 kPa`), $P_{\text{tot}} = 10\text{ Torr}$ (`1.3332 kPa`), $\tau = 1.3\text{ s}$; `P5`: $p_{\text{CH}_4} = 0.0667\text{ kPa}$, $p_{\text{H}_2} = 1.2666\text{ kPa}$; `P100`: $p_{\text{CH}_4} = 1.3332\text{ kPa}$ |
+| **`tpHistory`** | Isothermal $1200\text{ }^\circ\text{C}$ (`1473.15 K`), isobaric `1.3332 kPa`; thin-film growth regime (`5 h` steady-rate proxy) |
+| **`measurementMethod`** | FE-SEM PyC coating thickness growth rate [$\text{nm/h}$] (20 spots per zone -> 6 spatial readings) + XRD orientation angle (OA) & Raman $I_D/I_G$ texture classification |
+| **`uncertainty`** | `P5`: Top $23 \pm 8$, Center $17 \pm 4$, Bottom $14 \pm 5\text{ nm/h}$ (mean $18.0$); `P100`: Top $179 \pm 52$, Center $179 \pm 16$, Bottom $181 \pm 14\text{ nm/h}$ (mean $179.7$); `P100/P5 = 10.0x` (text: 8–12x) |
+| **`digitizedFlag`** | `false` (direct printed values from primary journal text/tables) |
+| **`missingItems`** | (1) Exact reactor tube ID & hot-zone length (reconstructed $D = 120\text{ mm}, H = 240\text{ mm} \Rightarrow \tau = 1.315\text{ s}$); (2) Exact PAN fiber radius ($3.5\text{ }\mu\text{m}$ nominal, $4.5\text{ }\mu\text{m}$ sensitivity); (3) Exact deposition duration (time-normalized $\text{nm/h}$ in thin-film limit) |
+| **`duplicateCheck`** | Confirmed absent from `CVI-7/1`, `Li 2008` transfer, and `CONTEXTUAL_PAPER_DATA` |
+| **`split`** | `"blind"` |
+
+**Primary Ground Truth & Frozen-Model Findings (`standard` grid, M1 adaptive, `failedSteps = 0`):**
+
+| Case / Preset | Top [nm/h] | Center [nm/h] | Bottom [nm/h] | Mean [nm/h] | Rel. Err. (`P5` / `P100`) | `P100 / P5` Ratio | Texture / Audit Note |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **Exp. `P5` (`5% CH4 / 95% H2`)** | 23 ± 8 | 17 ± 4 | 14 ± 5 | **18.0** | — | — | HT (`OA = 44.2°`, $I_D/I_G = 0.695$) |
+| **Exp. `P100` (`100% CH4`)** | 179 ± 52 | 179 ± 16 | 181 ± 14 | **179.7** | — | **10.0×** | LT (`OA = 118.0°`, $I_D/I_G = 0.968$) |
+| Frozen `legacy` | — | — | — | `0.01` / `63.46` | `-99.9%` / `-64.7%` | `6,346×` | Severe underprediction across vacuum/high-H₂ |
+| Frozen `ts-bosanquet` | — | — | — | `0.01` / `64.54` | `-99.9%` / `-64.1%` | `6,454×` | Microstructure alone does not fix vacuum cracking |
+| Frozen `m3-lh-saturated` | — | — | — | `1.24` / **`141.95`** | `-93.1%` / **`-21.0%`** | `114.5×` | 3× error cut on `P100`; ~55× ratio improvement |
+| Frozen `m3-lh-pathway` | — | — | — | `1.27` / **`138.35`** | `-92.9%` / **`-23.0%`** | **`108.9×`** | Best ratio; `P5` still ~14× low |
+
+- **Honest Gap**: At extreme vacuum + `95% H2` (`P5`, `1200 °C / 1.333 kPa`), even frozen M3 underpredicts by ~14× (`1.27` vs. `18.0 nm/h`). Moreover, the observed `P5 = HT / P100 = LT` texture inversion directly scopes M4-P3 (`textureDensityModel = "zhang2002-h2-ch4"`) to **`~1050–1120 °C, 15–35 kPa`** methane ICVI.
+
+---
+
+### 3.2 `nam2020-vast` — VAST Hanoi Pressure & Temperature Sweep (M4, Vietnam)
+
+| §5 Field | Verified Primary Value |
+|---|---|
+| **`sourceId`** | `nam2020-vast` |
+| **`doi`** | [`10.3303/CET2078036`](https://doi.org/10.3303/CET2078036) — Nam, Thu, Hong, Dung, Thanh & Huong, *Chem. Eng. Trans.* **78** (2020) 211–216 |
+| **`lab`** | Vietnam Academy of Science and Technology (VAST), Hanoi, Vietnam |
+| **`labLineage`** | `independent-lab` (Vietnam — VAST; zero overlap with all other M4/M5 labs) |
+| **`furnace`** | Nabertherm tubular furnace ($L = 1000\text{ mm}$; modeled isothermal hot zone $D = 45\text{ mm}$, $H = 200\text{ mm}$ consistent with Eq. 5 residence time $\tau = 5/10/20\text{ s}$) |
+| **`specimens`** | 9 isothermal runs: `C1-P6.6-T1100`, `C2-P15.0-T1100`, `C3-P30.0-T1100`, `C4-P60.0-T1100`, `C5-P93.3-T1100`, `C6-P16.0-T1000`, `C7-P16.0-T1050`, `C8-P16.0-T1100`, `C9-P16.0-T1150` |
+| **`material`** | Pre-carbonized carbon cloth + nanographite + coal-tar pitch C/C cube $10 \times 10 \times 10\text{ mm}$ (equiv. cylinder $D = 11.284\text{ mm} \times H = 10\text{ mm}$), $\rho_0 = 1.604$–$1.616\text{ g/cm}^3$, open porosity `14.64–15.39%`, closed porosity `13.71–14.12%` |
+| **`fixture`** | Single $1\text{ cm}^3$ preform centered in the isothermal zone of the tubular furnace |
+| **`gasBasis`** | $\text{CH}_4:\text{H}_2 = 1:2$ (`33.33% CH4 / 66.67% H2`), $90\text{ mL/min }\text{CH}_4 + 180\text{ mL/min }\text{H}_2 = 0.27\text{ SLM}$ (STP); $P_{\text{tot}} \in \{6.6, 15, 16, 30, 60, 93.3\}\text{ kPa}$ |
+| **`tpHistory`** | Isothermal $10\text{ h}$ per run; Table 1 pressure sweep (`1100 °C`, `6.6–93.3 kPa`); Table 2 temperature sweep (`16 kPa`, `1000–1150 °C`) |
+| **`measurementMethod`** | Hydrostatic balance (`< 1e-4 g` precision) bulk density [$\text{g/cm}^3$] & open/closed porosity [%] (direct tabular printout) |
+| **`uncertainty`** | Balance precision `< 1e-4 g`; `C2` (`15 kPa`) and `C8` (`16 kPa`) report identical final density `1.674 g/cm³` |
+| **`digitizedFlag`** | `false` (direct tabular numbers from Tables 1 & 2) |
+| **`missingItems`** | (1) Printed furnace ID "5 mm" is a physical typo (`< 10 mm` cube; $D = 45\text{ mm}, H = 200\text{ mm}$ reconstructed from Eq. 5 residence time); (2) Exact internal $S_v$ of pitch-impregnated cloth (approximated at $r_f = 5.0\text{ }\mu\text{m}$); (3) Upstream preheat length (sensitivity verified at $H = 600\text{ mm}$) |
+| **`duplicateCheck`** | Confirmed absent from `CVI-7/1`, `Li 2008` transfer, and `CONTEXTUAL_PAPER_DATA` |
+| **`split`** | `"blind"` |
+
+**Primary Ground Truth (Tables 1 & 2, direct tabular) & Frozen-Model Summary (`standard` grid, `failedSteps = 0`):**
+
+| Case | Sweep | $P$ [kPa] | $T$ [°C] | $\rho_0$ [$\text{g/cm}^3$] | $\varepsilon_{\text{open},0}$ [%] | $\rho_{\text{exp}}$ [$\text{g/cm}^3$] ($\Delta\rho$) | $\varepsilon_{\text{open,exp}}$ [%] |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `C1-P6.6-T1100` | Pressure | 6.6 | 1100 | 1.604 | 15.10 | 1.642 (+0.038) | 13.37 |
+| `C2-P15.0-T1100` | Pressure | 15.0 | 1100 | 1.606 | 15.39 | 1.674 (+0.068) | 11.88 |
+| `C3-P30.0-T1100` | Pressure | 30.0 | 1100 | 1.605 | 15.08 | 1.707 (+0.102) | 8.55 |
+| `C4-P60.0-T1100` | Pressure | 60.0 | 1100 | 1.612 | 14.71 | 1.715 (+0.103) | 8.21 |
+| `C5-P93.3-T1100` | Pressure | 93.3 | 1100 | 1.612 | 14.83 | 1.715 (+0.103) | 8.32 |
+| `C6-P16.0-T1000` | Temp. | 16.0 | 1000 | 1.615 | 14.64 | 1.629 (+0.014) | 13.31 |
+| `C7-P16.0-T1050` | Temp. | 16.0 | 1050 | 1.612 | 15.09 | 1.629 (+0.017) | 13.32 |
+| `C8-P16.0-T1100` | Temp. | 16.0 | 1100 | 1.606 | 15.39 | 1.674 (+0.068) | 11.88 |
+| `C9-P16.0-T1150` | Temp. | 16.0 | 1150 | 1.616 | 14.76 | 1.696 (+0.080) | 8.78 |
+
+| Frozen Preset | All-9 $\rho$ RMSE [$\text{g/cm}^3$] | All-9 $\Delta\rho$ MAPE [%] | Open-Pore (`C1,C2,C3,C8`) $\rho$ RMSE [$\text{g/cm}^3$] | Open-Pore $\Delta\rho$ MAPE [%] |
+|---|---:|---:|---:|---:|
+| `legacy` | 0.0462 | 77.44% | 0.0461 | 66.83% |
+| `ts-bosanquet` | 0.0583 | 87.76% | 0.0516 | 72.67% |
+| `m3-lh-saturated` | 0.0490 | 64.61% | 0.0351 | 48.73% |
+| **`m3-lh-pathway`** | **`0.0440`** | **`51.20%`** | **`0.0250`** | **`29.58%`** |
+
+- **Honest Gap**: Frozen `m3-lh-pathway` cuts open-pore (`6.6–30 kPa, 1100 °C`) $\Delta\rho$ MAPE by more than half (`66.83% -> 29.58%`), but at $\ge 60\text{ kPa}$ or $1150\text{ }^\circ\text{C}$, experimental open porosity plateaus at `8.2–8.8%` due to inter-ply crack bridging while felt solvers continue filling toward `EPS_CLOSED = 6.0%` (`+55%..+91%` overshoot).
+
+---
+
+### 3.3 `benzinger1998-1999-part23` — Sintered $\alpha\text{-Al}_2\text{O}_3$ Domain-Boundary Stress Test (M4, Germany)
+
+| §5 Field | Verified Primary Value |
+|---|---|
+| **`sourceId`** | `benzinger1998-1999-part23` |
+| **`doi`** | [`10.1016/S0008-6223(97)00238-8`](https://doi.org/10.1016/S0008-6223(97)00238-8) (Part II, *Carbon* **36**, 1998, 1033–1042) & [`10.1016/S0008-6223(97)00239-X`](https://doi.org/10.1016/S0008-6223(97)00239-X) (Part III, *Carbon* **37**, 1999, 181–193); digitized in Akhare et al., *npj Comput. Mater.* **10**:120 (2024), [`10.1038/s41524-024-01307-5`](https://doi.org/10.1038/s41524-024-01307-5) |
+| **`lab`** | Universität Karlsruhe (TH), Germany |
+| **`labLineage`** | `same-lab-cross-substrate` (same PI lineage as `CVI-7/1` Part V carbon felt; separate Parts II & III on sintered $\alpha\text{-Al}_2\text{O}_3$ ceramic — excluded from the 35 independent-lab count) |
+| **`furnace`** | Vertical thermobalance tubular reactor ($D = 22\text{ mm}$, $H = 80\text{ mm}$ hot-zone proxy, $\tau = 1.0\text{ s}$) |
+| **`specimens`** | 10 cases (9 unique TGA curves, 69 digitized time points + 1 `P_tot = 100 kPa` check): Part II (`B2-pCH4-{2.5,5,10,20}kPa-P20`), Part III pure (`B3-pure-{5,10,30,50,100}kPa`), and `B3-akhareP100-10kPa` |
+| **`material`** | Porous sintered $\alpha\text{-Al}_2\text{O}_3$ cylinder (NON-FELT ceramic substrate), $\varnothing 16 \times 20\text{ mm}$, $\rho_0 = 1.40\text{ g/cm}^3$, $\varepsilon_0 = 0.23$, mean pore diameter $d_p = 30\text{ }\mu\text{m}$ ($r_{f,\text{eq}} = 15\text{ }\mu\text{m}$) |
+| **`fixture`** | Vertical microbalance-suspended cylinder in $22\text{ mm}$ tubular reactor (suspension wire omitted) |
+| **`gasBasis`** | Constant $\tau = 1.0\text{ s}$ at $1100\text{ }^\circ\text{C}$ (`0.01554–0.31085 SLM` STP); Part II: $P_{\text{tot}} = 20\text{ kPa}$ $\text{CH}_4/\text{Ar}$ ($p_{\text{CH}_4} = 2.5, 5, 10, 20\text{ kPa}$); Part III: pure $\text{CH}_4$ at $P_{\text{tot}} = 5, 10, 30, 50, 100\text{ kPa}$ + `P_tot = 100 kPa` check |
+| **`tpHistory`** | Isothermal $1100\text{ }^\circ\text{C}$ (`1373.15 K`), isobaric per curve, $8$–$80\text{ h}$ continuous thermobalance trajectories |
+| **`measurementMethod`** | In-situ continuous thermobalance relative mass gain $\Delta m/m_0$ [-] (Akhare et al. 2024 digitized CSVs) |
+| **`uncertainty`** | Figure digitization uncertainty (~1–2% rel.); experimental ceramic asymptote saturates at $\Delta m/m_0 \approx 0.145$–$0.155$ ($\varepsilon_{\text{res}} \approx 12.7\%$) |
+| **`digitizedFlag`** | `true` (Akhare et al. 2024 open-access PiNDiff-CVI repository) |
+| **`missingItems`** | (1) Sintered ceramic capillary pore geometry (non-fibrous) and microbalance suspension wire; (2) Explicitly classified as same-lab / cross-substrate domain-boundary stress test |
+| **`duplicateCheck`** | Confirmed absent from `CVI-7/1` (Part V carbon felt), `Li 2008` transfer, and `CONTEXTUAL_PAPER_DATA` |
+| **`split`** | `"blind"` |
+
+**Frozen-Model Domain-Boundary Results (`standard` grid, `failedSteps = 0`):**
+
+| Frozen Preset | Part II Mean `|endErr|` [%] | Part III Pure Mean `|endErr|` [%] | Exp. Asymptote $\Delta m/m_0$ | Felt Solver Ceiling $\Delta m/m_0$ |
+|---|---:|---:|---:|---:|
+| `legacy` | +88.32% | +85.73% | 0.145–0.155 | ~0.255 |
+| `ts-bosanquet` | +92.77% | +94.45% | 0.145–0.155 | ~0.255 |
+| `m3-lh-saturated` | +101.37% | +100.01% | 0.145–0.155 | ~0.255 |
+| `m3-lh-pathway` | +100.67% | +99.34% | 0.145–0.155 | ~0.255 |
+
+- **Honest Gap**: All 4 carbon-felt models systematically overshoot (`+85.7%..+101.4%`, transient RMSE `0.104–0.124`), proving that carbon-felt closures (`EPS_CLOSED = 6.0%`, felt $S_v \approx 3.4\times$ ceramic capillary $4\varepsilon/d_p$) must **not** be extrapolated uncalibrated to sintered ceramic capillary substrates ($\varepsilon_{\text{res}} \approx 12.7\%$).
+
+---
+
+### 3.4 `vignoles2012-lcts-propane` — LCTS Bordeaux Pure Propane ICVI (M5, France)
+
+| §5 Field | Verified Primary Value |
+|---|---|
+| **`sourceId`** | `vignoles2012-lcts-propane` |
+| **`doi`** | [`10.1002/9781118217528.ch16`](https://doi.org/10.1002/9781118217528.ch16) (*Ceram. Eng. Sci. Proc.* **33**(8), 2012, 153–165); open-access companion extended paper *Carbon 2012* #133 ([CNRS PYROMAN PDF](https://www.pyroman.cnrs.fr/pyroman/wp-content/uploads/Carbon2012_133_ext_316.pdf)) |
+| **`lab`** | CNRS / LCTS (Laboratoire des Composites ThermoStructuraux, UMR 5801), Université de Bordeaux, Pessac, France |
+| **`labLineage`** | `independent-lab` (France — CNRS/LCTS Bordeaux; zero overlap with Karlsruhe/KIT, CSU, NPU, KICET, VAST, KRICT, or Nippon Oil/Clemson) |
+| **`furnace`** | Vertical hot-wall tubular ICVI reactor: inner diameter $D = 34\text{ mm}$, isothermal hot-zone length $H_{\text{hz}} = 30\text{ mm}$ ($\pm 10\text{ K}$) |
+| **`specimens`** | 7 runs: **5 fibrous 2.5D preforms** (`P5-1`, `P5-2`, `P5-3`, `P2-3`, `P0.5-1`) + **2 vitreous carbon foam stress tests** (`F1`, `F2`) |
+| **`material`** | Primary (P-series): 2.5D needle-punched fibrous carbon preform cylinders, $\varnothing 10 \times 10\text{ mm}$, Archimedes $\varepsilon_0 = 82\%$ ($0.82$), nominal PAN $\rho_f = 1.76\text{ g/cm}^3 \Rightarrow \rho_0 = 0.3168\text{ g/cm}^3$, $r_f = 3.5\text{ }\mu\text{m}$ ($4.5\text{ }\mu\text{m}$ sensitivity). Secondary (F-series): 60 ppi vitreous carbon foam cylinders, $\varnothing 10 \times 10\text{ mm}$, $\varepsilon_0 = 98\%$ ($0.98$), $\rho_{\text{skel}} = 1.50\text{ g/cm}^3 \Rightarrow \rho_0 = 0.030\text{ g/cm}^3$, strut $r_f = 25\text{ }\mu\text{m}$ proxy |
+| **`fixture`** | Single $\varnothing 10 \times 10\text{ mm}$ cylinder coaxially suspended at the center of the $30\text{ mm}$ hot zone inside the $\varnothing 34\text{ mm}$ vertical tube; axial flow |
+| **`gasBasis`** | 100% pure propane ($\text{C}_3\text{H}_8$). Residence time $\tau = V_{\text{hz}} / Q_{\text{actual}}(T, P)$ with $V_{\text{hz}} = \pi (17\text{ mm})^2 (30\text{ mm}) = 27.238\text{ cm}^3$; mapped to STP (`273.15 K / 101.325 kPa`): $Q_{\text{STP}} \in [0.00216, 0.1617]\text{ SLM}$ |
+| **`tpHistory`** | Isothermal, isobaric: P-series at $1323\text{ K}$ ($1050\text{ }^\circ\text{C}$), $P \in \{0.5, 2.0, 5.0\}\text{ kPa}$, $\tau \in [0.065, 3.0]\text{ s}$, $t \in [14.5, 28.5]\text{ h}$; F-series at $1223\text{ K}$ ($950\text{ }^\circ\text{C}$), $P = 5.0\text{ kPa}$, $\tau \in \{0.2, 3.0\}\text{ s}$, $t \in \{19.0, 11.917\}\text{ h}$ |
+| **`measurementMethod`** | Table 1: flat-substrate gravimetric CVD rate [$\mu\text{g}\cdot\text{cm}^{-2}\cdot\text{min}^{-1}$]. Table 2: PLOM/SEM cross-section PyC coating thickness [$\mu\text{m}$] at preform **Border** and **Center** (**10 fibrous spatial readings** + 2 foam readings) + optical nanotexture (`SL-RL`, `SL`, `ReL-SL`, `RL`, `ReL`) |
+| **`uncertainty`** | Temperature uniformity $\pm 10\text{ K}$ explicitly stated; Table 2 PyC thicknesses rounded to nearest $1\text{ }\mu\text{m}$ ($\pm 0.5$ to $\pm 1.0\text{ }\mu\text{m}$ optical resolution) |
+| **`digitizedFlag`** | `false` (100% direct tabular values from Tables 1 & 2) |
+| **`missingItems`** | (1) Upstream preheat length outside the $30\text{ mm}$ $\pm 10\text{ K}$ zone (tested via $H_{\text{hz}} = 60\text{ mm}$ sensitivity); (2) Exact fiber radius & bimodal tow/inter-tow pore split ($r_f = 3.5$ vs $4.5\text{ }\mu\text{m}$, `planar-xy` vs `isotropic`); (3) Exact 60-ppi foam strut diameter & final bulk preform density; (4) Flow direction (upward assumed) |
+| **`duplicateCheck`** | Programmatic `grep` across `backend/`, `docs/`, `src/`, `tests/` confirmed zero prior occurrences of Vignoles 2012 or any LCTS propane dataset |
+| **`split`** | `"blind"` |
+
+**Primary Experimental Ground Truth (Tables 1 & 2, direct tabular) & Frozen-Model Comparison (`propane-ts-bosanquet`, nominal $H_{\text{hz}}=30\text{ mm}$, $r_f=3.5\text{ }\mu\text{m}$, `failedSteps = 0`):**
+
+| Case | Substrate | $T$ [°C] | $P$ [kPa] | $\tau$ [s] | $Q_{\text{STP}}$ [SLM] | $t$ [h] | Flat CVD [$\mu\text{g}\cdot\text{cm}^{-2}\cdot\text{min}^{-1}$] | Exp (B, C) [$\mu\text{m}$] | Texture | Frozen `ts` $\delta_{\text{cyl}}$ (B, C) | Frozen `ts` $\delta_{S_v}$ (B, C) | `cumC` [%] |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|
+| `P5-1` | 2.5D Preform | 1050 | 5.0 | 0.100 | 0.16170 | 28.50 | 2.1 | (12.0, 7.0) | SL-RL | (3.33, 3.37) | (5.89, 6.05) | 0.0035 |
+| `P5-2` | 2.5D Preform | 1050 | 5.0 | 0.350 | 0.04620 | 18.00 | 1.7 | (6.0, 3.0) | SL | (3.23, 3.22) | (5.55, 5.54) | 0.0158 |
+| `P5-3` | 2.5D Preform | 1050 | 5.0 | 3.000 | 0.00539 | 15.00 | 1.4 | (13.0, 3.0) | ReL-SL | (3.43, 3.37) | (6.27, 6.05) | 0.2247 |
+| `P2-3` | 2.5D Preform | 1050 | 2.0 | 3.000 | 0.00216 | 14.50 | 3.8 | (4.0, 1.0) | ReL-SL | (1.85, 1.84) | (2.35, 2.33) | 0.0082 |
+| `P0.5-1` | 2.5D Preform | 1050 | 0.5 | 0.065 | 0.02488 | 22.00 | 0.9 | (4.0, 1.0) | RL | (0.64, 0.65) | (0.68, 0.69) | 0.0007 |
+| `F1` | 60 ppi Foam | 950 | 5.0 | 0.200 | 0.08746 | 19.00 | 4.9 | (25.0, 25.0) | SL | (2.89, 2.91) | (0.92, 0.92) | <0.0001 |
+| `F2` | 60 ppi Foam | 950 | 5.0 | 3.000 | 0.00583 | 11.92 | 22.3 | (37.0, 37.0) | ReL | (4.13, 4.13) | (1.34, 1.34) | <0.0001 |
+
+- **Aggregate 5-Preform Errors**: `propane-legacy` Border/Center $\delta_{\text{cyl}}$ MAPE `65.94% / 38.22%` ($\delta_{S_v}$ `46.85% / 72.72%`); `propane-ts-bosanquet` `65.94% / 38.23%` ($\delta_{S_v}$ `46.86% / 72.79%`); `propane-rikvold-stell-ts` `62.80% / 43.45%` ($\delta_{S_v}$ `44.86% / 72.57%`). All 37 nominal and sensitivity runs (`H60`, `r_f=4.5`, `isotropic`) converged cleanly (`failedSteps = 0`, `cumC <= 0.41%`).
+- **Honest Mechanistic Diagnosis (Two Real Defects Uncovered)**:
+  1. **Built-in propane H-stoichiometry bug & omitted $\text{C}_2\text{H}_2$ pathway** ([solver_species.py](../../backend/cvi_sim/solver_species.py#L348-L355), [L445](../../backend/cvi_sim/solver_species.py#L445), [L893-L908](../../backend/cvi_sim/solver_species.py#L893-L908)): Cracking `C3H8 -> 1.5 C2H4 + 2.5 H2` creates 3 spurious H atoms (`8 H -> 11 H`; balanced is `+1.0 H2`), aromatization `C2H4 -> (1/3) C6H6 + 0 H2` drops `+1.0 H2`, `nu_h2_surf_c2 = 1.0` drops `1.0 H2`, and the $\text{C}_2\text{H}_2$ intermediate (`c5_s`) is bypassed (`0`). On open-pore `950 °C` foams (`F1`, `F2`, zero pore-closure ceiling), all 3 frozen propane presets underpredict thickness by **`-88.1%` to `-88.8%`** (`2.89–4.29 um` vs. `25–37 um`), and on 2.5D preforms they produce flat border-to-center gradients (`Δ ≈ 0.00–0.10 um` vs. `3–10 um` measured).
+  2. **Single-scale felt geometric closure ceiling**: At $\varepsilon_0 = 0.82$, $r_f = 3.5\text{ }\mu\text{m}$, single-scale cylindrical closure (`EPS_CLOSED = 6%`) caps $\delta_{\max} = 4.50\text{ }\mu\text{m}$ (`5.78 um` at $r_f = 4.5\text{ }\mu\text{m}$), geometrically unable to represent `12–13 um` inter-tow optical coatings in `P5-1` / `P5-3` without a dual-scale (intra-tow + inter-tow) pore model.
+
+---
+
+### 3.5 `park1994-krict-propane` — KRICT $\text{C}_3\text{H}_8/\text{N}_2$ $L_8$ Matrix & 64 Spatial Slices (M5, South Korea)
+
+| §5 Field | Verified Primary Value |
+|---|---|
+| **`sourceId`** | `park1994-krict-propane` |
+| **`doi`** | `None` (pre-DOI 1994 journal); verified KoreaScience persistent ID [`JAKO199411920332295`](https://koreascience.kr/article/JAKO199411920332295.pdf) — H. D. Park, C. W. Ahn, K. Cho, B. Y. Yoon & K. S. Kim, *Korean J. Mater. Res.* **4**(3) (1994) 259–267 (English title, abstract, all tables & figure captions) |
+| **`lab`** | Korea Research Institute of Chemical Technology (KRICT), KAIST, Agency for Defense Development (ADD) & Daewoo Heavy Industries, Taejon/Changwon, South Korea |
+| **`labLineage`** | `independent-lab` (South Korea — KRICT/KAIST/ADD 1994; 25 years prior to & institutionally distinct from Jeong 2019 KICET) |
+| **`furnace`** | Vertical cylindrical hot-wall graphite furnace: inner diameter $D = 150\text{ mm}$, hot-zone height $H = 200\text{ mm}$, upward (bottom-to-top) gas flow |
+| **`specimens`** | 8 runs (`No. 1`–`No. 8`) forming a complete Taguchi $L_8(2^7)$ orthogonal matrix spanning $T$, $x_{\text{C}_3\text{H}_8}$, $Q$, and $P$ |
+| **`material`** | 8-harness satin PAN carbon cloth / phenolic resin laminate, 1st-carbonized to porous C/C preform block $50 \times 40 \times 15\text{ mm}$, initial bulk density $\rho_0 = 1.34\text{ g/cm}^3$, initial open porosity $\varepsilon_{\text{open},0} = 27.4\%$ ($\rho_{\text{skel}} = 1.8457\text{ g/cm}^3$; nominal $r_f = 3.5\text{ }\mu\text{m}$, coarse-pore sensitivity $7.0\text{ }\mu\text{m}$) |
+| **`fixture`** | Horizontal $50 \times 40 \times 15\text{ mm}$ block centered in the $\varnothing 150 \times 200\text{ mm}$ hot zone; bottom surface faces upward gas inlet (confirmed by Table 4 thicker bottom crust, e.g. `No. 5` bottom $15\text{ }\mu\text{m}$ vs. top $2\text{ }\mu\text{m}$). Evaluated in 2D via area-equivalent cylinder ($D_{\text{eq}} = 50.46\text{ mm} \times 15\text{ mm}$) and cross-checked in 3D as an exact $50 \times 40 \times 15\text{ mm}$ box inside a cylindrical graphite heater |
+| **`gasBasis`** | $\text{C}_3\text{H}_8 + \text{N}_2$ at `5%` or `100%` $\text{C}_3\text{H}_8$; total mass-flow-controlled flow `10` or `100 SCCM` (`0.010` or `0.100 SLM` at STP `273.15 K / 101.325 kPa`); total pressure `5 Torr` (`0.6666 kPa`) or `50 Torr` (`6.6661 kPa`) |
+| **`tpHistory`** | Isothermal, isobaric: $T = 900\text{ }^\circ\text{C}$ (`No. 1–4`) or $1100\text{ }^\circ\text{C}$ (`No. 5–8`), fixed infiltration duration $100\text{ h}$ across all 8 runs |
+| **`measurementMethod`** | **Table 3 (`digitizedFlag = false`)**: whole-block bulk density [$\text{g/cm}^3$] & apparent open porosity [%] via ASTM C20-87 (16 readings). **Table 4 (`digitizedFlag = false`)**: Bottom & Top PyC surface crust thickness [$\mu\text{m}$]. **Fig. 2 (`digitizedFlag = true`)**: 8-slice through-thickness density profiles cut at $2\text{ mm}$ intervals ($0, 2, 4, 6, 8, 10, 12, 14\text{ mm}$ -> **64 spatial density readings**, 600 DPI crosshair-verified) |
+| **`uncertainty`** | Table 3: $\pm 0.01\text{ g/cm}^3$, $\pm 0.1\%$ porosity. Fig. 2 digitization precision $\pm 0.004\text{ g/cm}^3$. **Documented method offset**: diamond-sliced wafers in Fig. 2 read `+0.04` to `+0.06 g/cm³` higher than intact-block Table 3 bulk densities because cutting exposes/removes closed inter-ply voids during ASTM C20-87 immersion; therefore absolute bulk density (Table 3) and through-thickness surface-minus-core contrast $\Delta\rho_{\text{S-C}}$ (Fig. 2) are evaluated separately |
+| **`digitizedFlag`** | `false` for Tables 3 & 4 (bulk density/porosity & crusts); `true` for Fig. 2 (64 spatial slice readings) |
+| **`missingItems`** | (1) Pre-DOI 1994 publication (persistent KoreaScience ID verified); (2) Exact pore-size distribution / $S_v$ of 1st-carbonized phenolic-cloth laminate ($r_f = 3.5$ vs $7.0\text{ }\mu\text{m}$ sensitivity); (3) Exact specimen holder fixture geometry (2D equivalent cylinder vs. 3D heated box cross-checked); (4) Axial thermal gradient along the $200\text{ mm}$ hot zone |
+| **`duplicateCheck`** | Programmatic `grep` across `backend/`, `docs/`, `src/`, `tests/` confirmed zero prior occurrences of Park 1994 or KRICT propane $L_8$ data |
+| **`split`** | `"blind"` |
+
+**Primary Ground Truth (Tables 3 & 4 + Fig. 2 Summary) & Frozen `propane-ts-bosanquet` Comparison (2D nominal, `failedSteps = 0`):**
+
+| Run | $T$ [°C] | $\text{C}_3\text{H}_8$ [%] | $Q$ [SCCM] | $P$ [Torr / kPa] | Exp $\rho$ ($\Delta\rho$) | `ts` $\rho$ | Exp $\varepsilon$ [%] | `ts` $\varepsilon$ [%] | Crust Bot / Top [$\mu\text{m}$] | Exp $\Delta\rho_{\text{S-C}}$ | `ts` $\Delta\rho_{\text{S-C}}$ | `ts` `cumC` [%] |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|
+| `No. 1` | 900 | 100 | 100 | 50 / 6.666 | 1.39 (+0.05) | 1.6441 | 17.2 | 12.92 | 2.0 / 0.5 | +0.0457 | +0.1264 | 0.4273 |
+| `No. 2` | 900 | 100 | 10 | 5 / 0.667 | 1.36 (+0.02) | 1.5735 | 19.3 | 16.28 | 1.0 / — | +0.0355 | +0.1345 | 0.3387 |
+| `No. 3` | 900 | 5 | 100 | 5 / 0.667 | 1.35 (+0.01) | 1.3654 | 20.8 | 26.19 | — / — | +0.0260 | +0.0126 | 0.0038 |
+| `No. 4` | 900 | 5 | 10 | 50 / 6.666 | 1.34 (+0.00) | 1.4225 | 21.0 | 23.47 | — / — | +0.0178 | +0.0554 | 0.4733 |
+| `No. 5` | 1100 | 100 | 100 | 5 / 0.667 | **1.46** (+0.12) | 1.5238 | **13.4** | 18.65 | 15.0 / 2.0 | +0.0543 | +0.2193 | 0.3630 |
+| `No. 6` | 1100 | 100 | 10 | 50 / 6.666 | 1.40 (+0.06) | 1.5339 | 17.0 | 18.17 | 2.0 / 1.0 | +0.0460 | +0.2521 | **4.4626** |
+| `No. 7` | 1100 | 5 | 100 | 50 / 6.666 | 1.39 (+0.05) | 1.4882 | 17.2 | 20.34 | 2.0 / 1.0 | +0.0420 | +0.2156 | 2.6821 |
+| `No. 8` | 1100 | 5 | 10 | 5 / 0.667 | 1.36 (+0.02) | 1.4052 | 19.2 | 24.29 | 0.8 / 0.4 | +0.0485 | +0.0780 | 1.4707 |
+
+- **Aggregate 8-Run / 64-Slice Metrics**: `propane-ts-bosanquet` (`RMSE = 0.1373`, `MAE = 0.1133 g/cm³`, nonzero-7 $\Delta\rho$ MAPE `346.91%`, Spearman $r = +0.5422$, $\Delta\rho_{\text{S-C}}$ RMSE `0.1218 g/cm³`) and `propane-rikvold-stell-ts` (`RMSE = 0.1378`, `MAE = 0.1117`, $\Delta\rho_{\text{S-C}}$ RMSE `0.1066`) reduce `propane-legacy` error (`RMSE = 0.1800`, `MAE = 0.1508`) by 24%, but all frozen models overpredict bulk densification (`+0.02` to `+0.33 g/cm³`), invert the top-ranked run (`No. 5` measured `1.46` vs. `No. 1` predicted `1.64–1.79`), and overshoot `1100 °C` surface-to-core contrast (`+0.20..+0.27` vs. `+0.042..+0.054 g/cm³`). Cause: 1st-carbonized phenolic-cloth laminates (`ε0 = 27.4%`) have substantially lower reactive open $S_v$ and earlier inter-ply pore-mouth sealing than clean random fiber felts.
+- **Isolated Numerical Diagnostics (Two Critical Findings)**:
+  1. **Low-flow carbon conservation rescue on `No. 6` (`10 SCCM, 1100 °C, 50 Torr`)**: Under `substepConservationMode = "legacy-frozen"`, high-conversion low flow produces **`4.4626%`** (`ts-bosanquet`) to **`8.9136%`** (`isotropic`) cumulative carbon imbalance despite `failedSteps = 0`. Enabling only M4 `substepConservationMode = "reconcile-outlet"` on `propane-ts-bosanquet` cuts cumulative carbon imbalance by 10 orders of magnitude (**`4.4626% -> 2.92e-10%`**, `failedSteps = 0`, predicted `rho = 1.5339` preserved identically).
+  2. **3D rectangular-box cross-check & custom unheated arrangement defect**: 3D heated runs (`[felt, heater-tube]`, `fast [18, 28, 18]`, `macroSteps = 4`) heat Park `No. 1` / `No. 5` cleanly to `893.6 °C` / `1091.7 °C` with `failedSteps = 0` (`rhoPred = 1.7282 / 1.6613`, reflecting the `+13.5%` box perimeter-to-area ratio vs. 2D cylinder). Conversely, omitting a `role = "heater"` object in a custom 3D resistance arrangement left `feltMeanTempC = 27.5–29.5 °C` (`meanThiele = 0`) while falsely triggering `failedSteps = 5` (`maxIters = 40`) in `solve_species_3d` — prompting the M5 zero-reaction 3D convergence fix and `SOLVER_3D_RESISTANCE_NO_HEATER` warning.
+
+---
+
+### 3.6 `sohda1997-tanso-methane` — Pure $\text{CH}_4$ Axial Profiles, Rayon Felt & MS Speciation (M5, Japan/USA)
+
+| §5 Field | Verified Primary Value |
+|---|---|
+| **`sourceId`** | `sohda1997-tanso-methane` |
+| **`doi`** | [`10.7209/tanso.1997.153`](https://doi.org/10.7209/tanso.1997.153) — Y. Sohda & R. J. Diefendorf, *TANSO* **1997**, No. 179, pp. 153–158 (English text, Gold OA via J-STAGE) |
+| **`lab`** | Central Technical Research Laboratory, Nippon Oil Co., Ltd. (Yokohama, Japan) & Ceramic and Materials Engineering, Clemson University (SC, USA) |
+| **`labLineage`** | `independent-lab` (Japan/USA — Nippon Oil & Clemson Univ.; zero overlap with all other M4/M5 labs) |
+| **`furnace`** | Vertical hot-wall graphite tubular furnace: tube inner diameter $\text{ID} = 74\text{ mm}$ enclosing a concentric cylindrical graphite block $\varnothing 56 \times 220\text{ mm}$, leaving an explicit **$9\text{ mm}$ annular gas gap** (bottom-to-top flow; measured Fig. 2 axial $T(y)$ profiles digitized). Independent geometric check: reconstructed $\tau = 0.410\text{ s}$ at `1300 °C, 20 Torr, 270 sccm` matches printed `0.42 s` (Level-1 `0.065` vs. `0.06 s`; Level-2 `0.280` vs. `0.28 s`) |
+| **`specimens`** | **3A (6 unique `(T, P)` axial wall profiles, 45 spatial pts)**: `1100/1300/1400 °C @ 20 Torr` & `2/10/20/50 Torr @ 1300 °C` ($y = 12$–$190\text{ mm}$). **3B (3 rayon felt runs)**: `1100 °C × 100 h`, `1300 °C × 18 h`, `1400 °C × 15 h` at `20 Torr`. **3C (4 MS speciation checkpoints)**: $\tau \in \{0.12, 0.17, 0.26, 0.43\}\text{ s}$ at `1300 °C, 20 Torr` |
+| **`material`** | 3A: dense graphite coupons along the $9\text{ mm}$ annulus. 3B: rayon-based carbon felt ($\rho_0 = 0.080\text{ g/cm}^3$, nominal $\rho_f = 1.55\text{ g/cm}^3 \Rightarrow \varepsilon_0 = 0.9484$, nominal $r_f = 5.0\text{ }\mu\text{m}$ with $3.5\text{ }\mu\text{m}$ sensitivity) |
+| **`fixture`** | 3A: concentric solid graphite block ($\varnothing 56 \times 220\text{ mm}$) inside $\text{ID} = 74\text{ mm}$ tube. 3B: rayon felt seated inside machined pocket on graphite block (nominal $10\text{ mm}$ pocket proxy + free-standing $20\text{ mm}$ cylinder sensitivity) |
+| **`gasBasis`** | 100% pure $\text{CH}_4$, upward bottom-to-top flow `270 sccm` (`0.270 SLM` STP) for all 3A & 3B runs; varied flow `0.258–0.924 SLM` for 3C $\tau$ sweep |
+| **`tpHistory`** | $T \in \{1100, 1300, 1400\}\text{ }^\circ\text{C}$ (both isothermal and measured Fig. 2 $T(y)$ profiles evaluated); $P \in \{2, 10, 20, 50\}\text{ Torr}$ (`0.267, 1.333, 2.666, 6.666 kPa`). **`1400 °C` sits $100\text{ }^\circ\text{C}$ above `Config.temperature` nominal ceiling (`1300 °C`) and is tagged `outOfWindow = true` as an explicit high-$T$ / soot-turnover stress test** |
+| **`measurementMethod`** | 3A (Figs. 4 & 10): optical/microscopic wall PyC deposition rate [$\mu\text{m/h}$] along $y = 12$–$190\text{ mm}$. 3B (Fig. 7): bulk density [$\text{g/cm}^3$] & surface deposit thickness (`16, 100, 95.5 um`). 3C (Fig. 6): quadrupole MS exhaust mole fractions ($\text{CH}_4, \text{C}_2\text{H}_2, \text{C}_6\text{H}_6$) + Fig. 5 carbon balance (gas + PyC + soot/tar) |
+| **`uncertainty`** | 400 DPI pixel-calibrated digitization with visual crosshair verification: $\pm 0.05\text{ }\mu\text{m/h}$ (Figs. 4 & 10), $\pm 0.015\text{ g/cm}^3$ (Fig. 7), $\pm 10\%$ rel. (log-scale Fig. 6) |
+| **`digitizedFlag`** | `true` (crosshair-verified across Figs. 2, 4, 6, 7, 10) |
+| **`missingItems`** | (1) Exact machined pocket dimensions for Fig. 7 rayon felt (`10 mm` pocket vs. `20 mm` free cylinder tested); (2) Exact rayon fiber radius & skeletal density ($r_f = 5.0$ vs. $3.5\text{ }\mu\text{m}$ tested); (3) Exact preheater geometry below $y = 0\text{ mm}$ (Fig. 2 shows gas already at $1245\text{ }^\circ\text{C}$ by $y = 10\text{ mm}$); (4) `1400 °C` exceeds solver's `1300 °C` nominal ceiling |
+| **`duplicateCheck`** | Programmatic `grep` across `backend/`, `docs/`, `src/`, `tests/` confirmed zero prior occurrences of Sohda, Diefendorf 1997, or `10.7209/tanso.1997.153` |
+| **`split`** | `"blind"` |
+
+**Sub-Benchmark 3B — Rayon Carbon-Felt Densification (Fig. 7, `20 Torr = 2.666 kPa`, `0.270 SLM pure CH4`, $\rho_0 = 0.080\text{ g/cm}^3$, `failedSteps = 0`):**
+
+| Variant / Preset | $r_f$ [$\mu\text{m}$] | `1100 °C × 100 h` (Exp `1.075`) | `1300 °C × 18 h` (Exp `1.245`) | `1400 °C × 15 h` *(OOW)* (Exp `0.972`) | In-Scope (`1100+1300`) RMSE | All-3 RMSE | Max `cumC` [%] |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `nominal` / `legacy` | 5.0 | 0.1152 (-96.5%) | 0.4742 (-66.2%) | 0.7644 (-23.3%) | 0.8705 | 0.7208 | 0.2287 |
+| `nominal` / `ts-bosanquet` | 5.0 | 0.1151 (-96.5%) | 0.4741 (-66.2%) | 0.7644 (-23.3%) | 0.8705 | 0.7208 | 0.2287 |
+| `nominal` / **`m3-lh-saturated`** | 5.0 | 0.2044 (-87.5%) | 1.0035 (-20.7%) | 1.3714 (+44.8%) | 0.6389 | **0.5703** | 0.1710 |
+| `nominal` / **`m3-lh-pathway`** | 5.0 | 0.1793 (-90.0%) | 0.9889 (-22.0%) | 1.3700 (+44.6%) | 0.6588 | 0.5849 | 0.1730 |
+| `nominal` / **`rikvold-m3-pathway`** | 5.0 | 0.1950 (-88.4%) | **1.1440 (-8.7%)** | 1.5623 (+66.2%) | **0.6263** | 0.6146 | 0.5173 |
+| `sens-rf3.5` / `m3-lh-pathway` | 3.5 | 0.2488 (-83.0%) | **1.2357 (-0.8%)** | 1.5814 (+68.3%) | **0.5842** | 0.5927 | 0.1234 |
+| `sens-freecyl20mm` / `m3-lh-pathway` | 5.0 | 0.1374 (-94.2%) | 1.5356 (+24.9%) | 1.8184 (+94.9%) | 0.6941 | 0.7483 | 0.2242 |
+
+*(Percentages in parentheses are relative $\Delta\rho = \rho - 0.080$ errors; `1400 °C` is tagged `OOW`.)*
+
+**Sub-Benchmark 3A (45 Axial Wall Points, `9 mm` Annulus) & 3C (4 MS Exhaust Speciation Checkpoints, `1300 °C / 20 Torr`):**
+
+| Mode & Kinetics | All-45 RMSE [$\mu\text{m/h}$] | All-45 MAE [$\mu\text{m/h}$] | `1100°C/20T` Peak (Exp `0.22`) | `1300°C/2T` Peak (Exp `1.48`) | `1300°C/10T` Peak (Exp `3.82`) | `1300°C/20T` Peak (Exp `6.40`) | `1300°C/50T` Peak (Exp `9.32`) | `1400°C/20T` Peak (Exp `6.38`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Isothermal / `legacy` | 4.019 | 3.168 | 0.001 | 0.000 | 0.006 | 0.023 | 0.179 | 0.038 |
+| Isothermal / `m3-lh-saturated` | 3.860 | 3.010 | 0.003 | 0.001 | 0.028 | 0.185 | 4.150 | 0.357 |
+| Isothermal / `m3-lh-pathway` | 3.860 | 3.032 | 0.004 | 0.001 | 0.033 | 0.234 | **5.749** | 0.457 |
+| Fig. 2 $T(y)$ / `m3-lh-pathway` | **3.854** | **3.002** | 0.002 | 0.001 | 0.025 | 0.167 | 3.884 | 0.339 |
+
+- **Exhaust MS Speciation (3C, `1300 °C / 20 Torr`)**: Across $\tau \in \{0.12, 0.17, 0.26, 0.43\}\text{ s}$, measured $x_{\text{CH}_4}$ falls from `0.420 -> 0.096` (`50–90%` conversion) and $\text{C}_6\text{H}_6/\text{C}_2\text{H}_2$ plunges `17×` (`0.0030 -> 0.00018`) as homogeneous tar/soot formation consumes aromatics (`>65%` carbon in Fig. 5). Frozen `m3-lh-pathway` predicts only `2–7%` $\text{CH}_4$ conversion (`x_CH4 = 0.9805 -> 0.9275`) and monotonically rising $\text{C}_6\text{H}_6/\text{C}_2\text{H}_2$ (`0.0032 -> 0.0288`).
+- **Honest Mechanistic Diagnosis**:
+  1. **M3 porous-felt leap at `1300 °C`**: Inside the porous rayon felt (3B), frozen M3 surface-assisted $\text{CH}_4$ activation dramatically outperforms `legacy`/`ts-bosanquet` (`1.0035 / 0.9889 / 1.1440` and `1.2357 g/cm³` at $r_f=3.5\text{ }\mu\text{m}$ vs. `1.245 g/cm³` GT, whereas `legacy` stalls at `0.474 g/cm³`, `-66.2%`).
+  2. **Three explicit high-$T$ / low-$P$ / empty-wall gaps**: (a) GRI/Norinaga homogeneous rate tables in [solver_species.py](../../backend/cvi_sim/solver_species.py#L240-L252) and [m3_kinetics.py](../../backend/cvi_sim/m3_kinetics.py#L20-L22) stop at `1523 K (1250 °C)` and pressure scaling clips at `6.0 kPa` (`0.2 × 30 kPa`); (b) non-porous hot graphite walls (`porous_mask = False`) have `k_g1_surface = 0`, missing upstream preheater radical initiation (only at `50 Torr = 6.67 kPa` does homogeneous kinetics activate and jump `m3-lh-pathway` to `5.75 um/h`, `32×` `legacy`'s `0.18 um/h` vs. `9.32 um/h` GT); (c) at `1100 °C`, M3's steep $E_a = 471.1\text{ kJ/mol}$ law drops `190×` below `1300 °C` (`-83%` to `-96.5%`), while at `1400 °C` (OOW) the absence of a homogeneous PAH-to-soot/tar sink causes monotonic overshoot (`+44.6%` to `+68.3%`).
+
+---
+
+## 4. Excluded Candidates Audit Ledger (All 21 Candidate Groups: M4 5 + M5 16)
+
+All 21 candidate groups screened across Phase M4 and Phase M5 were verified against primary full texts or CrossRef/Unpaywall metadata and rejected for explicit scientific, duplication, or sanctioned-access reasons.
+
+### 4.1 Phase M4 Excluded Candidates (5 Groups — Logged in `EXCLUDED_BLIND_CANDIDATES`)
+
+| ID | Candidate Paper | Verified DOI | Rejection Category | Concrete Audit Reason |
+|---|---|---|---|---|
+| **M4-1** | Zhou et al., *Coatings* **14**(6):756 (2024) | `10.3390/coatings14060756` | Duplicate / simulation | Already in `CONTEXTUAL_PAPER_DATA`; Fig. 4 reuses Tang 2018 experimental data with zero new experimental furnace runs. |
+| **M4-2** | Lyu et al., *Coatings* **15**(10):1192 (2025) | `10.3390/coatings15101192` | Simulation-only | Pure COMSOL numerical simulation without new experimental ground truth. |
+| **M4-3** | Zhao et al., *Coatings* **12**(6):768 (2022) | `10.3390/coatings12060768` | Incomplete boundaries | Missing $T$, $P$, flow rate, and specimen dimensions; retained only as PyC density corroboration. |
+| **M4-4** | Camyurdu et al., *Sakarya Univ. J. Sci.* (2025) | `10.16984/saufenbilder.1492476` | Incomplete boundaries | Missing inert carrier flow rate, $p_{\text{CH}_4}$, and preform block dimensions. |
+| **M4-5** | Zhang et al., *Open Mater. Sci. J.* **5**:61 (2011) | `10.2174/1874088x01105010061` | Out-of-scope process | Cold-wall magnetic-field-assisted CVI (MFCVI) with LPG; outside hot-wall $\text{CH}_4$/$\text{C}_3\text{H}_8$ ICVI scope. |
+
+### 4.2 Phase M5 Excluded Candidate Groups (16 Groups Covering 27+ Publications)
+
+| ID | Candidate Paper / Group | Verified DOI / Persistent ID | Rejection Category | Concrete Audit Reason |
+|---|---|---|---|---|
+| **M5-1** | Ramanuj et al., *J. Am. Ceram. Soc.* (2021) [OSTI 1837874] | `10.1111/jace.18207` | Non-carbon precursor (SiC / MTS) | Methyltrichlorosilane (MTS) SiC CVI into additively manufactured preforms, not hydrocarbon PyC felt CVI (52 pp. PDF verified). |
+| **M5-2** | Cha, Liliedahl, Sankaran & Ramanuj, *J. Am. Ceram. Soc.* (2022) | `10.1111/jace.18407` | Pore-resolved simulation / SiC | Numerical pore-scale permeability/infiltration study without reproducible hydrocarbon felt CVI experimental table (28 pp. PDF verified). |
+| **M5-3** | Ramanuj, Li, Ge, Sankaran, She & Dardas, *J. Am. Ceram. Soc.* (2024) | `10.1111/jace.19986` | Simulation-only | Numerical temperature-inversion CVI study with zero primary experimental densification table (29 pp. PDF verified). |
+| **M5-4** | Cordeiro Jr. et al., *Composites Part A* (2024) [OSTI 2341821] | `10.1016/j.compositesa.2024.108200` | Out-of-scope process (PIP) | Vascular C/C composites via polymer infiltration & pyrolysis for CSP, not gas-phase ICVI (29 pp. PDF verified). |
+| **M5-5** | Jolowsky et al., Sandia Nat. Lab. Conf. (2024) | `OSTI:2540461` | Out-of-scope process (HIP) | Hot isostatic pressing rapid pitch densification slides, not hydrocarbon ICVI (17 pp. PDF verified). |
+| **M5-6** | Chen & Xiong, *Carbon Letters* **8**(1) (2007) 25–29 | Pre-DOI (*Carbon Lett.*) | PG-CVI (propene) + missing boundaries | Pressure-gradient CVI with $\text{C}_3\text{H}_6$ on brake disc; omits flow rate, pressure-drop boundary, and initial porosity (5 pp. PDF verified). |
+| **M5-7** | Kim et al., *Composites Research* **32**(1) (2019) 56–64 | `10.7234/composres.2019.32.1.056` | Simulation-only (COMSOL) | Numerical COMSOL multi-step $\text{CH}_4$ CVI study with zero new experimental furnace runs (9 pp. PDF verified). |
+| **M5-8** | *Iranian J. Mater. Sci. Eng.* **22**(2) (2025) 66–77 | `10.22068/ijmse.3880` | Incomplete boundaries | Ablation-focused ICVI study lacking reactor dimensions, flow rate, and multi-condition density tables (12 pp. PDF verified). |
+| **M5-9** | Li et al., *J. Adv. Ceram.* (2024) | `10.26599/JAC.2024.9220843` | Out-of-scope (PIP SiC) | Modified polymethylsilane PIP for C/C–SiC, not hydrocarbon CVI (17 pp. PDF verified). |
+| **M5-10** | *ISIJ Int.* **37**(8) (1997) 738–747 & **38**(1) (1998) 28–35 | `10.2355/isijinternational.37.738`; `10.2355/isijinternational.38.28` | Non-felt substrate (charcoal / coke) | $\text{CH}_4$ infiltration into microporous activated charcoal / metallurgical coke lumps, outside fibrous felt CVI domain (J-STAGE PDFs verified). |
+| **M5-11** | MDPI Gold-OA set: *C* 6(1):5; *JFB* 14(9):443; *Materials* 18(12):2672 & 19(8):1640; *JCS* 10(8):408 | `10.3390/c6010005`; `10.3390/jfb14090443`; `10.3390/ma18122672`; `10.3390/ma19081640`; `10.3390/jcs10080408` | Out-of-scope / review / missing boundaries | Local full-text audit confirmed PFO liquid impregnation, biomedical thin-film CVD, or review/incomplete CVI process conditions. |
+| **M5-12** | Weisbecker et al., *Carbon* 50 (2012); Leyssale et al. (2012); Mallet et al. (2012); Vignoles, Pailler & Teyssandier (2012) | `10.1016/j.carbon.2011.11.035` (Weisbecker) | Characterization / atomistic / review | Neutron PDF, TEM atomistic modeling, Raman, and invited interphase review from CNRS PYROMAN; no new macroscopic preform CVI densification tables. |
+| **M5-13** | Tischer, Li, Maier & Deutschmann (2010); Roman (1994) TU Eindhoven PhD | `10.6100/IR418123` (Roman) | Same-lineage workshop / SiC FCVI | Tischer et al. is a KIT simulation workshop note; Roman 1994 is forced-flow thermal-gradient SiC/$\text{Al}_2\text{O}_3$ CVI. |
+| **M5-14** | Subscription-paywalled primary classics: Becker & Hüttinger *Carbon* 36 (1998); Feron et al. *Carbon* 37 (1999); Lavenac et al. *Carbon* 39 (2001); Zhang, Hu & Hüttinger *Carbon* 40 (2002) 2529; Coindreau & Vignoles *JMR* 20 (2005); Kim et al. *Carbon* 172 (2021) | `10.1016/S0008-6223(97)00175-9`; `10.1016/S0008-6223(98)00321-2`; `10.1016/S0008-6223(01)00024-0`; `10.1016/S0008-6223(02)00170-7`; `10.1557/JMR.2005.0311`; `10.1016/j.carbon.2020.10.036` | Closed-access (`Unpaywall is_oa = False`) | Verified paywalled via Unpaywall/CrossRef; strictly excluded per zero-fabrication & sanctioned-access policy (no memory transcription, no shadow libraries). |
+| **M5-15** | CNRS HAL preprints (`hal.science`: Vignoles / Coindreau / Descamps) | `hal-00353831`; `hal-00465196`; `hal-00501325` | Anti-bot PoW gated (Anubis) | `hal.science` serves an Anubis proof-of-work challenge; per compliance policy, the challenge was never bypassed, and LCTS propane GT was sourced cleanly from un-gated `pyroman.cnrs.fr`. |
+| **M5-16** | Zhou et al., *Coatings* **14**(6):756 (2024) & Lyu et al., *Coatings* **15**(10):1192 (2025) | `10.3390/coatings14060756`; `10.3390/coatings15101192` | Re-confirmed M4 exclusion (large-tube / multi-layer screen) | Re-audited during the M5 large-tube ($\varnothing 1185\text{ mm}$) & multi-layer search (re-confirms M4-1 & M4-2): numerical simulations reusing small-scale Tang 2018 ($36 \times 16 \times 58\text{ mm}$) data; zero new experimental runs. |
+
+---
+
+## 5. Independent GT Gap Ledger (`gemini-handoff.md` §5 Long-Term Targets)
+
+| §5 Long-Term Target | Target | Verified Achieved | Status | Honest Assessment & Closing Path |
+|---|---:|---:|---|---|
+| Reproducible independent blind cases | `>= 30` | **45** (`35` strictly independent-lab; `33` excluding $\text{Al}_2\text{O}_3$/foam) | **MET** | Surpassed across 5 independent labs (South Korea × 2, Vietnam, France, Japan/USA) + 1 Karlsruhe ceramic stress test. |
+| Spatial density / rate / thickness readings | `>= 100` | **125** (`80` fibrous preform interiors + `45` axial wall) | **MET** | Surpassed (`6` Jeong + `10` Vignoles + `64` Park + `45` Sohda); both total and fibrous-only sub-counts reported transparently. |
+| Quantitative propane ($\text{C}_3\text{H}_8$) blind coverage | *(M5 Priority 1)* | **15** (`13` fibrous preform + `2` foam) | **CLOSED (`0 -> 15`)** | Covered across 2 independent labs (CNRS/LCTS France + KRICT South Korea), spanning `900–1100 °C` and `0.5–6.7 kPa`. |
+| Multi-layer full industrial furnace runs | `>= 3` | **0** | **OPEN GAP (`0 / 3`)** | No open-access peer-reviewed primary experimental multi-layer rack dataset provides full furnace geometry, flow distribution, and per-layer measured densities. |
+| Large-tube experimental runs | `>= 3` | **0** | **OPEN GAP (`0 / 3`)** | Published large-tube papers (Zhou 2024 $\varnothing 1185\text{ mm}$, Lyu 2025) are numerical simulations reusing Tang 2018 small-coupon data. |
+| Independent industrial blind furnace runs | `>= 10` | **0** | **OPEN GAP (`0 / 10`)** | All 6 verified public blind datasets are lab-scale ($\varnothing 22$–$150\text{ mm}$). Closing all 3 industrial gaps requires real partner furnace campaign data ingested via the hardened holdout workflow below. |
+
+### Concrete Industrial Campaign Intake Workflow (Closing the 3 Open Gaps)
+
+To ingest real multi-layer, large-tube, or production furnace runs without data leakage, implicit geometry defaults, or flow-basis errors:
+
+1. **Prepare a Campaign JSON** modeled on [examples/furnace-campaign.synthetic.json](../../examples/furnace-campaign.synthetic.json) (`schemaVersion: "cvi-campaign-v1"`):
+   - Set `isSynthetic: false`, supply `campaignId` and complete `provenance` (`facility`, `furnaceModel`, `gasFlowBasis: "STP-273.15K-101.325kPa"`, `units`, `operatorOrCitation`, `missingItems`, `duplicateCheck`). Convert any NTP (`20 °C` or `25 °C`) mass-flow-controller readings to STP (`273.15 K / 101.325 kPa`) before ingestion.
+   - Explicitly specify reactor geometry (`diameter`, `height`, `thickness`, `layout`, `layers`, `gap`), gas/carrier/fraction, pressure, flow/inlet velocity, temperature/schedule, and initial felt properties on every run (never rely on implicit `Config()` defaults).
+   - Assign distinct `runId`, `specimenIds`, and `batchId` values across `trainingRuns` and `holdoutRuns` so no physical specimen, lot, or duplicated condition crosses the train/blind boundary.
+2. **Run Pre-Flight Strict Intake Audit (CLI)**:
+   ```bash
+   python -m backend.cvi_sim.intake_audit path/to/campaign.json --strict
+   ```
+   The standalone CLI (`backend/cvi_sim/intake_audit.py`) inspects raw JSON **before** Pydantic applies defaults, rejecting synthetic payloads (`isSynthetic: true`), empty `holdoutRuns`, missing explicit geometry/process fields (`INTAKE_IMPLICIT_DEFAULTS`), missing provenance (`INTAKE_MISSING_PROVENANCE`), non-STP gas flow basis (`INTAKE_NON_STP_FLOW_BASIS`), case/whitespace `runId` collisions, cross-split `specimenIds`/`batchId`/fingerprint leakage, out-of-bounds `finalLayerDensities`, layer-count mismatches, and cross-split gas/model mismatches. (Run without `--strict` to audit the synthetic template as a warning-only dry run; `--json` and `--locale en|zh-CN` are supported.)
+3. **Execute Furnace-Grouped Calibration & Holdout Scoring**:
+   - Submit the audited JSON via `POST /api/calibrate/multi` (or **Calibration → Multi-Run Calibration & Blind Testing**, which runs client-side pre-flight checks and renders 95% confidence intervals `ci95` and `intakeAudit` telemetry).
+   - `fit_multi_parameters()` gates `usable` and `ci95` on flow imbalance, species convergence (`failedSteps == 0`), and carbon balance (`<= 1%`), and checks resolved porous volume before allowing fast-surrogate grid downgrades.
+   - **Never tune on `holdoutRuns`**: once holdout residuals inform a model or parameter change, archive the campaign as development data and require fresh unseen furnace runs for blind verification.
+
+---
+
+## 6. Reproducibility & Future Physics Scope
+
+To reproduce the frozen blind suite locally with deterministic single-threaded BLAS:
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 \
+  python -c "import json; from backend.cvi_sim.blind_validation import run_blind_validation; \
+  print(json.dumps(run_blind_validation(grid='standard'), indent=2))"
+```
+
+**Physics-Change Boundary**: Phase M5 intentionally leaves the built-in propane stoichiometry ([solver_species.py](../../backend/cvi_sim/solver_species.py)) and high-$T$/low-$P$ methane tables ([m3_kinetics.py](../../backend/cvi_sim/m3_kinetics.py)) frozen so the blind baseline recorded here remains completely untuned. Correcting propane H-stoichiometry / adding the $\text{C}_2\text{H}_2$ pathway, extending methane tables above `1250 °C` / below `6 kPa`, adding non-porous hot-wall initiation, and modeling homogeneous PAH-to-soot turnover belong to separate future physics milestones evaluated honestly against untouched blind splits.

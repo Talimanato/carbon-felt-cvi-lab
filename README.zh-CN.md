@@ -4,14 +4,14 @@
 
 用于 C/C 复合材料碳毡化学气相渗透（CVI）的工艺研究工作台。可以建立装料与温压程序，用 Python/SciPy 有限体积法（FVM）计算增密过程，在 Three.js 中查看局部物理场，再用文献或独立炉次数据检验结果。**这是工程代理模型，不是已通过实炉精度认证的数字孪生。**
 
-[快速启动](#快速启动) · [精度与限制](#定量可信度边界) · [后端 API](#后端-api-端点) · [测试](#自动化测试) · [标定与验证方法](docs/research/validation-and-calibration.md)
+[快速启动](#快速启动) · [精度与限制](#定量可信度边界) · [独立盲测 GT 注册表 *(英文)*](docs/research/independent-gt-registry.md) · [后端 API](#后端-api-端点) · [测试](#自动化测试) · [标定与验证方法](docs/research/validation-and-calibration.md)
 
 [后续研发任务书（Gemini 交接）](docs/research/gemini-handoff.md) · 包含冻结基线、复算命令、组分自适应收敛任务和分阶段验收标准。
 
 | 使用方式 | 适合的任务 | 限制 |
 |---|---|---|
 | **在线 Python FVM（默认）** | 轴对称或三维耦合求解、时间表、场探针、扫描、标定、可信度与独立盲测研究 | 网格、边界和反应机理影响结果；需核查守恒和收敛诊断 |
-| **离线单文件** | 无后端环境下演示装料、查看三维场和探索工艺趋势 | WebWorker 精简核，不等价于后端 Python FVM，不能运行固定验收、M2/M3/M4 试算或标定 |
+| **离线单文件** | 无后端环境下演示装料、查看三维场和探索工艺趋势 | WebWorker 精简核，不等价于后端 Python FVM，不能运行固定验收、M2/M3/M4 试算、交互式独立盲测或标定 |
 | **OpenFOAM + Cantera 扩展** | 导出可运行的 OpenFOAM v2406 + Cantera 算例包、对接外部求解环境 | 执行需要外部 Linux/Docker/K8s 运行时；本文的定量精度数据不适用于该引擎 |
 
 ## 核心能力
@@ -22,15 +22,15 @@
   - **电磁场 (`solver_em.py`)**：复矢量磁位 Helmholtz 方程求解高频感应线圈涡流与趋肤效应；三维/轴对称直流电势 $\nabla\cdot(\sigma_{\mathrm{eff}}\nabla\varphi)=0$ 求解 E-CVI 电流密度与焦耳热。
   - **沉积与微结构 (`solver_species.py`, `materials.py`)**：内置甲烷模型分别输运 CH₄、C₂H₄、C₂H₂、PAH 和 H₂，另以被动碳示踪量核算含碳副产物。支持比表面积演化、分子与 Knudsen 扩散、可选双孔径近似和闭孔阈值 `0.06`（M4 增补逾渗一致闭孔）。丙烷使用独立的简化路径。
 - **三维可视化、双语交互与工程工具 (`src/scene.ts`, `src/workbench.ts`, `src/i18n.ts`)**
-  - **中英双语界面**：零外部依赖的顶栏 `EN / 中文` 切换按钮，支持 `?lang=en|zh-CN` URL 覆盖、浏览器语言自动识别（`localStorage` 记忆，默认回退英文）、运行中无损原地切换（不重建 WebGL 上下文）、离线单文件完整双语（`dist-offline/index.html`）以及本地化 HTML/Word 工程报告。
+  - **全链路中英双语（前端 + 缓存无损后端）**：零外部依赖的顶栏 `EN / 中文` 切换按钮，支持 `?lang=en|zh-CN` URL 覆盖、浏览器语言自动识别（`localStorage` 记忆，默认回退英文）、运行中无损原地切换（不重建 WebGL 上下文）、离线单文件完整双语（`dist-offline/index.html`）、本地化 HTML/Word 工程报告，以及支持 `Accept-Language: en | zh-CN` 的缓存无损后端双语响应（输出 `Content-Language` 与 `Vary: Accept-Language`，默认 `"zh-CN"`，采用写时复制后置翻译，跨语言切换命中缓存 `< 1 ms`，并附带结构化告警码以实现前端 `0 ms` 即时重译）。
   - **8 个物理场视图**：密度、孔隙率、温度、压强、组分 / Thiele 模数、电磁、流场和沉积速率（沉积速率视图需要 Python FVM）。
   - **实时三维点探针**：悬停任意切片平面或碳毡表面即可读取三维坐标 $(x,y,z)$ 与多物理场局部数值；支持等轴/正视/俯视/侧视预设视角、`XY`/`ZY`/`XZ` 自由切片、剖切模式、气动羽流颗粒与热电偶探针显示。
   - **快速预设与多段工艺程序**：从甲烷电阻炉、高频感应热壁、直接通电 E-CVI、丙烷中心气道、三维料架侧向流或直立圆筒预设开始，支持分段升温、温压气氛切换、脉冲 P-CVI、上下翻转与表层去积碳。
   - **流式参数扫描、Pareto 寻优、热力学应力与 PLC 孪生回放**：SSE 实时推送可中止的耦合扫描任务、代理辅助多目标 Pareto 寻优、冷却热应力与翘曲单向力学分析，以及实炉 PLC CSV 数字孪生回放。
   - **工程报告与数据导出**：支持独立可打印双语 HTML 工程仿真报告（含 3D 截图、KPI、分层与探针表及 M1–M4 溯源声明）、可编辑 Word（`.docx`）导出、CSV 时序表、JSON 工况导入导出、高清 PNG 截图与全分辨率 ParaView VTU 导出。
 - **直立圆筒工业件 3D 装填**：提供 `竖直圆筒` 布局和「直立圆筒工业炉 (全3D)」预设，可表示 Zhou 2024 类薄壁圆筒碳毡/保温筒，底部进气沿内孔与外环隙上升并向径向筒壁渗透；纤维半径 `fiberRadiusUm` 会同时改变比表面积、渗透率与有效扩散。
-- **标定与独立盲测**：单参数反演 `kineticScale`，或正则化联合反演动力学、活化能、热解碳密度、氢抑制和轴向扩散参数；多炉次标定按炉次划分训练与盲测，支持观测权重、分层密度误差和可辨识性检查。
-- **可信度研究**：查看累计/瞬时碳收支、流量不平衡、固体质量差、边界审计和能量方程残差；比较网格与时间步，或用拉丁超立方采样（LHS）估算增重和分层密度的分位数。分位带反映输入假设，不代表实测预测区间；方程残差不是独立的整炉热量收支。
+- **标定与独立盲测**：单参数反演 `kineticScale`，或正则化联合反演动力学、活化能、热解碳密度、氢抑制和轴向扩散参数；多炉次标定按炉次划分训练与盲测，集成强化的数据防泄漏/物理边界/组分收敛入库守卫（`POST /api/calibrate/multi`）与独立预检 CLI（`python -m backend.cvi_sim.intake_audit`），支持观测权重、分层密度误差和可辨识性检查。
+- **可信度研究与交互式独立盲测**：查看累计/瞬时碳收支、流量不平衡、固体质量差、边界审计和能量方程残差；比较网格与时间步，或用拉丁超立方采样（LHS）估算增重和分层密度的分位数；并在「结果 → 可信度」内直接交互运行 6 组国际期刊冻结参数盲测（支持丙烷自动跳过仅甲烷预设、运行中止、JSON 导出与离线拒绝）。分位带反映输入假设，不代表实测预测区间；方程残差不是独立的整炉热量收支。
 - **服务运行与云端部署 (`backend/app.py`, `backend/cvi_sim/runtime.py`)**：有界线程池并发限流、客户端断开/`AbortSignal` 协同取消、SHA-256 内容寻址线程安全 LRU 缓存、SSE 旁路选择性 GZip 压缩、`X-Request-ID` 链路日志与安全响应头、`/api/health`、`/api/metrics` 与 `/api/metrics/prometheus` 遥测接口，并支持可选的 Vercel + Google OAuth + Neon Postgres + Vercel Blob + Vercel Queues 生产部署（[部署指南](docs/deployment/vercel-and-production.md)）。
 
 ---
@@ -66,7 +66,7 @@
   - 在 `sealed-2mm A0`（8 宏步、M1 自适应 `ω=0.7`）上的复算结果：`M3-J1-rad`（`ts-bosanquet + m3-lh-saturated + cylindrical-radial`）将 `14.2%` RMSE 从 `0.1508` 降至 `0.0558 g/cm³`，`p90` 从 `0.1218` 降至 `0.0678 g/cm³`；`M3-J2-rad`（`ts-bosanquet + m3-lh-pathway + cylindrical-radial`）达到 `14.2%` RMSE `0.0414 g/cm³`（`p90` `0.0726`，副产物 `0.0000 g`）。
   - **诚实权衡**：两者在 `A0 7.1%` 上较名义模型退化（`0.0822 → 0.1287 / 0.1432 g/cm³`），未叠加 M4-P3 时 `CVI-7/1` 平均增密误差为 `10.17% / 11.52%`（`Tang` 偏差 `+5.9% / +8.3%`）；试验性 `rikvold-stell-ts` 在旧版冻结出口记账下的 4 步三维 `tube` 曾出现 `1.147%` 累计碳差（已由下文 M4-A 解决）。
 
-### M4 升级：三维网格离散、高保真可选物理与独立盲测验证
+### M4 升级：三维网格离散与高保真可选物理
 
 所有 M4 物理开关均为**严格可选**（不计入 `CVI-7/1` 固定验收；默认 `CVI-7/1` 保持逐位不变）：
 
@@ -78,19 +78,30 @@
 - **M4-P2 — 逾渗一致闭孔（`rikvold-stell-ts`）**：将反应比表面积 $S_v$ 与多孔区 CH₄ 活化闭孔阈值统一至 $\varepsilon_{\text{close}} = \max(0.06, \min \varepsilon_p)$ 并引入 Hermite 平滑过渡带（`band = 0.04`），消除 `[0.06, 0.11]` 区间内输运截断而反应继续的失配。使 `rikvold-stell-ts` 的 `A0 p90` RMSE 降低 **51–54%**（`0.1395 → 0.0644` / `0.1235 → 0.0601 g/cm³`），`A0 14.2%` 降低 **21–24%**（`0.1437 → 0.1132` / `0.1078 → 0.0824`），`CVI-7/1` 平均增密误差由 **`14.68% → 11.28%`**（`Li 0/4 kPa`：`0.071/0.149 → 0.027/0.057`）。该闭孔严格限定于 `rikvold-stell-ts`，避免与 `ts-bosanquet + M4-P3` 叠加时重复截断上限密度。
 - **M4-P3 — 可选织构–密度耦合（`textureDensityModel="zhang2002-h2-ch4"`）**：在启用 `textureDensityCoupling=True` 时，以局部 $p_{\text{H}_2}/p_{\text{CH}_4}$ 与 $p_{\text{H}_2}$ 协同化学吸附律替换旧版提前塌缩的 `c4/(c2+c5+c3)` 比值。将 `CVI-7/1` `M3-J1-rad` 平均增密误差从 **`10.17% → 6.11%`**、`Li 0 kPa` 径向 RMSE 从 **`0.075 → 0.003 g/cm³`**（`Li 4 kPa`：`0.118 → 0.057`，`Li 10 kPa`：`0.268 → 0.144`）；同时改进 `legacy`（`wR 0.297 → 0.112`，`meanGain 9.26% → 7.28%`）与 `M3-J2-rad`（`meanGain 11.52% → 8.96%`，`wR 0.228 → 0.126`），并在三维 `rack`/`tube` 中保持粗糙层状 `ρ_PyC ≈ 2.06–2.09 g/cm³`。**明确适用温压域**：仅在甲烷 ICVI **`~1050–1120 °C、15–35 kPa`** 范围内验证有效，不适用于高温低压真空工况（`1200 °C、1.33 kPa` 下 Jeong 2019 实测 HT/LT 织构顺序反转）。
 - **M4-P1 — 可选试验性化学摩尔膨胀 / Stefan 流（`molarExpansionFlow: bool = False`）**：在流动连续性方程中引入经 Darcy–逾渗门控 `(k_eff/(k_eff+1e-10)) * smoothstep(eps, eps_close+0.01, 0.04)` 约束的化学摩尔净生成源并采用阻尼流–组分外 Picard 耦合。将 `c_sum / c_ideal` 从 `1.24–1.26 → 0.996–1.015`（二维）和 `1.09–1.15 → 1.02–1.07`（三维），同时保持严格 FVM 碳守恒（二维瞬时碳差 `~1e-12%`，三维 `< 2e-4%`），并改善 M3 模型在 `CVI-7/1` 上的表现（`M3-J1-rad` `meanGain 10.17% → 8.84%`，`M3-J2-rad` `wR 0.228 → 0.173`）。**诚实权衡**：约 25% 的 Stefan 停留时间缩短导致 `A0 7.1%` RMSE 退化（`0.1287 → 0.1715` / `0.1432 → 0.2019`）、`legacy` `CVI-7/1` 升至 `12.02%`，且求解耗时增加约 `3.5×`。
-- **3 组国际期刊独立盲测验证集（`split="blind"`，只读、冻结参数、零拟合、`scorecard=None`）**：通过 `GET /api/validation/blind-catalog` 与 `POST /api/validation/blind`（以及「结果 → 可信度」）调用，与 `CVI-7/1` 评分和任何标定闭环严格隔离：
 
-| 盲测数据集（`sourceId`） | 独立实验来源与工况 | 冻结模型主要表现（M1 自适应，零拟合） | 诚实差距 / 失效边界 |
+### M5 升级：独立盲测 GT 验证集（6 集 / 45 工况 / 125 空间读数）、后端双语与实炉入库审计
+
+- **6 组国际期刊独立盲测验证集（`split="blind"`，只读、冻结参数、零拟合、`scorecard=None`）**：通过 `GET /api/validation/blind-catalog`、`POST /api/validation/blind` 及「结果 → 可信度」中的交互式**运行冻结参数盲测**面板调用（支持动态勾选数据集与预设、丙烷数据集遇仅甲烷 M3 预设自动标记跳过、运行中**中止**、JSON 导出与 `dist-offline/index.html` 显式离线拒绝），与 `CVI-7/1` 评分和任何标定闭环严格隔离；完整 §5 元数据卡、原始真值表与 21 组排除候选清单见[独立盲测 GT 注册表 *(英文)*](docs/research/independent-gt-registry.md)。
+  - **累计已验证覆盖**：**6 组数据集 / 45 个可复现工况**（跨 5 家独立实验室共 `35` 个严格独立实验室工况；剔除陶瓷与泡沫压力测试后 `33` 个）/ **125 个空间读数**（`80` 个纤维预制体内部读数 + `45` 个环形壁面轴向读数）/ 跨 2 家独立实验室的 **15 个丙烷（`C₃H₈`）工况**。
+  - **诚实缺口账本（对标 `gemini-handoff.md` §5）**：可复现盲测工况 `≥ 30`（**已达标：45**）、空间读数 `≥ 100`（**已达标：125**）、丙烷盲测覆盖（**已补齐：0 → 15**）；**多层完整工业炉次（`0 / 3`）**、**大筒实测工况（`0 / 3`）**与**独立工业盲测炉次（`0 / 10`）**仍为**未闭环缺口**，需通过真实合作实炉数据入库补齐。
+
+| 盲测数据集（`sourceId`） | 独立实验来源、气氛与尺度 | 冻结模型主要表现（M1 自适应，零拟合） | 诚实差距 / 失效边界 |
 |---|---|---|---|
-| `jeong2019-kicet` | Jeong et al., *J. Korean Ceram. Soc.* 2019（`10.4191/kcers.2019.56.3.09`，韩国 KICET）· 2.5D PAN 碳毡，`1200 °C、1.333 kPa`，`P5 (5% CH₄)` 对比 `P100 (100% CH₄)` | `P100`（`179.7 nm/h`）：`m3-lh-saturated` **`141.9 nm/h (-21.0%)`**、`m3-lh-pathway` **`138.3 nm/h (-23.0%)`**，大幅优于 `legacy` `63.5 nm/h (-64.7%)`；`P100/P5` 比值改善约 55×（`109–114×` 对比 `6,346×`；实测 `10.0×`） | 极端低压 `95% H₂`（`P5`）仍低估约 14×（`1.27 vs. 18.0 nm/h`，`-92.9%`）；实测 HT/LT 织构反转限定 Zhang 2002 仅适用于 `~1050–1120 °C、15–35 kPa` |
-| `nam2020-vast` | Nam et al., *Chem. Eng. Trans.* 2020（`10.3303/CET2078036`，越南河内 VAST）· 9 组 `10 h` 等温增密（`6.6–93.3 kPa`、`1000–1150 °C`、`CH₄:H₂=1:2`） | `m3-lh-pathway` 取得最低 9 组综合 RMSE（**`0.0440 g/cm³`**，MAE `0.0352`，`legacy` 为 `0.0462`/`0.0430`），开孔窗口（`6.6–30 kPa、1100 °C`）`Δρ` MAPE 由 **`66.8% → 29.6%`**（RMSE `0.0461 → 0.0249 g/cm³`） | 在 `≥60 kPa` 或 `1150 °C` 下，实测层间狭缝孔口封闭导致 `ε_open` 停滞在 `~8.2–8.8%`，而碳毡求解器继续填充至 `EPS_CLOSED = 6.0%`（过估 `+55%..+91%`） |
-| `benzinger1998-1999-part23` | Benzinger & Hüttinger Parts II & III（*Carbon* 36/37，`10.1016/S0008-6223(97)00238-8` & `239-X`；Akhare et al., *npj Comput. Mater.* 2024 数字化，`10.1038/s41524-024-01307-5`）· 10 条曲线（69 个数字化点），烧结多孔 $\alpha\text{-Al}_2\text{O}_3$ | **跨基体陶瓷域边界压力测试**（与 `CVI-7/1` Part V 碳毡同属卡尔斯鲁厄课题组，但为非碳毡多孔陶瓷基体） | 4 个碳毡模型全部系统性过估（平均末端误差 `+85.7%..+101.4%`，瞬态 RMSE `0.104–0.124`）：烧结氧化铝在 `ε_res ≈ 12.7%`（`Δm/m0 ≈ 0.145–0.155`）即封孔，而碳毡默认 `6.0%`（`0.255`），且碳毡 $S_v$ 高出陶瓷毛细孔 $4\varepsilon/d_p$ 约 3.4 倍 |
+| `jeong2019-kicet` *(M4)* | Jeong et al., *J. Korean Ceram. Soc.* 2019（`10.4191/kcers.2019.56.3.09`，韩国 KICET）· 2 工况 / 6 空间点 · `CH₄/H₂`、2.5D PAN 碳毡（`1200 °C、1.333 kPa`） | `P100`（`179.7 nm/h`）：`m3-lh-saturated` **`141.9 nm/h (-21.0%)`**、`m3-lh-pathway` **`138.3 nm/h (-23.0%)`**，大幅优于 `legacy` `63.5 nm/h (-64.7%)`；`P100/P5` 比值改善约 55×（`109–114×` 对比 `6,346×`；实测 `10.0×`） | 极端低压 `95% H₂`（`P5`）仍低估约 14×（`1.27 vs. 18.0 nm/h`，`-92.9%`）；实测 HT/LT 织构反转限定 Zhang 2002 仅适用于 `~1050–1120 °C、15–35 kPa` |
+| `nam2020-vast` *(M4)* | Nam et al., *Chem. Eng. Trans.* 2020（`10.3303/CET2078036`，越南河内 VAST）· 9 工况 · `CH₄:H₂=1:2`（`6.6–93.3 kPa`、`1000–1150 °C`、`10 h`） | `m3-lh-pathway` 取得最低 9 组综合 RMSE（**`0.0440 g/cm³`**，MAE `0.0352`，`legacy` 为 `0.0462`/`0.0430`），开孔窗口（`6.6–30 kPa、1100 °C`）`Δρ` MAPE 由 **`66.8% → 29.6%`**（RMSE `0.0461 → 0.0250 g/cm³`） | 在 `≥60 kPa` 或 `1150 °C` 下，实测层间狭缝孔口封闭导致 `ε_open` 停滞在 `~8.2–8.8%`，而碳毡求解器继续填充至 `EPS_CLOSED = 6.0%`（过估 `+55%..+91%`） |
+| `benzinger1998-1999-part23` *(M4)* | Benzinger & Hüttinger Parts II & III（*Carbon* 36/37，`10.1016/S0008-6223(97)00238-8` & `239-X`；Akhare et al. 2024 数字化）· 10 工况（69 点）· `CH₄/Ar`、烧结多孔 $\alpha\text{-Al}_2\text{O}_3$ | **跨基体陶瓷域边界压力测试**（与 `CVI-7/1` Part V 碳毡同属卡尔斯鲁厄课题组，非碳毡基体；不计入 35 个独立实验室工况） | 4 个碳毡模型全部系统性过估（平均末端误差 `+85.7%..+101.4%`，瞬态 RMSE `0.104–0.124`）：烧结氧化铝在 `ε_res ≈ 12.7%` 即封孔（碳毡默认 `6.0%`），且碳毡 $S_v$ 高出陶瓷毛细孔 $4\varepsilon/d_p$ 约 3.4 倍 |
+| `vignoles2012-lcts-propane` *(M5)* | Vignoles et al., *Ceram. Eng. Sci. Proc.* 33(8) 2012（`10.1002/9781118217528.ch16`，法国 CNRS/LCTS 波尔多）· 7 工况（5 块 2.5D 预制体 + 2 块泡沫）/ 10 纤维空间点 · 纯 `C₃H₈`（`950–1050 °C`、`0.5–5 kPa`） | 首个独立实验室丙烷盲测集（`digitizedFlag=false`）；全部 37 组名义与敏感性算例无失步收敛（`failedSteps=0`，`cumC ≤ 0.41%`） | 暴露内置丙烷氢化学计量缺陷（`C₃H₈ → 1.5 C₂H₄ + 2.5 H₂`、缺失 `C₂H₂`），导致 `950 °C` 泡沫低估 `-88.1%..-88.8%`（`2.9–4.3 vs. 25–37 μm`）且梯度近零；单尺度碳毡闭孔上限 `δ_max = 4.50 μm` 低于实测 `12–13 μm` 束间涂层 |
+| `park1994-krict-propane` *(M5)* | Park et al., *Korean J. Mater. Res.* 4(3) 1994（`KoreaScience:JAKO199411920332295`，韩国 KRICT/KAIST/ADD）· 8 组 $L_8$ 工况 / 64 个 2 mm 切片空间点 · `C₃H₈/N₂`（`900/1100 °C`、`5/50 Torr`、`100 h`） | `propane-ts-bosanquet`（`RMSE 0.1373`）较 `legacy`（`0.1800`）降误 24%；M4 `reconcile-outlet` 将低流量 `No. 6` 累计碳差由 **`4.4626% → 2.92e-10%`**（`failedSteps=0`，保持 `ρ=1.5339`） | 各模型普遍过估体增密（`+0.02..+0.33 g/cm³`）、倒置 `No. 5` 与 `No. 1` 排序并高估 `1100 °C` 表芯差（`+0.20..+0.27` vs. `+0.042..+0.054 g/cm³`）；同时定位并修复 3D 无加热体电阻排布收敛问题（`SOLVER_3D_RESISTANCE_NO_HEATER`） |
+| `sohda1997-tanso-methane` *(M5)* | Sohda & Diefendorf, *TANSO* 1997（`10.7209/tanso.1997.153`，日本石油 / 美国克莱姆森大学）· 9 工况（6 条轴向剖面 = 45 空间点 + 3 组黏胶碳毡）+ 4 质谱检查点 · 纯 `CH₄`（`1100–1400 °C`、`2–50 Torr`） | `1300 °C` 黏胶碳毡中，冻结 M3 由 `legacy` `0.474 (-66.2%)` 跃升至 **`0.989–1.144 g/cm³ (-22.0%..-8.7%)`**（$r_f=3.5\text{ }\mu\text{m}$ 达 `1.236 g/cm³`、`-0.8%`，实测 `1.245`）；`50 Torr` 壁面峰值提升 `32×`（`5.75` vs. `0.18 μm/h`） | 5 个模型均低估 `1100 °C`（`-83%..-96.5%`），M3 因缺焦油/炭黑汇在 `1400 °C`（`OOW`）过冲 `+44.6%..+68.3%`，且 `1250 °C / 6 kPa` 查表截断与无非多孔石墨壁面引发使质谱 `CH₄` 转化率仅 `2–7%`（实测 `50–90%`） |
+
+- **缓存无损后端双语本地化（`Accept-Language: en | zh-CN`）**：所有 `/api/*` JSON 载荷、SSE 进度/错误事件及 HTTP 400/401/403/404/422/429/500 错误均按 `Accept-Language` 协商语言（返回 `Content-Language` 与 `Vary: Accept-Language`，支持顶层请求 `locale` 覆盖，默认 `"zh-CN"` 以 100% 向后兼容既有测试与客户端）。纯写时复制（Copy-on-Write）后置本地化（`backend/cvi_sim/i18n_backend.py`）不修改 `make_cache_key()`、不原地改写缓存字典（切换 `en` / `zh-CN` 命中 LRU 缓存 `< 1 ms`），保持 `sensors[].label`/`id` 规范不变以保护前端状态，并追加结构化告警码（`warningEntries`、`windowIssueEntries`、`solverWarningEntries`）支持前端 `0 ms` 即时重译。
+- **强化工业多炉次盲测入库审计（`POST /api/calibrate/multi` 与 `intake_audit` CLI）**：校验大小写与空白不敏感的 `runId` 唯一性、跨训练/留出集的 `specimenIds`/`batchId`/指纹防泄漏、`finalLayerDensities` 物理上下界与前置层数核验、跨划分气氛/模型一致性、快速代理多孔体积护栏，以及以组分收敛和碳守恒门控 `usable` 与 `ci95`。提交前可运行独立 CLI `python -m backend.cvi_sim.intake_audit examples/furnace-campaign.synthetic.json [--strict]` 预检原始 JSON。
 
 ### 三维排布覆盖与实炉标定工作流
 
 七种内置排布另有[三维数值复核与补充实验来源](docs/research/validation-and-calibration.md#排布复核与外部实验记录)。运行 `python -m examples.layout_audit --grid standard --model local` 检查分层、守恒和装料体积。默认装料三档网格的最大体积偏差已控制在 `0.12%` 以内；这不代表密度场已网格无关，单件的分段取样也不能验证多件叠放。
 
-使用实炉数据时，先还原装料和工况，在「标定 → 多炉次标定与独立盲测」下载[合成模板](examples/furnace-campaign.synthetic.json)，替换为实际测量值，按炉次划分训练和盲测。提交后可分别查看两组误差、下载完整结果，不会自动覆盖当前工况。**仓库不含独立工业炉精度认证数据。**
+使用实炉数据时，先还原装料和工况，在「标定 → 多炉次标定与独立盲测」下载[合成模板](examples/furnace-campaign.synthetic.json)（`schemaVersion: "cvi-campaign-v1"`），替换为实际测量值并按炉次划分 `trainingRuns` 与 `holdoutRuns`（将流量计读数换算至 STP `273.15 K / 101.325 kPa` 并设 `isSynthetic: false`），先在本地执行 `python -m backend.cvi_sim.intake_audit <campaign.json> --strict` 通过严格预检，再提交查看两组误差、95% 置信区间（`ci95`）与 `intakeAudit` 审计状态，不会自动覆盖当前工况。**仓库不含独立工业炉精度认证数据。**
 
 ---
 
@@ -152,7 +163,7 @@ npm run build:offline
 
 ## 后端 API 端点
 
-FastAPI 在 `/docs` 提供交互文档，在 `/openapi.json` 提供接口定义。Python 客户端与 Jupyter 算例位于 `examples/`。
+FastAPI 在 `/docs` 提供交互文档，在 `/openapi.json` 提供接口定义。全部 `/api/*` 端点均支持 `Accept-Language: en | zh-CN` 语言协商（返回 `Content-Language` 与 `Vary: Accept-Language`，默认 `"zh-CN"`，采用写时复制后置本地化实现跨语言切换 `< 1 ms` 缓存命中）。Python 客户端与 Jupyter 算例位于 `examples/`。
 
 - **健康检查、遥测与审计**：
   - `GET /api/health`：返回服务版本、运行时长、活跃任务数、LRU 缓存统计、队列模式及引擎能力声明。
@@ -171,8 +182,8 @@ FastAPI 在 `/docs` 提供交互文档，在 `/openapi.json` 提供接口定义�
   - `POST /api/uncertainty`：按输入范围执行拉丁超立方采样（LHS），返回平均/分层密度分位带及终态 Spearman 秩相关。
 - **文献验证、独立盲测与参数标定**：
   - `GET /api/validation/benchmarks` 与 `POST /api/validation/run`：文献案例目录与回归输出。在「结果 → 可信度」运行标准网格基准并导出 JSON（`CVI-7/1` 将平均增密误差、最差端点、径向 RMSE 和碳收支分开判定；详见[固定指标与回归命令](docs/research/validation-and-calibration.md#固定验收协议-cvi-71)）。
-  - `GET /api/validation/blind-catalog` 与 `POST /api/validation/blind`：3 组独立国际期刊盲测数据集（`jeong2019-kicet`、`nam2020-vast`、`benzinger1998-1999-part23`）的只读目录与冻结参数运行接口（`scorecard` 恒为 `None`）。
-  - `POST /api/calibrate` 与 `POST /api/calibrate/multi`：单参数 `kineticScale` 反演或带 95% 置信区间与按炉次隔离盲测的多参数正则化联合标定。参见[合成请求示例](examples/furnace-campaign.synthetic.json)和[实炉数据工作流](docs/research/validation-and-calibration.md)。示例数据不代表实测精度。
+  - `GET /api/validation/blind-catalog` 与 `POST /api/validation/blind`：全部 **6 组已验证独立国际期刊盲测数据集**（`jeong2019-kicet`、`nam2020-vast`、`benzinger1998-1999-part23`、`vignoles2012-lcts-propane`、`park1994-krict-propane`、`sohda1997-tanso-methane`；共 45 工况、125 空间读数、15 丙烷工况；`scorecard` 恒为 `None`）的只读目录（含 `gapLedger`）与冻结参数运行接口，支持断连/中止取消（`HTTP 499`）及丙烷数据集遇仅甲烷 M3 预设自动跳过。详见[独立盲测 GT 注册表 *(英文)*](docs/research/independent-gt-registry.md)。
+  - `POST /api/calibrate` 与 `POST /api/calibrate/multi`：单参数 `kineticScale` 反演或带 95% 置信区间（`ci95`）、按炉次隔离盲测及强化防泄漏/物理边界/组分收敛入库守卫（`intakeAudit`）的多参数正则化联合标定。本地预检命令为 `python -m backend.cvi_sim.intake_audit examples/furnace-campaign.synthetic.json [--strict]`；参见[合成请求示例](examples/furnace-campaign.synthetic.json)和[实炉数据工作流](docs/research/validation-and-calibration.md)。示例数据不代表实测精度。
 - **自定义气相机理**：
   - `POST /api/mechanism/check`：以 `{yaml, gas, carrier}` 验证自定义 Cantera 机理。运行时把源文本写入 `config.mechanismYaml`。
 - **后台任务**：
@@ -210,7 +221,7 @@ npx tsc --noEmit && npm test && npm run build && npm run build:offline
 # 后端完整测试（包含真实多物理场求解，可能需要数分钟）
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 python -m pytest -q
 
-# 定向复核 M0–M4 固定验收、收敛、STP、M3/M4 物理、独立盲测与三维网格回归
+# 定向复核 M0–M5 固定验收、收敛、STP、M3/M4 物理、独立盲测 GT、后端双语、实炉入库与三维网格回归
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 python -m pytest -q \
   tests/backend/test_fixed_acceptance.py \
   tests/backend/test_li2008.py \
@@ -219,7 +230,11 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 python -m pytest
   tests/backend/test_m3_microstructure_kinetics.py \
   tests/backend/test_3d_volume.py \
   tests/backend/test_layout_audit.py \
-  tests/backend/test_m4_validation_and_physics.py
+  tests/backend/test_m4_validation_and_physics.py \
+  tests/backend/test_m5_blind_gt_and_i18n.py
+
+# 工业多炉次标定包预检 CLI（普通模式告警演示，--strict 拦截合成/缺省字段文件）
+python -m backend.cvi_sim.intake_audit examples/furnace-campaign.synthetic.json
 
 # P0–P3 V&V、OpenFOAM 算例导出与 Vercel 配置单元测试门禁（与 CI 一致）
 python -m unittest \
