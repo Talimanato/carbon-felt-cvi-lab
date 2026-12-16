@@ -89,6 +89,44 @@ def texture_coupled_pyrocarbon_density(
     return np.clip(rho_low + (rho_high - rho_low) * rl_fraction + balance_bonus, 1.55, 2.20)
 
 
+def texture_coupled_pyrocarbon_density_zhang2002(
+    c_ch4_mol_m3: np.ndarray,
+    c_h2_mol_m3: np.ndarray,
+    c_ideal_mol_m3: np.ndarray,
+    T_K: np.ndarray,
+    base_density_gcm3: float = 2.10,
+    enabled: bool = True,
+) -> np.ndarray:
+    """Zhang, Hu & Hüttinger (Carbon 40, 2002) cooperative (H2/CH4, p_H2) PyC density law.
+
+    Maps regularized local H2/CH4 ratio r = c_H2 / max(c_CH4, 0.15 * c_ideal) and H2
+    partial pressure p_H2 [kPa] to local deposited pyrocarbon density [g/cm^3]:
+      - Pure CH4 (0 kPa H2) retains rough laminar (RL) density (~2.06-2.10 g/cm^3).
+      - Moderate H2 (4 kPa) shifts gently toward smooth laminar (SL).
+      - High H2 (>=10 kPa) suppresses aromatic growth toward DL/ISO (~1.68-1.82 g/cm^3).
+
+    Regime scope: moderate-T/moderate-P methane ICVI (~1050-1120 C, 15-35 kPa).
+    """
+    c1 = np.maximum(0.0, np.asarray(c_ch4_mol_m3, dtype=np.float64))
+    if not enabled:
+        return np.full_like(c1, float(base_density_gcm3), dtype=np.float64)
+
+    c4 = np.maximum(0.0, np.asarray(c_h2_mol_m3, dtype=np.float64))
+    cid = np.maximum(np.asarray(c_ideal_mol_m3, dtype=np.float64), 1.0e-6)
+    T = np.maximum(np.asarray(T_K, dtype=np.float64), 250.0)
+    p_h2_kpa = c4 * 8.314462618 * T / 1000.0
+    r_h2_ch4 = c4 / np.maximum(c1, 0.15 * cid)
+
+    rho_rl = float(base_density_gcm3)
+    rho_iso = min(1.68, rho_rl)
+    s_ratio = np.power(np.maximum(r_h2_ch4 / 0.88, 0.0), 3.0)
+    s_ph2 = np.power(np.maximum(p_h2_kpa / 12.5, 0.0), 3.0)
+    severity = np.sqrt(s_ratio * s_ph2)
+    rl_frac = 1.0 / (1.0 + severity)
+    rho = rho_iso + (rho_rl - rho_iso) * rl_frac
+    return np.clip(rho, 1.65, 2.15)
+
+
 def adaptive_macro_step_hours(
     porosity: np.ndarray,
     eps_rate_per_s: np.ndarray,

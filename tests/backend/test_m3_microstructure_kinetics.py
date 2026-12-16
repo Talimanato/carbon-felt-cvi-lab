@@ -31,6 +31,7 @@ from backend.cvi_sim.m3_kinetics import (
 )
 from backend.cvi_sim.materials import (
     EPS_CLOSED,
+    M4_P2_CLOSURE_BAND,
     R_GAS,
     felt_microstructure,
     felt_surface_area,
@@ -163,8 +164,12 @@ def test_rikvold_stell_analytical_accuracy_and_derivative_identity():
 
         sv_g, sv_open = felt_surface_area(eps_test, eps0, r0, model="rikvold-stell-ts")
         np.testing.assert_allclose(sv_g, sv_exact, rtol=1e-12, atol=0.0)
-        # Zero f_open**0.35 suppression for all eps >= EPS_CLOSED + 0.005
-        np.testing.assert_allclose(sv_open, sv_g, rtol=1e-14, atol=0.0)
+        # Zero f_open**0.35 suppression above the M4-P2 percolation smoothstep closure band
+        above_band = eps_test >= EPS_CLOSED + M4_P2_CLOSURE_BAND
+        in_band = (eps_test > EPS_CLOSED) & (~above_band)
+        np.testing.assert_allclose(sv_open[above_band], sv_g[above_band], rtol=1e-14, atol=0.0)
+        if np.any(in_band):
+            assert np.all((sv_open[in_band] > 0.0) & (sv_open[in_band] < sv_g[in_band]))
 
         # Verify S_v = -d(eps)/dr via centered finite difference in delta
         h = 1.0e-6

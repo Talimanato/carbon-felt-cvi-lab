@@ -233,6 +233,10 @@ class SimulationRuntime:
             "microstructureModel": config.microstructureModel,
             "kineticsModel": config.kineticsModel,
             "fiberOrientation": config.fiberOrientation,
+            "thermalBoundaryMode": config.thermalBoundaryMode,
+            "substepConservationMode": config.substepConservationMode,
+            "textureDensityModel": config.textureDensityModel,
+            "molarExpansionFlow": config.molarExpansionFlow,
         }
         self.cache.put(key, result)
         elapsed_ms = float(result.get("elapsedMs") or 0.0)

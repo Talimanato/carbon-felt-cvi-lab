@@ -191,6 +191,38 @@ _GH5_Z = tuple(float(math.sqrt(2.0) * x) for x in _GH5_X)
 _GH5_WEIGHTS = tuple(float(w / math.sqrt(math.pi)) for w in _GH5_W)
 
 _VALID_MICROSTRUCTURE_MODELS = ("legacy", "ts-bosanquet", "rikvold-stell-ts")
+M4_P2_CLOSURE_BAND = 0.04
+
+
+def effective_closure_porosity(model: str, fiber_orientation: str = "isotropic") -> float:
+    """Return effective pore closure threshold [0..1] consistent with directional percolation."""
+    if model == "rikvold-stell-ts":
+        if fiber_orientation not in _ORIENTATION_TS_MAP:
+            raise ValueError(f"Unknown fiber orientation: {fiber_orientation}")
+        p_rad, p_ax, p_th = _ORIENTATION_TS_MAP[fiber_orientation]
+        eps_p_eff = min(p_rad.eps_p, p_ax.eps_p, p_th.eps_p)
+        return max(EPS_CLOSED, eps_p_eff)
+    return EPS_CLOSED
+
+
+def stefan_percolation_porosity(model: str, fiber_orientation: str = "isotropic") -> float:
+    """Return percolation cutoff used by the M4-P1 Stefan-flow Darcy-percolation gate."""
+    if model != "legacy":
+        if fiber_orientation not in _ORIENTATION_TS_MAP:
+            raise ValueError(f"Unknown fiber orientation: {fiber_orientation}")
+        p_rad, p_ax, p_th = _ORIENTATION_TS_MAP[fiber_orientation]
+        return max(EPS_CLOSED, min(p_rad.eps_p, p_ax.eps_p, p_th.eps_p))
+    return EPS_CLOSED
+
+
+def smoothstep_closure_gate(
+    eps: np.ndarray,
+    eps_close: float,
+    band: float = M4_P2_CLOSURE_BAND,
+) -> np.ndarray:
+    """C^1 Hermite smoothstep gate vanishing smoothly at eps <= eps_close."""
+    u = np.clip((np.asarray(eps, dtype=np.float64) - eps_close) / max(float(band), 1.0e-4), 0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)
 
 
 def _rikvold_stell_sv(eps: np.ndarray, eps0: float, r_fiber_0: float) -> np.ndarray:
@@ -274,6 +306,7 @@ def felt_surface_area(
     eps0: float,
     fiber_radius_m: float,
     model: str = "legacy",
+    fiber_orientation: str = "isotropic",
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return geometric and open-access specific surface area [1/m] for random carbon felt."""
     if model not in _VALID_MICROSTRUCTURE_MODELS:
@@ -283,9 +316,10 @@ def felt_surface_area(
     r_fiber_0 = float(np.clip(fiber_radius_m, 2.0e-6, 15.0e-6))
     if model == "rikvold-stell-ts":
         s_v_geom = _rikvold_stell_sv(eps_c, eps0_c, r_fiber_0)
-        # Smooth narrow gate right at EPS_CLOSED so completely sealed cells stop reacting,
-        # while keeping zero f_open**0.35 suppression across all active porosities.
-        open_gate = np.clip((eps_c - EPS_CLOSED) / 0.005, 0.0, 1.0)
+        # M4-P2 percolation-consistent Hermite smoothstep pore closure (band=0.04)
+        # prevents active surface deposition inside disconnected pores eps <= eps_p.
+        eps_close = effective_closure_porosity(model, fiber_orientation)
+        open_gate = smoothstep_closure_gate(eps_c, eps_close, M4_P2_CLOSURE_BAND)
         return s_v_geom, s_v_geom * open_gate
     f_open = np.clip((eps_c - EPS_CLOSED) / max(eps0_c - EPS_CLOSED, 0.05), 0.0, 1.0)
     eps_for_shape = np.clip(eps_c, FELT_SV_EPS[0], FELT_SV_EPS[-1])
@@ -324,7 +358,9 @@ def felt_microstructure(
     log_ratio = np.maximum(np.log(eps_c) / math.log(eps0_c), 1.0)
     r_f = r_fiber_0 * np.sqrt(log_ratio)
 
-    s_v_geom, s_v = felt_surface_area(eps_c, eps0_c, r_fiber_0, model=model)
+    s_v_geom, s_v = felt_surface_area(
+        eps_c, eps0_c, r_fiber_0, model=model, fiber_orientation=fiber_orientation,
+    )
 
     d_p = np.clip(4.0 * eps_c / np.maximum(s_v_geom, 100.0), 1.0e-7, 2.0e-4)
 

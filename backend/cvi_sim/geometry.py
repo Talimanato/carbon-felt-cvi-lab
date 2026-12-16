@@ -585,6 +585,7 @@ def build_3d_grid(
     porous_frac = np.zeros((nz, ny, nx), dtype=np.float64)
     solid_frac = np.zeros((nz, ny, nx), dtype=np.float64)
     owner_layer = np.full((nz, ny, nx), -1, dtype=np.int32)
+    max_layer_frac = np.zeros((nz, ny, nx), dtype=np.float64)
 
     porous_items = [item for item in objects if item.role == "porous"]
     layer_ys = sorted({round(item.y, 3) for item in porous_items})
@@ -615,7 +616,9 @@ def build_3d_grid(
             p_mask = (frac > 0.01) & (region != OUTSIDE)
             porous_frac[p_mask] = np.minimum(1.0, porous_frac[p_mask] + frac[p_mask])
             region[p_mask] = POROUS
-            owner_layer[p_mask] = layer_idx
+            take_owner = p_mask & (frac > max_layer_frac)
+            owner_layer[take_owner] = layer_idx
+            max_layer_frac[take_owner] = frac[take_owner]
         objects = [item for item in objects if item.role != "porous"]
 
     # Keep the existing point stencil for custom arrangements and hardware.
@@ -649,7 +652,11 @@ def build_3d_grid(
             layer_idx = min(range(len(layer_ys)), key=lambda idx: abs(layer_ys[idx] - item.y))
             porous_frac[p_mask] = np.minimum(1.0, porous_frac[p_mask] + frac_3d[p_mask])
             region[p_mask] = POROUS
-            owner_layer[p_mask] = layer_idx
+            same_owner = p_mask & (owner_layer == layer_idx)
+            max_layer_frac[same_owner] += frac_3d[same_owner]
+            take_owner = p_mask & (owner_layer != layer_idx) & (frac_3d > max_layer_frac)
+            owner_layer[take_owner] = layer_idx
+            max_layer_frac[take_owner] = frac_3d[take_owner]
         elif item.role == "heater" and config.heatingMode == "resistance":
             rad_h = max((item.diameter or 18.0) / 2.0, dx_mm * 0.65)
             dist_h = np.hypot(px_2d - item.x, pz_2d - item.z)
@@ -703,18 +710,21 @@ def build_3d_grid(
                             h_cov[jzc, jxc] = True
             if not np.any(h_cov & (~outside_2d)):
                 dist_2d = np.where(~outside_2d, np.abs(dist_h - max(rad_h - dx_mm * 0.5, 0.0)) if item.shape == "annulus" else dist_h, 1e9)
-                iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)
-                h_cov[iz_b, ix_b] = True
+                min_dist = float(np.min(dist_2d))
+                if min_dist < 1.0e8:
+                    h_cov = h_cov | (np.isclose(dist_2d, min_dist, rtol=0.0, atol=1.0e-9) & (~outside_2d))
             h_mask = h_cov[:, None, :] & (y_overlap[None, :, None] > 0.2) & (region == GAS)
             region[h_mask] = HEATER
             solid_frac[h_mask] = 1.0
         elif item.kind == "post":
             rad_p = max((item.diameter or 10.8) / 2.0, dx_mm * 0.55)
-            p_cov = np.hypot(px_2d - item.x, pz_2d - item.z) <= rad_p
+            dist_p = np.hypot(px_2d - item.x, pz_2d - item.z)
+            p_cov = dist_p <= rad_p
             if not np.any(p_cov & (~outside_2d)):
-                dist_2d = np.where(~outside_2d, np.hypot(px_2d - item.x, pz_2d - item.z), 1e9)
-                iz_b, ix_b = np.unravel_index(np.argmin(dist_2d), dist_2d.shape)
-                p_cov[iz_b, ix_b] = True
+                dist_2d = np.where(~outside_2d, dist_p, 1e9)
+                min_dist = float(np.min(dist_2d))
+                if min_dist < 1.0e8:
+                    p_cov = np.isclose(dist_2d, min_dist, rtol=0.0, atol=1.0e-9) & (~outside_2d)
             p_mask = p_cov[:, None, :] & (y_overlap[None, :, None] > 0.2) & ((region == GAS) | (region == GRATE))
             region[p_mask] = SOLID_GRAPHITE
             solid_frac[p_mask] = 1.0
@@ -735,6 +745,7 @@ def build_3d_grid(
             overwritten_porous = s_mask & (region == POROUS)
             porous_frac[overwritten_porous] = 0.0
             owner_layer[overwritten_porous] = -1
+            max_layer_frac[overwritten_porous] = 0.0
             region[s_mask] = GRATE if is_grate else SOLID_GRAPHITE
             solid_frac[s_mask] = np.maximum(solid_frac[s_mask], frac_3d[s_mask])
 

@@ -30,7 +30,16 @@ from .geometry import (
     CartesianGrid3D,
     CylindricalGrid,
 )
-from .materials import R_GAS, FeltMicrostructure, GasMixtureFields
+from .materials import (
+    EPS_CLOSED,
+    M4_P2_CLOSURE_BAND,
+    R_GAS,
+    FeltMicrostructure,
+    GasMixtureFields,
+    effective_closure_porosity,
+    smoothstep_closure_gate,
+    stefan_percolation_porosity,
+)
 from .m3_kinetics import (
     gri_1pct_c2h4_rate,
     m3_lh_site_fraction,
@@ -367,6 +376,15 @@ def _reaction_rates(
         nu_h2_from_1 = 1.0
         nu_h2_surf1 = 2.0
 
+    # M4-P2: Inside disconnected pores (eps <= eps_close) under rikvold-stell-ts,
+    # homogeneous and surface-assisted CH4 activation also vanish smoothly so trapped H2
+    # cannot build up inside percolation-cut crust zones.
+    if config.microstructureModel == "rikvold-stell-ts" and porous_mask is not None:
+        eps_close = effective_closure_porosity(config.microstructureModel, config.fiberOrientation)
+        p2_gate = smoothstep_closure_gate(micro.eps, eps_close, M4_P2_CLOSURE_BAND)
+        k_g1 = np.where(porous_mask, k_g1 * p2_gate, k_g1)
+        k_g1_surface = np.where(porous_mask, k_g1_surface * p2_gate, k_g1_surface)
+
     if config.gas == "methane":
         if uses_m3_c2h4_pathway(config.kineticsModel):
             k_g2 = gri_1pct_c2h4_rate(T, config.pressure)
@@ -575,7 +593,10 @@ def _tube_subgrid_mask(config: Config, grid: CylindricalGrid | CartesianGrid3D) 
     else:
         cell_scale = float(grid.dr)
     # Apply the thin-shell correction only when the wall is not resolved by multiple cells.
-    return (grid.region == POROUS) & (wall_m < 1.2 * cell_scale)
+    # Under danckwerts-pid, align to wall_m < cell_scale (matching _merge_thin_wall_cuts)
+    # so 2-cell resolved tube walls do not double-count radial diffusion.
+    factor = 1.0 if config.thermalBoundaryMode != "legacy" else 1.2
+    return (grid.region == POROUS) & (wall_m < factor * cell_scale)
 
 
 def _effectiveness_factor(k_app: np.ndarray, d_eff: np.ndarray, half_thick: float, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1365,3 +1386,117 @@ def solve_species_3d(
         discrete_inlet_c_flux=discrete_inlet_c_flux,
         effective_flow_slm=flow_slm,
     )
+
+
+def compute_net_molar_source(
+    config: Config,
+    grid: CylindricalGrid | CartesianGrid3D,
+    micro: FeltMicrostructure,
+    T_K: np.ndarray,
+    j_mag: np.ndarray,
+    spec_res: SpeciesResult,
+) -> np.ndarray:
+    """Compute exact net gas molar generation rate n_dot_net [mol/(m^3*s)] for M4-P1 Stefan flow.
+
+    Matches solver_species stoichiometries term-for-term (methane & propane gas + surface steps)
+    and applies the mandatory Darcy-percolation gate inside porous regions so closed/impermeable
+    crust cells never suffer pressure blowups.
+    """
+    if config.gas == "argon":
+        return np.zeros_like(T_K, dtype=np.float64)
+
+    opaque = (
+        (grid.region == SOLID_GRAPHITE)
+        | (grid.region == HEATER)
+        | (grid.region == SUSCEPTOR)
+        | (grid.region == ELECTRODE_TOP)
+        | (grid.region == ELECTRODE_BOT)
+        | (grid.region == OUTSIDE)
+    )
+    porous = grid.region == POROUS
+    void = _gas_void_fraction(grid.region, grid.porous_frac, micro.eps, grid.solid_frac)
+    kin = _reaction_rates(config, T_K, micro, j_mag, porous)
+    p_porous = np.where(porous, grid.porous_frac * micro.s_v * kin["i_h2o"] * kin["f_ecvi"], 0.0)
+    subgrid_mask = _tube_subgrid_mask(config, grid)
+    half_thick = max(grid.layer_thickness_m * 0.5, 0.002)
+
+    c1 = spec_res.c1
+    c2 = spec_res.c2
+    c3 = spec_res.c3
+    c4 = spec_res.c4
+    c5 = spec_res.c5 if spec_res.c5 is not None else np.zeros_like(c1)
+
+    x_prec_in = config.fraction / 100.0
+    x_h2_in = (1.0 - x_prec_in) if config.carrier == "hydrogen" else 0.0
+    terms = _surface_terms(config, micro, p_porous, subgrid_mask, half_thick, c1, c2, c3, c4, c5, kin)
+
+    if config.gas == "propane":
+        k1_eff = (void * kin["k_g1"] + grid.porous_frac * kin["k_g1_surface"]) / (1.0 + 2.2 * c4)
+        dn_g1 = (kin["nu_c2_from_1"] + kin["nu_h2_from_1"] - 1.0) * k1_eff * c1
+        dn_g2 = -(2.0 / 3.0) * void * kin["k_g2"] * c2
+        dn_g3 = 0.0
+    else:
+        feed_ratio = x_h2_in / max(x_prec_in, 1.0e-12)
+        i_h2_feed_hom = _gri_methane_feed_h2_inhibition(T_K, config.pressure, feed_ratio)
+        i_h2_surf_act = _creck_methane_activation_h2_inhibition(T_K, c4, c1)
+        k1_eff = void * kin["k_g1"] * i_h2_feed_hom + grid.porous_frac * kin["k_g1_surface"] * i_h2_surf_act
+        dn_g1 = (kin["nu_c2_from_1"] + kin["nu_h2_from_1"] - 1.0) * k1_eff * c1
+        dn_g2 = void * kin["y_c2h2"] * kin["k_g2"] * c2
+        k_g3 = _norinaga_c2h2_aromatic_rate(T_K, config.pressure, c5)
+        dn_g3 = -(2.0 / 3.0) * void * k_g3 * c5
+
+    dn_s1 = terms["surf1"] * (kin["nu_h2_surf1"] - 1.0) * kin["k_s1"] * c1
+    dn_s2 = terms["surf2"] * (kin["nu_h2_surf_c2"] - 1.0) * kin["k_s2"] * c2
+    dn_s5 = 0.0
+    dn_s3 = terms["surf3"] * 2.0 * kin["k_s3"] * c3
+
+    n_dot = dn_g1 + dn_g2 + dn_g3 + dn_s1 + dn_s2 + dn_s5 + dn_s3
+
+    # Mandatory Darcy-percolation gate: g = (k_eff / (k_eff + 1e-10)) * smoothstep(eps, eps_close + 0.01, 0.04)
+    k_eff_dir = micro.kappa
+    if micro.kappa_radial is not None and micro.kappa_axial is not None:
+        k_eff_dir = np.maximum(micro.kappa_radial, micro.kappa_axial)
+    if micro.kappa_theta is not None:
+        k_eff_dir = np.maximum(k_eff_dir, micro.kappa_theta)
+    eps_close = stefan_percolation_porosity(config.microstructureModel, config.fiberOrientation)
+    darcy_gate = k_eff_dir / (k_eff_dir + 1.0e-10)
+    perc_gate = smoothstep_closure_gate(micro.eps, eps_close + 0.01, 0.04)
+    porous_gate = np.where(porous, darcy_gate * perc_gate, 1.0)
+    return np.where(opaque | grid.outlet_mask, 0.0, n_dot * porous_gate)
+
+
+def compute_c_sum_over_c_ideal(
+    config: Config,
+    grid: CylindricalGrid | CartesianGrid3D,
+    micro: FeltMicrostructure,
+    T_K: np.ndarray,
+    spec_res: SpeciesResult,
+) -> dict[str, float | None]:
+    """Compute thermodynamic molar density consistency diagnostic c_sum / c_ideal."""
+    p_pa = config.pressure * 1000.0
+    c_ideal = p_pa / (R_GAS * np.maximum(T_K, 250.0))
+    c5 = spec_res.c5 if spec_res.c5 is not None else np.zeros_like(spec_res.c1)
+    c_sum = spec_res.c1 + spec_res.c2 + spec_res.c3 + spec_res.c4 + c5
+    x_prec_in = 0.0 if config.gas == "argon" else config.fraction / 100.0
+    x_h2_in = (1.0 - x_prec_in) if config.carrier == "hydrogen" else 0.0
+    x_inert = max(0.0, 1.0 - x_prec_in - x_h2_in)
+    if x_inert < 1.0e-6:
+        ratio = c_sum / np.maximum(c_ideal, 1.0e-12)
+    else:
+        ratio = (c_sum + x_inert * c_ideal) / np.maximum(c_ideal, 1.0e-12)
+
+    opaque = (
+        (grid.region == SOLID_GRAPHITE)
+        | (grid.region == HEATER)
+        | (grid.region == SUSCEPTOR)
+        | (grid.region == ELECTRODE_TOP)
+        | (grid.region == ELECTRODE_BOT)
+        | (grid.region == OUTSIDE)
+    )
+    eps_close = stefan_percolation_porosity(config.microstructureModel, config.fiberOrientation)
+    open_felt = (grid.region == POROUS) & (micro.eps > eps_close + 0.005) & (~opaque)
+    active = ~opaque
+    return {
+        "openFeltMean": finite_or_none(float(np.mean(ratio[open_felt]))) if np.any(open_felt) else None,
+        "activeMean": finite_or_none(float(np.mean(ratio[active]))) if np.any(active) else None,
+    }

@@ -30,17 +30,34 @@ from .geometry import (
 )
 from .calibration import simulation_validation_metadata
 from .field_store import get_artifact_store
-from .materials import EPS_CLOSED, R_GAS, felt_microstructure, felt_surface_area, mixture_gas_properties
+from .materials import (
+    EPS_CLOSED,
+    R_GAS,
+    effective_closure_porosity,
+    felt_microstructure,
+    felt_surface_area,
+    mixture_gas_properties,
+)
 from .mechanics import analyze_thermo_mechanics
 from .mechanism import GasMechanism
-from .p0_physics import texture_coupled_pyrocarbon_density
+from .p0_physics import (
+    texture_coupled_pyrocarbon_density,
+    texture_coupled_pyrocarbon_density_zhang2002,
+)
 from .p2_physics import apply_geometric_strip, compute_soot_risk, pulse_cvi_effective_factors
 from .preform import Preform, build_preforms, preform_rates
 from .process import flip_loading_state, process_steps
 from .runtime import SimulationCancelledError
 from .solver_em import EMResult, solve_em_2d, solve_em_3d
 from .solver_flow import FlowResult2D, FlowResult3D, solve_flow_2d, solve_flow_3d
-from .solver_species import M_CARBON, SpeciesResult, solve_species_2d, solve_species_3d
+from .solver_species import (
+    M_CARBON,
+    SpeciesResult,
+    compute_c_sum_over_c_ideal,
+    compute_net_molar_source,
+    solve_species_2d,
+    solve_species_3d,
+)
 from .solver_thermal import ThermalResult, solve_thermal_2d, solve_thermal_3d
 from .species_convergence import (
     finite_or_none,
@@ -957,6 +974,8 @@ def run_simulation(
     effective_flow_slm = 0.0
     last_boundary_audit: Optional[dict[str, Any]] = None
     step_boundary_warnings: list[str] = []
+    step_expansion_ratios: list[float] = []
+    step_felt_c_sum_ratios: list[float] = []
     for step_idx, stage in enumerate(stages):
         _check_cancel()
         if stage.flip or stage.strip_depth_mm:
@@ -1062,10 +1081,17 @@ def run_simulation(
                         thermal_power_w=0.0, iterations=0,
                     )
                 else:
-                    therm_res = solve_thermal_2d(
-                        active, grid, gas_props, micro.k_eff, flow_res.ur, flow_res.uy,
-                        q_em=em_res.q_em, initial_T_k=T_k,
-                    )
+                    if active.thermalBoundaryMode != "legacy":
+                        therm_res = solve_thermal_2d(
+                            active, grid, gas_props, micro.k_eff, flow_res.ur, flow_res.uy,
+                            q_em=em_res.q_em, initial_T_k=T_k,
+                            effective_flow_slm=effective_flow_slm,
+                        )
+                    else:
+                        therm_res = solve_thermal_2d(
+                            active, grid, gas_props, micro.k_eff, flow_res.ur, flow_res.uy,
+                            q_em=em_res.q_em, initial_T_k=T_k,
+                        )
             else:
                 em_res = solve_em_3d(active, grid, micro.sigma)
                 flow_res = solve_flow_3d(
@@ -1076,10 +1102,18 @@ def run_simulation(
                     kappa_axial=micro.kappa_axial,
                     kappa_theta=micro.kappa_theta,
                 )
-                therm_res = solve_thermal_3d(
-                    active, grid, gas_props, micro.k_eff, flow_res.ux, flow_res.uy, flow_res.uz,
-                    q_em=em_res.q_em, initial_T_k=T_k, surface_radiation=surface_radiation,
-                )
+                if active.thermalBoundaryMode != "legacy":
+                    therm_res = solve_thermal_3d(
+                        active, grid, gas_props, micro.k_eff, flow_res.ux, flow_res.uy, flow_res.uz,
+                        q_em=em_res.q_em, initial_T_k=T_k, surface_radiation=surface_radiation,
+                        effective_flow_slm=effective_flow_slm,
+                        arrangement=objects,
+                    )
+                else:
+                    therm_res = solve_thermal_3d(
+                        active, grid, gas_props, micro.k_eff, flow_res.ux, flow_res.uy, flow_res.uz,
+                        q_em=em_res.q_em, initial_T_k=T_k, surface_radiation=surface_radiation,
+                    )
             flow_prev = flow_res
             T_k = therm_res.temperature_k
             gas_props = mixture_gas_properties(T_k, p_pa, active.gas, active.carrier, active.fraction)
@@ -1106,6 +1140,58 @@ def run_simulation(
                     picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
                     effective_flow_slm=effective_flow_slm,
                 )
+            if active.molarExpansionFlow and mechanism is None:
+                # M4-P1 damped outer flow-species Stefan Picard coupling (max 4 passes, omega=0.7, rtol=1.5e-2)
+                n_dot = np.zeros_like(T_k, dtype=np.float64)
+                stefan_omega = 0.7
+                for p_idx in range(4):
+                    _check_cancel()
+                    n_dot_new = compute_net_molar_source(active, grid, micro, T_k, em_res.j_mag, spec_res)
+                    if p_idx == 0:
+                        n_dot = n_dot_new
+                    else:
+                        denom = max(float(np.max(np.abs(n_dot_new))), 1.0e-12)
+                        diff_n = float(np.max(np.abs(n_dot_new - n_dot))) / denom
+                        n_dot = stefan_omega * n_dot_new + (1.0 - stefan_omega) * n_dot
+                        if diff_n < 1.5e-2:
+                            break
+                    if use_rz:
+                        flow_prev = solve_flow_2d(
+                            active, grid, gas_props, micro.kappa, T_k,
+                            initial_guess=flow_prev,
+                            max_iters=3,
+                            effective_flow_slm=effective_flow_slm,
+                            kappa_radial=micro.kappa_radial,
+                            kappa_axial=micro.kappa_axial,
+                            molar_source_mol_m3_s=n_dot,
+                        )
+                        spec_res = solve_species_2d(
+                            active, grid, gas_props, micro, T_k, flow_prev.ur_face, flow_prev.uy_face, em_res.j_mag,
+                            picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
+                            effective_flow_slm=effective_flow_slm,
+                        )
+                    else:
+                        flow_prev = solve_flow_3d(
+                            active, grid, gas_props, micro.kappa, T_k,
+                            initial_guess=flow_prev,
+                            max_iters=16 if p_idx == 0 else 10,
+                            effective_flow_slm=effective_flow_slm,
+                            kappa_radial=micro.kappa_radial,
+                            kappa_axial=micro.kappa_axial,
+                            kappa_theta=micro.kappa_theta,
+                            molar_source_mol_m3_s=n_dot,
+                        )
+                        spec_res = solve_species_3d(
+                            active, grid, gas_props, micro, T_k,
+                            flow_prev.ux_face, flow_prev.uy_face, flow_prev.uz_face, em_res.j_mag,
+                            picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
+                            effective_flow_slm=effective_flow_slm,
+                        )
+            step_expansion_ratios.append(float(flow_prev.expansion_ratio))
+            c_sum_diag = compute_c_sum_over_c_ideal(active, grid, micro, T_k, spec_res)
+            c_sum_val = c_sum_diag["openFeltMean"] if c_sum_diag["openFeltMean"] is not None else c_sum_diag["activeMean"]
+            if c_sum_val is not None:
+                step_felt_c_sum_ratios.append(c_sum_val)
             step_audit = build_boundary_audit(
                 active,
                 grid,
@@ -1266,11 +1352,19 @@ def run_simulation(
         # this texture; previously deposited layers retain their solid volume.
         deposit_density = rho_pyc_kg
         if config.textureDensityCoupling:
-            c2_tot = spec_res.c2 + (spec_res.c5 if spec_res.c5 is not None else 0.0)
-            deposit_density = 1000.0 * texture_coupled_pyrocarbon_density(
-                c2_tot, spec_res.c3, spec_res.c4, config.pyrocarbonDensity,
-            )
+            if config.textureDensityModel == "zhang2002-h2-ch4":
+                c_ideal_local = p_pa / (R_GAS * np.maximum(T_k, 250.0))
+                deposit_density = 1000.0 * texture_coupled_pyrocarbon_density_zhang2002(
+                    spec_res.c1, spec_res.c4, c_ideal_local, T_k, config.pyrocarbonDensity,
+                )
+            else:
+                c2_tot = spec_res.c2 + (spec_res.c5 if spec_res.c5 is not None else 0.0)
+                deposit_density = 1000.0 * texture_coupled_pyrocarbon_density(
+                    c2_tot, spec_res.c3, spec_res.c4, config.pyrocarbonDensity,
+                )
 
+        eps_close_cap = effective_closure_porosity(config.microstructureModel, config.fiberOrientation)
+        substep_mode = config.substepConservationMode
         for sub in range(n_sub):
             cumulative_supplied_g += inlet_c_rate_g_s * dt_sub
             step_outlet_g = spec_res.outlet_c_flux * rate_factor * dt_sub
@@ -1281,9 +1375,19 @@ def run_simulation(
             _, s_v_curve = felt_surface_area(
                 eps, eps0, config.fiberRadiusUm * 1.0e-6,
                 model=config.microstructureModel,
+                fiber_orientation=config.fiberOrientation,
             )
             s_v_sub = np.where(porous_mask, s_v_curve, 0.0)
             r_c_sub = r_c_base * (s_v_sub / s_v_base)
+
+            base_dep_g = spec_res.total_c_rate * rate_factor * dt_sub
+            if not two_scale and substep_mode == "pfr-damped":
+                cell_vol_arr = grid.vol if use_rz else grid.cell_vol
+                raw_pot_mass_g = float(np.sum(r_c_sub * cell_vol_arr) * rate_factor * dt_sub)
+                gamma = raw_pot_mass_g / max(base_dep_g, 1.0e-18)
+                eta0 = float(np.clip(spec_res.carbon_efficiency, 0.0, 0.9999))
+                if gamma > 1.0e-9 and eta0 > 1.0e-9:
+                    r_c_sub = r_c_sub * ((1.0 - (1.0 - eta0) ** gamma) / (gamma * eta0))
 
             # r_c is already a rate per total mixed-grid-cell volume because the
             # species solver multiplies by porous_frac. rho_felt_kg is instead the
@@ -1292,7 +1396,7 @@ def run_simulation(
             # fraction; multiplying by felt_vol below then preserves total mass.
             fill_frac = np.maximum(grid.porous_frac, 1.0e-9)
             d_rho_pot = np.where(porous_mask, r_c_sub * M_CARBON * dt_sub / fill_frac, 0.0)
-            cap = np.maximum(0.0, eps - EPS_CLOSED) * deposit_density
+            cap = np.maximum(0.0, eps - eps_close_cap) * deposit_density
             d_rho = np.minimum(d_rho_pot, cap)
 
             budget_g = max(0.0, cumulative_supplied_g - cumulative_deposited_g)
@@ -1314,11 +1418,26 @@ def run_simulation(
                 step_outlet_g = max(0.0, step_outlet_g + spec_res.total_c_rate * rate_factor * dt_sub - step_mass_g)
             else:
                 step_mass_g = float(np.sum(d_rho * felt_vol) * 1000.0)
-                if step_mass_g > budget_g and step_mass_g > 0.0:
-                    d_rho *= budget_g / step_mass_g
-                    step_mass_g = budget_g
+                if substep_mode != "legacy-frozen":
+                    sub_avail_g = max(0.0, step_outlet_g + base_dep_g)
+                    if step_mass_g > sub_avail_g and step_mass_g > 0.0:
+                        d_rho *= sub_avail_g / step_mass_g
+                        step_mass_g = sub_avail_g
+                    if step_mass_g > budget_g and step_mass_g > 0.0:
+                        d_rho *= budget_g / step_mass_g
+                        step_mass_g = budget_g
+                    # Reconcile ONLY the sub-step solid-uptake delta (base_dep_g - step_mass_g),
+                    # leaving the exact instantaneous species PDE residual intact.
+                    step_outlet_g = max(0.0, step_outlet_g + base_dep_g - step_mass_g)
+                else:
+                    if step_mass_g > budget_g and step_mass_g > 0.0:
+                        d_rho *= budget_g / step_mass_g
+                        step_mass_g = budget_g
                 rho_felt_kg += d_rho
-                eps = np.maximum(EPS_CLOSED, eps - d_rho / deposit_density)
+                if eps_close_cap == EPS_CLOSED:
+                    eps = np.maximum(EPS_CLOSED, eps - d_rho / deposit_density)
+                else:
+                    eps = np.maximum(np.minimum(eps_close_cap, eps), eps - d_rho / deposit_density)
             cumulative_outlet_g += step_outlet_g
             byproduct_formed_g += spec_res.byproduct_c_rate * rate_factor * dt_sub
             byproduct_outlet_g += spec_res.byproduct_c_flux * rate_factor * dt_sub
@@ -1439,6 +1558,12 @@ def run_simulation(
             for group in ("flow", "thermal", "species")
         },
         "maxInstantaneousCarbonImbalancePct": finite_or_none(max_inst_carbon_imbalance_pct),
+        "molarExpansionRatio": finite_or_none(max(step_expansion_ratios)) if step_expansion_ratios else 1.0,
+        "feltCSumOverCIdeal": (
+            finite_or_none(sum(step_felt_c_sum_ratios) / len(step_felt_c_sum_ratios))
+            if step_felt_c_sum_ratios
+            else None
+        ),
         "speciesConvergence": species_summary,
     }
     final_diag = sub_diagnostics[-1]

@@ -43,6 +43,7 @@ class FlowResult2D:
     inlet_mass_flow_kg_s: float = 0.0
     inlet_vol_flow_m3_s: float = 0.0
     effective_flow_slm: float = 0.0
+    expansion_ratio: float = 1.0
 
 
 @dataclass
@@ -64,6 +65,7 @@ class FlowResult3D:
     inlet_mass_flow_kg_s: float = 0.0
     inlet_vol_flow_m3_s: float = 0.0
     effective_flow_slm: float = 0.0
+    expansion_ratio: float = 1.0
 
 
 def _opaque_mask(region: np.ndarray) -> np.ndarray:
@@ -113,6 +115,7 @@ def solve_flow_2d(
     effective_flow_slm: Optional[float] = None,
     kappa_radial: Optional[np.ndarray] = None,
     kappa_axial: Optional[np.ndarray] = None,
+    molar_source_mol_m3_s: Optional[np.ndarray] = None,
 ) -> FlowResult2D:
     """Solve axisymmetric Navier-Stokes + Darcy-Brinkman + Boussinesq on a staggered MAC grid via Oseen-Picard."""
     if not np.any(grid.inlet_mask) or grid.inlet_area <= 0.0:
@@ -276,6 +279,11 @@ def solve_flow_2d(
         rhs_p_view[0, inlet_r_mask] = rho[0, inlet_r_mask] * u_in_mag * grid.area_y[0, inlet_r_mask]
     else:
         rhs_p_view[-1, inlet_r_mask] = rho[-1, inlet_r_mask] * u_in_mag * grid.area_y[-1, inlet_r_mask]
+    sum_s_exp = 0.0
+    if molar_source_mol_m3_s is not None:
+        s_eq = np.where(p_act, gas.molar_mass * molar_source_mol_m3_s * grid.vol, 0.0)
+        rhs_p_view += s_eq
+        sum_s_exp = float(np.sum(s_eq))
 
     p = np.zeros((ny, nr), dtype=np.float64)
     iters_done = 0
@@ -454,7 +462,12 @@ def solve_flow_2d(
         m_out_cells[1:] += rho_r[0, :] * ur_f[0, :] * grid.area_r[0, 1:-1]
         m_out_final = float(np.sum(m_out_cells[grid.outlet_mask[0, :]]))
 
-    mass_imbalance = abs(m_dot_in_actual - abs(m_out_final)) / max(m_dot_in_actual, 1.0e-15)
+    if molar_source_mol_m3_s is not None:
+        mass_imbalance = abs((m_dot_in_actual + sum_s_exp) - m_out_final) / max(m_dot_in_actual, 1.0e-15)
+        expansion_ratio = m_out_final / max(m_dot_in_actual, 1.0e-15)
+    else:
+        mass_imbalance = abs(m_dot_in_actual - abs(m_out_final)) / max(m_dot_in_actual, 1.0e-15)
+        expansion_ratio = 1.0
 
     # Interpolate staggered face velocities to cell centers
     ur_c = np.zeros((ny, nr), dtype=np.float64)
@@ -498,6 +511,7 @@ def solve_flow_2d(
         inlet_mass_flow_kg_s=m_dot_in_actual,
         inlet_vol_flow_m3_s=q_in_vol_actual,
         effective_flow_slm=flow_slm,
+        expansion_ratio=float(expansion_ratio),
     )
 
 
@@ -513,6 +527,7 @@ def solve_flow_3d(
     kappa_radial: Optional[np.ndarray] = None,
     kappa_axial: Optional[np.ndarray] = None,
     kappa_theta: Optional[np.ndarray] = None,
+    molar_source_mol_m3_s: Optional[np.ndarray] = None,
 ) -> FlowResult3D:
     """Solve 3D Navier-Stokes + Darcy-Brinkman + Boussinesq on a staggered MAC grid via SIMPLE."""
     if not np.any(grid.inlet_mask) or grid.inlet_area <= 0.0:
@@ -654,6 +669,11 @@ def solve_flow_3d(
     alpha_u = 0.60
     alpha_p = 0.45
     p_fixed = opaque | grid.outlet_mask
+    s_exp_3d = (
+        np.where(~p_fixed, gas.molar_mass * molar_source_mol_m3_s * grid.cell_vol, 0.0)
+        if molar_source_mol_m3_s is not None
+        else None
+    )
     p_prime_guess = np.zeros((nz, ny, nx), dtype=np.float64)
 
     # Constant diffusive conductances for staggered faces
@@ -829,6 +849,8 @@ def solve_flow_3d(
         mass_res[:-1, :, :] += mz_f
         mass_res[1:, :, :] -= mz_f
         mass_res[grid.inlet_mask] -= rho[grid.inlet_mask] * u_in_mag * inlet_face_area
+        if s_exp_3d is not None:
+            mass_res -= s_exp_3d
 
         px_c = rho_x * dx_f * ax
         py_c = rho_y * dy_f * ay
@@ -882,7 +904,13 @@ def solve_flow_3d(
     div_int[1:, :, :] -= mz_fin
     m_out = float(np.sum(-div_int[grid.outlet_mask]))
 
-    mass_imbalance = abs(m_dot_in_actual - abs(m_out)) / max(m_dot_in_actual, 1.0e-15)
+    if s_exp_3d is not None:
+        sum_s_exp = float(np.sum(s_exp_3d))
+        mass_imbalance = abs((m_dot_in_actual + sum_s_exp) - m_out) / max(m_dot_in_actual, 1.0e-15)
+        expansion_ratio = m_out / max(m_dot_in_actual, 1.0e-15)
+    else:
+        mass_imbalance = abs(m_dot_in_actual - abs(m_out)) / max(m_dot_in_actual, 1.0e-15)
+        expansion_ratio = 1.0
 
     ux_c = np.zeros((nz, ny, nx), dtype=np.float64)
     ux_c[:, :, :-1] += 0.5 * ux_f
@@ -931,4 +959,5 @@ def solve_flow_3d(
         inlet_mass_flow_kg_s=m_dot_in_actual,
         inlet_vol_flow_m3_s=q_in_vol_actual,
         effective_flow_slm=flow_slm,
+        expansion_ratio=float(expansion_ratio),
     )

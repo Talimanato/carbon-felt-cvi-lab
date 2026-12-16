@@ -27,6 +27,9 @@ SpeciesConvergenceMode = Literal["fixed", "adaptive"]
 InletControlMode = Literal["flow", "velocity"]
 InletVelocityTemperatureBasis = Literal["inlet", "hot-setpoint"]
 InletAreaBasis = Literal["open-grid", "nominal"]
+ThermalBoundaryMode = Literal["legacy", "danckwerts-pid"]
+SubstepConservationMode = Literal["legacy-frozen", "reconcile-outlet", "pfr-damped"]
+TextureDensityModel = Literal["legacy", "zhang2002-h2-ch4"]
 
 
 KINETIC_MODEL_VERSION = "methane-li2008-split-v3"
@@ -195,6 +198,10 @@ class Config(BaseModel):
     wallInsulationU: float = Field(default=5.5, ge=0.5, le=80.0)
     includeReactionEnthalpy: bool = True
     textureDensityCoupling: bool = False
+    textureDensityModel: TextureDensityModel = "legacy"
+    thermalBoundaryMode: ThermalBoundaryMode = "legacy"
+    substepConservationMode: SubstepConservationMode = "legacy-frozen"
+    molarExpansionFlow: bool = False
     hydrogenSiteSaturation: SiteSaturation = False
     adaptiveTimeStepping: bool = False
     macroSteps: int = Field(default=8, ge=2, le=16)
@@ -272,6 +279,27 @@ class Config(BaseModel):
             raise ValueError("M3 动力学模型仅支持 Python FVM 双向耦合内置甲烷机理")
         if self.kineticsModel != "legacy" and bool(self.hydrogenSiteSaturation):
             raise ValueError("M3 动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
+        if self.thermalBoundaryMode != "legacy" and (
+            self.solverEngine != "python-fvm" or self.couplingMode != "coupled"
+        ):
+            raise ValueError("M4 热边界模式 (danckwerts-pid) 仅支持 Python FVM 双向耦合求解器")
+        if self.substepConservationMode != "legacy-frozen" and (
+            self.solverEngine != "python-fvm" or self.couplingMode != "coupled"
+        ):
+            raise ValueError("M4 子步守恒模式仅支持 Python FVM 双向耦合求解器")
+        if self.textureDensityModel != "legacy" and (
+            self.solverEngine != "python-fvm"
+            or self.couplingMode != "coupled"
+            or self.gas != "methane"
+            or not self.textureDensityCoupling
+        ):
+            raise ValueError("M4 织构-密度耦合模型 (zhang2002-h2-ch4) 仅支持 Python FVM 双向耦合甲烷机理且需同时启用 textureDensityCoupling")
+        if self.molarExpansionFlow and (
+            self.solverEngine != "python-fvm"
+            or self.couplingMode != "coupled"
+            or bool(self.mechanismYaml)
+        ):
+            raise ValueError("M4 化学摩尔膨胀 / Stefan 流仅支持 Python FVM 双向耦合内置机理（暂不支持自定义 Cantera 机理）")
         if self.poreDiameterLogStd and (self.couplingMode == "two-scale" or self.solverEngine != "python-fvm"):
             raise ValueError("双孔径扩散仅支持 Python FVM 双向耦合")
         if len({point.label for point in self.sensorPoints}) != len(self.sensorPoints):
@@ -314,6 +342,10 @@ class Config(BaseModel):
             or self.hydrogenSiteSaturation
             or self.microstructureModel != "legacy"
             or self.kineticsModel != "legacy"
+            or self.thermalBoundaryMode != "legacy"
+            or self.substepConservationMode != "legacy-frozen"
+            or self.textureDensityModel != "legacy"
+            or self.molarExpansionFlow
         ) and self.kineticScaleSource in ("calibrated", "multi-calibrated"):
             self.kineticScaleSource = "manual"
         if self.initialDensity / self.fiberDensity >= 0.92:
@@ -621,6 +653,12 @@ def generate_support_objects(
     top_tray = max([y - (config.tubeHeight if config.layout == "tube" else config.thickness) / 2.0 - tray_t / 2.0 for y in layer_ys] + [bottom_y + 24.0])
     for post in range(3):
         angle = post * math.pi * 2.0 / 3.0 + math.pi / 6.0
+        post_x = math.cos(angle) * radius
+        post_z = math.sin(angle) * radius
+        if abs(post_x) < 1.0e-12:
+            post_x = 0.0
+        if abs(post_z) < 1.0e-12:
+            post_z = 0.0
         objects.append(
             ArrangementObject(
                 id=f"post-{post}",
@@ -628,9 +666,9 @@ def generate_support_objects(
                 shape="cylinder",
                 role="solid",
                 material="graphite",
-                x=math.cos(angle) * radius,
+                x=post_x,
                 y=(bottom_y + top_tray) / 2.0,
-                z=math.sin(angle) * radius,
+                z=post_z,
                 diameter=10.8,
                 height=max(24.0, top_tray - bottom_y),
             )

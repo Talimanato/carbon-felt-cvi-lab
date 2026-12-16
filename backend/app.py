@@ -38,6 +38,7 @@ from .cvi_sim.auth import (
     user_max_concurrent_jobs,
 )
 from .cvi_sim.benchmarks import BenchmarkRunRequest, CONTEXTUAL_PAPER_DATA, QUANTITATIVE_BENCHMARKS, run_quantitative_benchmarks
+from .cvi_sim.blind_validation import BlindValidationRequest, list_blind_datasets, run_blind_validation
 from .cvi_sim.li2008 import SOURCE as LI2008_SOURCE
 from .cvi_sim.calibration import LITERATURE_ENVELOPES, CalibrationRequest, MultiCalibrationRequest, fit_kinetic_scale, fit_multi_parameters
 from .cvi_sim.config import SimulationRequest, SweepRequest
@@ -736,6 +737,39 @@ def literature_benchmarks() -> dict[str, Any]:
         "contextualPapers": CONTEXTUAL_PAPER_DATA,
         "note": "这些是文献包络/趋势基准和端点代理案例，不是完整原始数据复现；严格复现必须提供论文几何、工况和增重曲线并进行标定。",
     }
+
+
+@app.get("/api/validation/blind-catalog", summary="List independent international-journal blind validation datasets (read-only)")
+def blind_validation_catalog() -> dict[str, Any]:
+    return list_blind_datasets()
+
+
+@app.post("/api/validation/blind", summary="Run frozen-parameter blind validation against independent literature datasets")
+async def blind_validation_run_endpoint(request: Request, req: BlindValidationRequest) -> dict[str, Any]:
+    _require_compute_access(request)
+    rt = get_runtime()
+    if not rt.try_acquire_slot():
+        raise HTTPException(status_code=429, detail="后端验证队列已满，请稍后重试")
+    loop = asyncio.get_running_loop()
+
+    def _run() -> dict[str, Any]:
+        rt.mark_active(1)
+        try:
+            return run_blind_validation(
+                dataset_ids=req.datasetIds,
+                model_presets=req.modelPresets,
+                grid=req.grid,
+            )
+        finally:
+            rt.mark_active(-1)
+            rt.release_slot()
+
+    try:
+        return await loop.run_in_executor(rt.executor, _run)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"独立盲测验证异常: {exc}") from exc
 
 
 @app.post("/api/validation/run")
