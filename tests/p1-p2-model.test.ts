@@ -513,7 +513,7 @@ test('M3 offline worker refusal rejects non-legacy microstructure and kinetics i
       if (specifier === '#simulation-worker') {
         return {
           shortCircuit: true,
-          url: 'data:text/javascript,export default class MockWorker { postMessage() { throw new Error("worker should not be invoked"); } }',
+          url: 'data:text/javascript,export default class MockWorker { postMessage(msg) { this.onmessage?.({ data: { id: msg.id, error: "MOCK_WORKER_REACHED" } }); } }',
         };
       }
       return nextResolve(specifier, context);
@@ -537,6 +537,19 @@ test('M3 offline worker refusal rejects non-legacy microstructure and kinetics i
         /M3 微结构或动力学试算模型需要连接 Python FVM 后端，不支持离线浏览器精简核/,
       );
     }
+
+    // Un-normalized pre-M3 Config omitting microstructureModel/kineticsModel must NOT be falsely rejected
+    const preM3 = { ...DEFAULT } as Record<string, unknown>;
+    delete preM3.microstructureModel;
+    delete preM3.kineticsModel;
+    await assert.rejects(
+      () => client.calculateWorker(preM3 as unknown as typeof DEFAULT),
+      /MOCK_WORKER_REACHED/,
+    );
+    await assert.rejects(
+      () => client.calculate(preM3 as unknown as typeof DEFAULT),
+      /MOCK_WORKER_REACHED/,
+    );
   } finally {
     hooks.deregister();
   }

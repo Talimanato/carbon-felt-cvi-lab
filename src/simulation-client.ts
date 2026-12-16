@@ -384,7 +384,7 @@ export function calculateWorker(
   if (config.speciesConvergenceMode === 'adaptive') {
     return Promise.reject(new Error('自适应组分收敛需要连接 Python FVM 后端。'));
   }
-  if (config.microstructureModel !== 'legacy' || config.kineticsModel !== 'legacy') {
+  if ((config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy') {
     return Promise.reject(new Error('M3 微结构或动力学试算模型需要连接 Python FVM 后端，不支持离线浏览器精简核。'));
   }
   return new Promise((resolve, reject) => {
@@ -569,7 +569,7 @@ export async function calculate(
   if (config.speciesConvergenceMode === 'adaptive') {
     throw new Error('自适应组分收敛需要连接 Python FVM 后端。');
   }
-  if (config.microstructureModel !== 'legacy' || config.kineticsModel !== 'legacy') {
+  if ((config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy') {
     throw new Error('M3 微结构或动力学试算模型需要连接 Python FVM 后端，不支持离线浏览器精简核。');
   }
   if ([config.permeabilityRadial, config.permeabilityAxial, config.diffusivityRadial, config.diffusivityAxial].some(value => value !== 1)) {

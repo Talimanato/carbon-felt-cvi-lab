@@ -1092,5 +1092,5 @@ test('M3 UI controls, mutual exclusivity, benchmark API wiring, and offline refu
   assert.ok(studies.includes('后端动力学模型不匹配'));
   assert.ok(studies.includes('后端纤维取向不匹配'));
 
-  assert.ok(client.includes("config.microstructureModel !== 'legacy' || config.kineticsModel !== 'legacy'"));
+  assert.ok(client.includes("(config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy'"));
 });
