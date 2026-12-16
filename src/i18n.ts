@@ -117,12 +117,12 @@ export function setLocale(
 }
 
 export function withLocale<T>(locale: Locale, fn: () => T): T {
-  const previous = getLocale();
-  setLocale(locale);
+  const previous = currentLocale;
+  currentLocale = normalizeLocale(locale) ?? 'en';
   try {
     return fn();
   } finally {
-    setLocale(previous);
+    currentLocale = previous;
   }
 }
 
@@ -133,11 +133,15 @@ export function onLocaleChange(listener: (locale: Locale) => void): () => void {
   };
 }
 
-export function t(key: MessageKey, params?: Record<string, string | number>): string {
-  const dict = DICTIONARIES[getLocale()];
+export function tFor(locale: Locale, key: MessageKey, params?: Record<string, string | number>): string {
+  const dict = DICTIONARIES[normalizeLocale(locale) ?? 'en'];
   const template = dict[key] ?? en[key];
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (_, k: string) => (params[k] !== undefined ? String(params[k]) : ''));
+}
+
+export function t(key: MessageKey, params?: Record<string, string | number>): string {
+  return tFor(getLocale(), key, params);
 }
 
 export function applyStaticLocale(root?: ParentNode): void {

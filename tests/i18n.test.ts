@@ -14,6 +14,7 @@ import {
   onLocaleChange,
   setLocale,
   t,
+  tFor,
   withLocale,
   type Locale,
 } from '../src/i18n.ts';
@@ -275,6 +276,49 @@ test('initLocale, setLocale, onLocaleChange, withLocale, and file:// safety work
       }
     },
   );
+});
+
+test('withLocale and tFor inside onLocaleChange fire zero extra notifications and never recurse', () => {
+  withMockBrowser({ href: 'https://cvi-lab.example/', languages: ['en-US'] }, state => {
+    initLocale();
+    assert.equal(getLocale(), 'en');
+    const seen: Locale[] = [];
+    let nestedEn = '';
+    let nestedZh = '';
+    let nestedWith = '';
+
+    const off = onLocaleChange(next => {
+      seen.push(next);
+      // Must NOT re-trigger onLocaleChange or mutate document.documentElement.lang
+      nestedEn = tFor('en', 'prod.twin.defaultRunName');
+      nestedZh = tFor('zh-CN', 'prod.twin.defaultRunName');
+      nestedWith = withLocale(next === 'en' ? 'zh-CN' : 'en', () => t('app.brandTitle'));
+    });
+    try {
+      setLocale('zh-CN', { persist: true });
+      assert.deepEqual(seen, ['zh-CN']);
+      assert.equal(getLocale(), 'zh-CN');
+      assert.equal(state.lang, 'zh-CN');
+      assert.equal(nestedEn, en['prod.twin.defaultRunName']);
+      assert.equal(nestedZh, zhCN['prod.twin.defaultRunName']);
+      assert.equal(nestedWith, en['app.brandTitle']);
+
+      // Direct calls outside listener must also have zero side effects
+      assert.equal(tFor('en', 'spatial.sensorCount', { count: 3 }), '3 probe(s)');
+      assert.equal(withLocale('en', () => t('topbar.settings')), en['topbar.settings']);
+      assert.deepEqual(seen, ['zh-CN']);
+      assert.equal(getLocale(), 'zh-CN');
+      assert.equal(state.lang, 'zh-CN');
+
+      setLocale('en', { persist: true });
+      assert.deepEqual(seen, ['zh-CN', 'en']);
+      assert.equal(getLocale(), 'en');
+      assert.equal(state.lang, 'en');
+      assert.equal(nestedWith, zhCN['app.brandTitle']);
+    } finally {
+      off();
+    }
+  });
 });
 
 test('applyStaticLocale updates text, title, placeholder, and aria-label attributes cleanly', () => {

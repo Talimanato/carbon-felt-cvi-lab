@@ -108,7 +108,7 @@ import {
   onLocaleChange,
   setLocale,
   t,
-  withLocale,
+  tFor,
   type MessageKey,
 } from './i18n.ts';
 import {
@@ -912,8 +912,8 @@ function restoreStudiesUiState(host: HTMLElement, state: ReturnType<typeof captu
   }
   if (state.twinRunName !== undefined) {
     const el = host.querySelector<HTMLInputElement>('#twin-run-name');
-    const isDefault = state.twinRunName === withLocale('en', () => t('prod.twin.defaultRunName'))
-      || state.twinRunName === withLocale('zh-CN', () => t('prod.twin.defaultRunName'));
+    const isDefault = state.twinRunName === tFor('en', 'prod.twin.defaultRunName')
+      || state.twinRunName === tFor('zh-CN', 'prod.twin.defaultRunName');
     if (el && !isDefault) el.value = state.twinRunName;
   }
   if (state.twinFurnaceId !== undefined) {
