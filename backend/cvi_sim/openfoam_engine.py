@@ -238,6 +238,7 @@ def generate_openfoam_case(
     if (
         config.microstructureModel != "legacy"
         or config.kineticsModel != "legacy"
+        or config.wallReactionMode != "off"
         or config.thermalBoundaryMode != "legacy"
         or config.substepConservationMode != "legacy-frozen"
         or config.textureDensityModel != "legacy"

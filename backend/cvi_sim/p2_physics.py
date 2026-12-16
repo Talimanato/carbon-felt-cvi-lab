@@ -160,6 +160,11 @@ def compute_soot_risk(
     height_m: float,
     diameter_m: float,
     gas_mask: np.ndarray,
+    *,
+    soot_carbon_loss_pct: float | None = None,
+    soot_yield_pct: float | None = None,
+    soot_flux_mol_s: float | None = None,
+    peak_soot_area_m_inv: float | None = None,
 ) -> dict[str, Any]:
     """Estimate gas-phase soot / tar nucleation risk (0..1) from T, P, PAH concentration, and residence time."""
     t_k = np.asarray(temperature_k, dtype=np.float64)
@@ -168,12 +173,18 @@ def compute_soot_risk(
     mask = np.asarray(gas_mask, dtype=bool)
 
     if not np.any(mask):
-        return {
+        out: dict[str, Any] = {
             "riskIndex": 0.0,
             "level": "low",
             "peakLocationMm": [0.0, 0.0, 0.0],
             "recommendation": "当前工况气相炭黑风险极低。",
         }
+        if soot_carbon_loss_pct is not None:
+            out["sootCarbonLossPct"] = round(float(soot_carbon_loss_pct), 4)
+            out["sootYieldPct"] = round(float(soot_yield_pct or 0.0), 4)
+            out["sootFluxMolS"] = float(soot_flux_mol_s or 0.0)
+            out["peakSootAreaMInv"] = round(float(peak_soot_area_m_inv or 0.0), 4)
+        return out
 
     # Thermal onset above ~1080 C (1353 K), pressure factor above 15 kPa, residence time > 5 s
     t_factor = np.clip((t_k - 1323.15) / 180.0, 0.0, 1.0)
@@ -211,17 +222,34 @@ def compute_soot_risk(
 
     if peak_val >= 0.65:
         level = "high"
-        rec = "气相炭黑/焦油成核风险偏高：建议降低炉温 20–40 °C、降低总压或增大载气/H₂ 稀释比例以缩短停留时间。"
     elif peak_val >= 0.35:
         level = "moderate"
-        rec = "存在中等气相芳烃富集：建议关注高温死区与出口管路积焦情况。"
     else:
         level = "low"
+
+    if soot_carbon_loss_pct is not None:
+        loss = float(soot_carbon_loss_pct)
+        if loss >= 15.0:
+            level = "high"
+        elif loss >= 3.0 and level == "low":
+            level = "moderate"
+
+    if level == "high":
+        rec = "气相炭黑/焦油成核风险偏高：建议降低炉温 20–40 °C、降低总压或增大载气/H₂ 稀释比例以缩短停留时间。"
+    elif level == "moderate":
+        rec = "存在中等气相芳烃富集：建议关注高温死区与出口管路积焦情况。"
+    else:
         rec = "气相停留时间与温压窗口匹配良好，炭黑成核风险低。"
 
-    return {
+    out = {
         "riskIndex": round(peak_val, 3),
         "level": level,
         "peakLocationMm": peak_mm,
         "recommendation": rec,
     }
+    if soot_carbon_loss_pct is not None:
+        out["sootCarbonLossPct"] = round(float(soot_carbon_loss_pct), 4)
+        out["sootYieldPct"] = round(float(soot_yield_pct or 0.0), 4)
+        out["sootFluxMolS"] = float(soot_flux_mol_s or 0.0)
+        out["peakSootAreaMInv"] = round(float(peak_soot_area_m_inv or 0.0), 4)
+    return out

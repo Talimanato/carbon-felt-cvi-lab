@@ -21,11 +21,13 @@ from .config import (
     InletControlMode,
     KineticsModel,
     MicrostructureModel,
+    PROPANE_KINETICS_MODELS,
     SiteSaturation,
     SpeciesConvergenceMode,
     SubstepConservationMode,
     TextureDensityModel,
     ThermalBoundaryMode,
+    WallReactionMode,
 )
 from .geometry import CylindricalGrid, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 from .solver_coupled import run_simulation
@@ -524,6 +526,7 @@ class BenchmarkRunRequest(BaseModel):
     inletControlMode: InletControlMode = "flow"
     microstructureModel: MicrostructureModel = "legacy"
     kineticsModel: KineticsModel = "legacy"
+    wallReactionMode: WallReactionMode = "off"
     fiberOrientation: FiberOrientation = "isotropic"
     thermalBoundaryMode: ThermalBoundaryMode = "legacy"
     substepConservationMode: SubstepConservationMode = "legacy-frozen"
@@ -536,6 +539,10 @@ class BenchmarkRunRequest(BaseModel):
     def validate_species_convergence(self) -> "BenchmarkRunRequest":
         if self.speciesConvergenceMode == "fixed" and self.speciesRelaxation != 1.0:
             raise ValueError("固定迭代模式不支持自定义欠松弛系数，请切换到自适应组分收敛模式")
+        if self.kineticsModel in PROPANE_KINETICS_MODELS:
+            raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m6-propane-pathway)")
+        if self.kineticsModel == "m6-high-t-soot" and bool(self.hydrogenSiteSaturation):
+            raise ValueError("M6 高温/低压甲烷动力学模型 (m6-high-t-soot) 不能与传统氢气双位点/局部饱和模型同时启用")
         if self.kineticsModel != "legacy" and bool(self.hydrogenSiteSaturation):
             raise ValueError("M3 动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
         if self.textureDensityModel != "legacy" and not self.textureDensityCoupling:
@@ -643,6 +650,7 @@ def _evaluate_case_row(
     inlet_control_mode: InletControlMode = "flow",
     microstructure_model: MicrostructureModel = "legacy",
     kinetics_model: KineticsModel = "legacy",
+    wall_reaction_mode: WallReactionMode = "off",
     fiber_orientation: FiberOrientation = "isotropic",
     thermal_boundary_mode: ThermalBoundaryMode = "legacy",
     substep_conservation_mode: SubstepConservationMode = "legacy-frozen",
@@ -669,6 +677,7 @@ def _evaluate_case_row(
     data["speciesRelaxation"] = species_relaxation
     data["microstructureModel"] = microstructure_model
     data["kineticsModel"] = kinetics_model
+    data["wallReactionMode"] = wall_reaction_mode
     data["fiberOrientation"] = fiber_orientation
     data["thermalBoundaryMode"] = thermal_boundary_mode
     data["substepConservationMode"] = substep_conservation_mode
@@ -803,6 +812,7 @@ def _evaluate_case_worker(payload: CasePayload) -> dict[str, Any]:
         inlet_control_mode=req.inletControlMode,
         microstructure_model=req.microstructureModel,
         kinetics_model=req.kineticsModel,
+        wall_reaction_mode=req.wallReactionMode,
         fiber_orientation=req.fiberOrientation,
         thermal_boundary_mode=req.thermalBoundaryMode,
         substep_conservation_mode=req.substepConservationMode,
@@ -887,6 +897,7 @@ def run_li2008_transfer(
     inlet_control_mode: InletControlMode = "flow",
     microstructure_model: MicrostructureModel = "legacy",
     kinetics_model: KineticsModel = "legacy",
+    wall_reaction_mode: WallReactionMode = "off",
     fiber_orientation: FiberOrientation = "isotropic",
     thermal_boundary_mode: ThermalBoundaryMode = "legacy",
     substep_conservation_mode: SubstepConservationMode = "legacy-frozen",
@@ -895,6 +906,8 @@ def run_li2008_transfer(
     molar_expansion_flow: bool = False,
 ) -> dict:
     """Separate forward solves: never feed these errors back into the shared fit."""
+    if kinetics_model in PROPANE_KINETICS_MODELS:
+        raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m6-propane-pathway)")
     if steps not in (4, 8, 16):
         raise ValueError("Li 2008 需要在 30 和 90 h 精确保存截面")
     if species_convergence_mode == "fixed" and min_iterations not in (3, 8, 16):
@@ -912,6 +925,7 @@ def run_li2008_transfer(
             "speciesRelaxation": species_relaxation,
             "microstructureModel": microstructure_model,
             "kineticsModel": kinetics_model,
+            "wallReactionMode": wall_reaction_mode,
             "fiberOrientation": fiber_orientation,
             "thermalBoundaryMode": thermal_boundary_mode,
             "substepConservationMode": substep_conservation_mode,
@@ -968,6 +982,7 @@ def run_li2008_transfer(
             "speciesRelaxation": species_relaxation,
             "microstructureModel": microstructure_model,
             "kineticsModel": kinetics_model,
+            "wallReactionMode": wall_reaction_mode,
             "fiberOrientation": fiber_orientation,
             "thermalBoundaryMode": thermal_boundary_mode,
             "substepConservationMode": substep_conservation_mode,
@@ -1135,9 +1150,13 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         ((row.get("prediction") or {}).get("boundaryAudit") or {}).get("controlMode") not in (None, "flow")
         for row in rows
     )
+    is_m6_trial = (
+        req.kineticsModel == "m6-high-t-soot"
+        or req.wallReactionMode != "off"
+    )
     is_m3_trial = (
         req.microstructureModel != "legacy"
-        or req.kineticsModel != "legacy"
+        or (req.kineticsModel not in ("legacy", "m6-high-t-soot"))
         or req.fiberOrientation != "isotropic"
     )
     is_m4_trial = (
@@ -1154,10 +1173,36 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         or any_velocity_row
         or is_m3_trial
         or is_m4_trial
+        or is_m6_trial
     )
     score = fixed_scorecard(rows, mean_abs) if fixed_suite else None
     interpretation_params: dict[str, Any] = {}
-    if is_m4_trial:
+    if is_m6_trial:
+        m6_parts: list[str] = []
+        if req.kineticsModel != "legacy":
+            m6_parts.append(f"动力学={req.kineticsModel}")
+        if req.wallReactionMode != "off":
+            m6_parts.append(f"炉壁反应={req.wallReactionMode}")
+        if req.microstructureModel != "legacy":
+            m6_parts.append(f"微结构={req.microstructureModel}")
+        if req.fiberOrientation != "isotropic":
+            m6_parts.append(f"纤维取向={req.fiberOrientation}")
+        if req.thermalBoundaryMode != "legacy":
+            m6_parts.append(f"热边界={req.thermalBoundaryMode}")
+        if req.substepConservationMode != "legacy-frozen":
+            m6_parts.append(f"子步守恒={req.substepConservationMode}")
+        if req.textureDensityModel != "legacy":
+            m6_parts.append(f"织构密度={req.textureDensityModel}")
+        elif req.textureDensityCoupling:
+            m6_parts.append("织构密度耦合=legacy")
+        if req.molarExpansionFlow:
+            m6_parts.append("摩尔膨胀流=on")
+        interpretation_code = "BENCHMARK_INTERP_M6_TRIAL"
+        interpretation = (
+            f"M6 物理候选试算（{'，'.join(m6_parts)}），不计入固定 CVI-7/1 验收；"
+            "仅在 developmentMetrics 中汇报对照指标。"
+        )
+    elif is_m4_trial:
         m4_parts: list[str] = []
         if req.thermalBoundaryMode != "legacy":
             m4_parts.append(f"热边界={req.thermalBoundaryMode}")
@@ -1225,13 +1270,14 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         "speciesRelaxation": req.speciesRelaxation,
         "microstructureModel": req.microstructureModel,
         "kineticsModel": req.kineticsModel,
+        "wallReactionMode": req.wallReactionMode,
         "fiberOrientation": req.fiberOrientation,
         "thermalBoundaryMode": req.thermalBoundaryMode,
         "substepConservationMode": req.substepConservationMode,
         "textureDensityCoupling": req.textureDensityCoupling,
         "textureDensityModel": req.textureDensityModel,
         "molarExpansionFlow": req.molarExpansionFlow,
-        # Never publish in-sample, velocity-controlled, adaptive convergence, or M3/M4 trials as a nominal CVI-7/1 acceptance score.
+        # Never publish in-sample, velocity-controlled, adaptive convergence, or M3/M4/M6 trials as a nominal CVI-7/1 acceptance score.
         "scorecard": None if is_trial else score,
         "developmentMetrics": score["metrics"] if is_trial and score else None,
         "timeScaleStatus": time_scale_status,
@@ -1257,6 +1303,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             inlet_control_mode=req.inletControlMode,
             microstructure_model=req.microstructureModel,
             kinetics_model=req.kineticsModel,
+            wall_reaction_mode=req.wallReactionMode,
             fiber_orientation=req.fiberOrientation,
             thermal_boundary_mode=req.thermalBoundaryMode,
             substep_conservation_mode=req.substepConservationMode,
@@ -1301,6 +1348,7 @@ def run_sealed2mm_ablation(
     species_relaxation: float = 0.7,
     microstructure_model: MicrostructureModel = "legacy",
     kinetics_model: KineticsModel = "legacy",
+    wall_reaction_mode: WallReactionMode = "off",
     fiber_orientation: FiberOrientation = "isotropic",
     thermal_boundary_mode: ThermalBoundaryMode = "legacy",
     substep_conservation_mode: SubstepConservationMode = "legacy-frozen",
@@ -1309,10 +1357,14 @@ def run_sealed2mm_ablation(
     molar_expansion_flow: bool = False,
 ) -> dict[str, Any]:
     """Execute the M2 single-variable sealed-2mm ablation matrix (A0–A6 + H0) on fixed M1 adaptive settings."""
+    if kinetics_model in PROPANE_KINETICS_MODELS:
+        raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m6-propane-pathway)")
     selected_ids = list(case_ids) if case_ids is not None else list(SEALED2MM_ABLATION_SPECS.keys())
     unknown = [cid for cid in selected_ids if cid not in SEALED2MM_ABLATION_SPECS]
     if unknown:
         raise ValueError("未知 sealed-2mm 消融算例: " + ", ".join(unknown))
+    if kinetics_model == "m6-high-t-soot" and any(bool(sm) for sm in site_models):
+        raise ValueError("M6 高温/低压甲烷动力学模型 (m6-high-t-soot) 不能与传统氢气双位点/局部饱和模型同时启用")
     if kinetics_model != "legacy" and any(bool(sm) for sm in site_models):
         raise ValueError("M3 动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
     if texture_density_model != "legacy" and not texture_density_coupling:
@@ -1346,6 +1398,7 @@ def run_sealed2mm_ablation(
                     "speciesRelaxation": species_relaxation,
                     "microstructureModel": microstructure_model,
                     "kineticsModel": kinetics_model,
+                    "wallReactionMode": wall_reaction_mode,
                     "fiberOrientation": fiber_orientation,
                     "thermalBoundaryMode": thermal_boundary_mode,
                     "substepConservationMode": substep_conservation_mode,
@@ -1429,6 +1482,7 @@ def run_sealed2mm_ablation(
                     "siteModel": site_model,
                     "microstructureModel": microstructure_model,
                     "kineticsModel": kinetics_model,
+                    "wallReactionMode": wall_reaction_mode,
                     "fiberOrientation": fiber_orientation,
                     "thermalBoundaryMode": thermal_boundary_mode,
                     "substepConservationMode": substep_conservation_mode,
@@ -1458,6 +1512,7 @@ def run_sealed2mm_ablation(
             "macroSteps": macro_steps,
             "microstructureModel": microstructure_model,
             "kineticsModel": kinetics_model,
+            "wallReactionMode": wall_reaction_mode,
             "fiberOrientation": fiber_orientation,
             "thermalBoundaryMode": thermal_boundary_mode,
             "substepConservationMode": substep_conservation_mode,

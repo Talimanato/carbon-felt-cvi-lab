@@ -232,6 +232,7 @@ class SimulationRuntime:
             "inletControlMode": config.inletControlMode,
             "microstructureModel": config.microstructureModel,
             "kineticsModel": config.kineticsModel,
+            "wallReactionMode": config.wallReactionMode,
             "fiberOrientation": config.fiberOrientation,
             "thermalBoundaryMode": config.thermalBoundaryMode,
             "substepConservationMode": config.substepConservationMode,

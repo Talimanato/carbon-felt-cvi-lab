@@ -16,7 +16,22 @@ SolverMode = Literal["auto", "axisymmetric", "3d"]
 SolverEngine = Literal["python-fvm", "openfoam-cantera"]
 FiberOrientation = Literal["isotropic", "planar-xy", "axial-y", "cylindrical-radial"]
 MicrostructureModel = Literal["legacy", "ts-bosanquet", "rikvold-stell-ts"]
-KineticsModel = Literal["legacy", "m3-lh-saturated", "m3-lh-pathway"]
+KineticsModel = Literal[
+    "legacy",
+    "m3-lh-saturated",
+    "m3-lh-pathway",
+    "m6-propane-pathway",
+    "m6-high-t-soot",
+]
+WallReactionMode = Literal["off", "graphite-wall"]
+METHANE_KINETICS_MODELS: frozenset[str] = frozenset({
+    "m3-lh-saturated",
+    "m3-lh-pathway",
+    "m6-high-t-soot",
+})
+PROPANE_KINETICS_MODELS: frozenset[str] = frozenset({
+    "m6-propane-pathway",
+})
 RadiationModel = Literal["auto", "p1", "surface", "fvDOM"]
 TurbulenceModel = Literal["laminar", "kOmegaSST"]
 GridResolution = Literal["fast", "standard", "fine"]
@@ -51,8 +66,8 @@ class ProcessSegment(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     hours: float = Field(ge=0.01, le=500.0)
-    temperature: float = Field(ge=800.0, le=1300.0)
-    pressure: float = Field(ge=1.0, le=100.0)
+    temperature: float = Field(ge=800.0, le=1450.0)
+    pressure: float = Field(ge=0.25, le=100.0)
     flow: float = Field(ge=0.1, le=100.0)
     ramp: bool = False
     flip: bool = False
@@ -117,8 +132,8 @@ class Config(BaseModel):
     inletVelocityMs: Optional[float] = Field(default=None, gt=0.0, le=50.0, allow_inf_nan=False)
     inletVelocityTemperatureBasis: InletVelocityTemperatureBasis = "hot-setpoint"
     inletAreaBasis: InletAreaBasis = "open-grid"
-    temperature: float = Field(default=1050.0, ge=800.0, le=1300.0)
-    pressure: float = Field(default=10.0, ge=1.0, le=100.0)
+    temperature: float = Field(default=1050.0, ge=800.0, le=1450.0)
+    pressure: float = Field(default=10.0, ge=0.25, le=100.0)
     hours: float = Field(default=100.0, ge=0.0, le=500.0)
     schedule: list[ProcessSegment] = Field(default_factory=list, max_length=8)
     feltMesh: list[float] = Field(default_factory=list, max_length=45000, repr=False)
@@ -187,6 +202,7 @@ class Config(BaseModel):
     fiberOrientation: FiberOrientation = "isotropic"
     microstructureModel: MicrostructureModel = "legacy"
     kineticsModel: KineticsModel = "legacy"
+    wallReactionMode: WallReactionMode = "off"
     assemblyParts: list[AssemblyPart] = Field(default_factory=list, max_length=32, repr=False)
     openfoamParallelProcs: int = Field(default=4, ge=1, le=64)
     openfoamMeshTargetCells: int = Field(default=250_000, ge=10_000, le=5_000_000)
@@ -270,15 +286,46 @@ class Config(BaseModel):
             raise ValueError("氢气双位点模型仅支持内置甲烷机理，不能叠加原织构模型")
         if self.microstructureModel != "legacy" and (self.solverEngine != "python-fvm" or self.couplingMode != "coupled"):
             raise ValueError("M3 微结构模型仅支持 Python FVM 双向耦合求解器")
-        if self.kineticsModel != "legacy" and (
+        if self.kineticsModel in METHANE_KINETICS_MODELS:
+            if (
+                self.solverEngine != "python-fvm"
+                or self.couplingMode != "coupled"
+                or self.gas != "methane"
+                or bool(self.mechanismYaml)
+            ):
+                if self.kineticsModel == "m6-high-t-soot":
+                    raise ValueError("M6 高温炭黑动力学模型 (m6-high-t-soot) 仅支持 Python FVM 双向耦合内置甲烷机理")
+                raise ValueError("M3 动力学模型仅支持 Python FVM 双向耦合内置甲烷机理")
+            if bool(self.hydrogenSiteSaturation):
+                if self.kineticsModel == "m6-high-t-soot":
+                    raise ValueError("M6 高温炭黑动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
+                raise ValueError("M3 动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
+        elif self.kineticsModel in PROPANE_KINETICS_MODELS:
+            if (
+                self.solverEngine != "python-fvm"
+                or self.couplingMode != "coupled"
+                or self.gas != "propane"
+                or bool(self.mechanismYaml)
+            ):
+                raise ValueError("M6 丙烷动力学模型 (m6-propane-pathway) 仅支持 Python FVM 双向耦合内置丙烷机理")
+            if bool(self.hydrogenSiteSaturation):
+                raise ValueError("M6 丙烷动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
+        if self.wallReactionMode == "graphite-wall" and (
             self.solverEngine != "python-fvm"
             or self.couplingMode != "coupled"
-            or self.gas != "methane"
             or bool(self.mechanismYaml)
+            or self.gas == "argon"
         ):
-            raise ValueError("M3 动力学模型仅支持 Python FVM 双向耦合内置甲烷机理")
-        if self.kineticsModel != "legacy" and bool(self.hydrogenSiteSaturation):
-            raise ValueError("M3 动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
+            raise ValueError("高温石墨壁面反应模式 (graphite-wall) 仅支持 Python FVM 双向耦合内置甲烷或丙烷机理")
+        if self.kineticsModel != "m6-high-t-soot":
+            if self.temperature > 1300.0:
+                raise ValueError("炉温超过 1300 °C 仅支持 M6 高温炭黑动力学模型 (m6-high-t-soot)，当前模型须满足 800–1300 °C")
+            if self.pressure < 1.0:
+                raise ValueError("低于 1.0 kPa 的超低压工况仅支持 M6 高温炭黑动力学模型 (m6-high-t-soot)，当前模型须满足 1.0–100 kPa")
+            if any(seg.temperature > 1300.0 for seg in self.schedule):
+                raise ValueError("工艺时间表温度超过 1300 °C 仅支持 M6 高温炭黑动力学模型 (m6-high-t-soot)，当前模型须满足 800–1300 °C")
+            if any(seg.pressure < 1.0 for seg in self.schedule):
+                raise ValueError("工艺时间表压力低于 1.0 kPa 仅支持 M6 高温炭黑动力学模型 (m6-high-t-soot)，当前模型须满足 1.0–100 kPa")
         if self.thermalBoundaryMode != "legacy" and (
             self.solverEngine != "python-fvm" or self.couplingMode != "coupled"
         ):
@@ -315,7 +362,10 @@ class Config(BaseModel):
         if self.radiationMode == "surface" and self.solverMode == "axisymmetric":
             raise ValueError("面对面辐射需要自动或三维求解")
         if self.zoneTemperatures:
-            if len(self.zoneTemperatures) != 3 or any(not (800.0 <= t <= 1300.0) for t in self.zoneTemperatures):
+            max_zone_t = 1450.0 if self.kineticsModel == "m6-high-t-soot" else 1300.0
+            if len(self.zoneTemperatures) != 3 or any(not (800.0 <= t <= max_zone_t) for t in self.zoneTemperatures):
+                if max_zone_t > 1300.0:
+                    raise ValueError("多温区温度须提供下/中/上 3 个 800–1450 °C 的数值")
                 raise ValueError("多温区温度须提供下/中/上 3 个 800–1300 °C 的数值")
         if self.feltMesh:
             if self.solverMode == "axisymmetric":
@@ -342,6 +392,7 @@ class Config(BaseModel):
             or self.hydrogenSiteSaturation
             or self.microstructureModel != "legacy"
             or self.kineticsModel != "legacy"
+            or self.wallReactionMode != "off"
             or self.thermalBoundaryMode != "legacy"
             or self.substepConservationMode != "legacy-frozen"
             or self.textureDensityModel != "legacy"
@@ -469,6 +520,11 @@ class SweepRequest(BaseModel):
         if self.minValue >= self.maxValue:
             raise ValueError("扫描最小值必须严格小于最大值")
         lo, hi = PARAM_BOUNDS[self.parameter]
+        if self.config.kineticsModel == "m6-high-t-soot":
+            if self.parameter == "temperature":
+                hi = 1450.0
+            elif self.parameter == "pressure":
+                lo = 0.25
         if self.minValue < lo or self.maxValue > hi:
             raise ValueError(f"参数 {self.parameter} 扫描范围必须在 [{lo}, {hi}] 内")
         base_data = self.config.model_dump()

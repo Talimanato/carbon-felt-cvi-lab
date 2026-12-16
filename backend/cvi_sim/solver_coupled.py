@@ -30,6 +30,8 @@ from .geometry import (
 )
 from .calibration import simulation_validation_metadata
 from .field_store import get_artifact_store
+from .m6_methane_kinetics import M6_METHANE_KINETICS_PROVENANCE, is_m6_methane_kinetics
+from .m6_propane_kinetics import M6_PROPANE_KINETICS_PROVENANCE, is_m6_propane_kinetics
 from .materials import (
     EPS_CLOSED,
     R_GAS,
@@ -993,6 +995,9 @@ def run_simulation(
     allocation_thiele: Optional[np.ndarray] = None
     preforms: list[Preform] = []
     cumulative_outlet_g = 0.0
+    cumulative_wall_deposited_g = 0.0
+    cumulative_soot_g = 0.0
+    cumulative_soot_formed_g = 0.0
     byproduct_formed_g = 0.0
     byproduct_outlet_g = 0.0
     cumulative_removed_g = 0.0
@@ -1002,6 +1007,7 @@ def run_simulation(
     step_boundary_warnings: list[tuple[str, dict[str, Any]]] = []
     step_expansion_ratios: list[float] = []
     step_felt_c_sum_ratios: list[float] = []
+    step_peak_soot_areas: list[float] = []
     for step_idx, stage in enumerate(stages):
         _check_cancel()
         if stage.flip or stage.strip_depth_mm:
@@ -1216,6 +1222,7 @@ def run_simulation(
                             effective_flow_slm=effective_flow_slm,
                         )
             step_expansion_ratios.append(float(flow_prev.expansion_ratio))
+            step_peak_soot_areas.append(float(spec_res.peak_soot_area_m_inv))
             c_sum_diag = compute_c_sum_over_c_ideal(active, grid, micro, T_k, spec_res)
             c_sum_val = c_sum_diag["openFeltMean"] if c_sum_diag["openFeltMean"] is not None else c_sum_diag["activeMean"]
             if c_sum_val is not None:
@@ -1296,13 +1303,29 @@ def run_simulation(
             "inletRateGps": spec_res.inlet_c_flux * rate_factor,
             "outletRateGps": max(0.0, outlet_rate) * rate_factor,
             "depositionRateGps": stage_species.total_c_rate * rate_factor,
+            "wallRateGps": spec_res.wall_c_rate * rate_factor,
+            "sootRateGps": spec_res.soot_c_flux * rate_factor,
             "inletG": cumulative_supplied_g,
             "outletG": cumulative_outlet_g,
             "byproductFormedG": byproduct_formed_g,
             "byproductOutletG": byproduct_outlet_g,
             "depositedG": cumulative_deposited_g,
+            "wallDepositedG": cumulative_wall_deposited_g,
+            "wallFluxMolS": float(spec_res.wall_c_rate),
+            "wallDepositionPct": float(spec_res.wall_deposition_pct),
+            "sootAerosolG": cumulative_soot_g,
+            "sootFluxMolS": float(spec_res.soot_c_flux),
+            "sootCarbonLossPct": float(spec_res.soot_carbon_loss_pct),
+            "sootYieldPct": float(spec_res.soot_yield_pct),
+            "peakSootAreaMInv": float(spec_res.peak_soot_area_m_inv),
             "removedG": cumulative_removed_g,
-            "imbalanceG": cumulative_supplied_g - cumulative_outlet_g - cumulative_deposited_g,
+            "imbalanceG": (
+                cumulative_supplied_g
+                - cumulative_outlet_g
+                - cumulative_deposited_g
+                - cumulative_wall_deposited_g
+                - cumulative_soot_g
+            ),
             "instantaneousImbalancePct": spec_res.instantaneous_carbon_imbalance_pct if solve_reactor else None,
         })
 
@@ -1402,6 +1425,9 @@ def run_simulation(
         for sub in range(n_sub):
             cumulative_supplied_g += inlet_c_rate_g_s * dt_sub
             step_outlet_g = spec_res.outlet_c_flux * rate_factor * dt_sub
+            step_wall_g = spec_res.wall_c_rate * rate_factor * dt_sub
+            step_soot_g = spec_res.soot_c_flux * rate_factor * dt_sub
+            step_soot_formed_g = spec_res.soot_c_rate * rate_factor * dt_sub
             sub_t = stage.end if sub + 1 == n_sub else stage_t + ((sub + 1) / n_sub) * (stage.end - stage.start)
 
             # Re-evaluate the same literature-derived surface-area curve used by the
@@ -1434,14 +1460,34 @@ def run_simulation(
             cap = np.maximum(0.0, eps - eps_close_cap) * deposit_density
             d_rho = np.minimum(d_rho_pot, cap)
 
-            budget_g = max(0.0, cumulative_supplied_g - cumulative_deposited_g)
+            if (
+                step_wall_g > 0.0
+                or step_soot_g > 0.0
+                or cumulative_wall_deposited_g > 0.0
+                or cumulative_soot_g > 0.0
+            ):
+                budget_g = max(
+                    0.0,
+                    cumulative_supplied_g
+                    - cumulative_deposited_g
+                    - cumulative_wall_deposited_g
+                    - cumulative_soot_g
+                    - step_wall_g
+                    - step_soot_g,
+                )
+            else:
+                budget_g = max(0.0, cumulative_supplied_g - cumulative_deposited_g)
             if two_scale:
                 rates = preform_rates(config, preforms, eps0)
                 increments = [np.minimum(rate * dt_sub, rho_max_kg - preform.density)
                               for preform, rate in zip(preforms, rates)]
                 step_mass_g = 1000 * sum(float(np.mean(delta)) * preform.volume
                                          for preform, delta in zip(preforms, increments))
-                budget_g = max(0.0, (inlet_c_rate_g_s - spec_res.outlet_c_flux * rate_factor) * dt_sub)
+                budget_g = max(
+                    0.0,
+                    (inlet_c_rate_g_s - (spec_res.outlet_c_flux + spec_res.wall_c_rate + spec_res.soot_c_flux) * rate_factor)
+                    * dt_sub,
+                )
                 scale = min(1.0, budget_g / step_mass_g) if step_mass_g > 0 else 1.0
                 for preform, delta in zip(preforms, increments):
                     preform.density += scale * delta
@@ -1461,8 +1507,9 @@ def run_simulation(
                     if step_mass_g > budget_g and step_mass_g > 0.0:
                         d_rho *= budget_g / step_mass_g
                         step_mass_g = budget_g
-                    # Reconcile ONLY the sub-step solid-uptake delta (base_dep_g - step_mass_g),
-                    # leaving the exact instantaneous species PDE residual intact.
+                    # Reconcile ONLY the sub-step solid-uptake delta (base_dep_g - step_mass_g)
+                    # into gas-phase outlet while leaving wall & soot channels untouched,
+                    # preserving the exact instantaneous 4-channel species PDE residual.
                     step_outlet_g = max(0.0, step_outlet_g + base_dep_g - step_mass_g)
                 else:
                     if step_mass_g > budget_g and step_mass_g > 0.0:
@@ -1474,6 +1521,9 @@ def run_simulation(
                 else:
                     eps = np.maximum(np.minimum(eps_close_cap, eps), eps - d_rho / deposit_density)
             cumulative_outlet_g += step_outlet_g
+            cumulative_wall_deposited_g += step_wall_g
+            cumulative_soot_g += step_soot_g
+            cumulative_soot_formed_g += step_soot_formed_g
             byproduct_formed_g += spec_res.byproduct_c_rate * rate_factor * dt_sub
             byproduct_outlet_g += spec_res.byproduct_c_flux * rate_factor * dt_sub
             cumulative_deposited_g += step_mass_g
@@ -1568,7 +1618,31 @@ def run_simulation(
     # Compute final diagnostics summary
     final_rho_g = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
     final_mean, final_unif, final_gain, final_por = compute_scalar_summary(final_rho_g)
-    carbon_defect = cumulative_supplied_g - cumulative_outlet_g - cumulative_deposited_g
+    carbon_defect = (
+        cumulative_supplied_g
+        - cumulative_outlet_g
+        - cumulative_deposited_g
+        - cumulative_wall_deposited_g
+        - cumulative_soot_g
+    )
+    soot_carbon_loss_pct_summary = (
+        100.0 * cumulative_soot_g / cumulative_supplied_g
+        if cumulative_supplied_g > 0.0
+        else float(spec_res.soot_carbon_loss_pct)
+    )
+    soot_yield_pct_summary = (
+        100.0 * cumulative_soot_formed_g / cumulative_supplied_g
+        if cumulative_supplied_g > 0.0
+        else float(spec_res.soot_yield_pct)
+    )
+    wall_deposition_pct_summary = (
+        100.0 * cumulative_wall_deposited_g / cumulative_supplied_g
+        if cumulative_supplied_g > 0.0
+        else float(spec_res.wall_deposition_pct)
+    )
+    peak_soot_area_summary = (
+        max(step_peak_soot_areas) if step_peak_soot_areas else float(spec_res.peak_soot_area_m_inv)
+    )
     species_summary = summarize_species_convergence(species_convergence_steps, config)
     inst_carbon_imbalances = [
         val
@@ -1582,6 +1656,15 @@ def run_simulation(
         "carbonImbalanceG": carbon_defect,
         "byproductFormedG": byproduct_formed_g,
         "byproductOutletG": byproduct_outlet_g,
+        "wallDepositedG": cumulative_wall_deposited_g,
+        "wallFluxMolS": float(spec_res.wall_c_rate),
+        "wallDepositionPct": float(wall_deposition_pct_summary),
+        "sootAerosolG": cumulative_soot_g,
+        "sootFormedG": cumulative_soot_formed_g,
+        "sootFluxMolS": float(spec_res.soot_c_flux),
+        "sootCarbonLossPct": float(soot_carbon_loss_pct_summary),
+        "sootYieldPct": float(soot_yield_pct_summary),
+        "peakSootAreaMInv": float(peak_soot_area_summary),
         "carbonImbalancePct": 100 * abs(carbon_defect) / cumulative_supplied_g if cumulative_supplied_g else None,
         "solidInventoryDefectG": final_gain + cumulative_removed_g - cumulative_deposited_g,
         "maxAbsEnergyEquationDefectW": None if isothermal_grid is not None else max(
@@ -1613,6 +1696,14 @@ def run_simulation(
     grid_shape = [int(grid.ny), int(grid.nr)] if use_rz else [int(grid.nz), int(grid.ny), int(grid.nx)]
 
     # P2 soot nucleation risk & optional thermo-mechanical residual stress analysis
+    soot_risk_kwargs: dict[str, Any] = {}
+    if is_m6_methane_kinetics(config.kineticsModel):
+        soot_risk_kwargs = {
+            "soot_carbon_loss_pct": float(soot_carbon_loss_pct_summary),
+            "soot_yield_pct": float(soot_yield_pct_summary),
+            "soot_flux_mol_s": float(spec_res.soot_c_flux),
+            "peak_soot_area_m_inv": float(peak_soot_area_summary),
+        }
     soot_risk = compute_soot_risk(
         therm_res.temperature_k,
         config.pressure * 1000.0,
@@ -1621,6 +1712,7 @@ def run_simulation(
         config.height / 1000.0,
         config.diameter / 1000.0,
         grid.region != OUTSIDE,
+        **soot_risk_kwargs,
     )
     mechanics_report = (
         analyze_thermo_mechanics(config, final_rho_g, therm_res.temperature_k - 273.15, grid.owner_layer)
@@ -1671,6 +1763,74 @@ def run_simulation(
         last_boundary_audit["warnings"] = existing_w
         last_boundary_audit["warningCodes"] = existing_codes
         last_boundary_audit["warningEntries"] = existing_entries
+
+    m6_provenance: Optional[dict[str, Any]] = None
+    if is_m6_propane_kinetics(config.kineticsModel):
+        m6_provenance = {
+            "kinetics": M6_PROPANE_KINETICS_PROVENANCE,
+            "wallReactionMode": config.wallReactionMode,
+        }
+    elif is_m6_methane_kinetics(config.kineticsModel):
+        m6_provenance = {
+            "kinetics": M6_METHANE_KINETICS_PROVENANCE,
+            "wallReactionMode": config.wallReactionMode,
+        }
+    elif config.wallReactionMode != "off":
+        m6_provenance = {
+            "wallReactionMode": config.wallReactionMode,
+            "wallClosure": M6_METHANE_KINETICS_PROVENANCE["surfaceCeilings"],
+        }
+
+    diagnostics_payload: dict[str, Any] = {
+        "pressureDropPa": round(flow_prev.pressure_drop_pa, 3),
+        "massImbalancePct": round(flow_prev.mass_imbalance * 100.0, 3),
+        "reynolds": round(flow_prev.reynolds_number, 2),
+        "carbonEfficiencyPct": round(final_diag["carbonEfficiency"], 2),
+        "meanThiele": round(final_diag["meanThiele"], 3),
+        "maxThiele": round(final_diag["maxThiele"], 3),
+        "crustingRatio": thickness_profiles[-1]["crustingRatio"],
+        "feltMeanTempC": round(final_diag["feltMeanTempC"], 1),
+        "feltDeltaTempC": round(final_diag["feltDeltaTempC"], 1),
+        "thermalPowerKw": round(final_diag["thermalPowerKw"], 3),
+        "emPowerKw": round(em_res.power_w / 1000.0, 3),
+        "ecviVoltageV": round(em_res.voltage_v, 3),
+        "ecviResistanceOhm": round(em_res.resistance_ohm, 4),
+        "emApplicable": em_res.applicable,
+        "finalMeanDensity": round(final_mean, 4),
+        "finalUniformity": round(final_unif, 2),
+        "finalGainG": round(final_gain, 2),
+        "finalPorosityPct": round(final_por, 2),
+        "sootCarbonLossPct": round(float(soot_carbon_loss_pct_summary), 4),
+        "sootYieldPct": round(float(soot_yield_pct_summary), 4),
+        "sootFluxMolS": float(spec_res.soot_c_flux),
+        "sootAerosolG": round(float(cumulative_soot_g), 4),
+        "wallDepositionPct": round(float(wall_deposition_pct_summary), 4),
+        "wallFluxMolS": float(spec_res.wall_c_rate),
+        "wallDepositedG": round(float(cumulative_wall_deposited_g), 4),
+        "peakSootAreaMInv": round(float(peak_soot_area_summary), 4),
+        "gridShape": grid_shape,
+        "meshStats": {
+            "cells": math.prod(grid_shape),
+            "inletAreaMm2": grid.inlet_area * 1e6,
+            "domainCells": int(np.count_nonzero(grid.region != OUTSIDE)),
+            "porousCells": int(np.count_nonzero(porous_mask)),
+            "spacingMm": [grid.dr * 1000, grid.dy * 1000] if use_rz else [grid.dx * 1000, grid.dy * 1000, grid.dz * 1000],
+        },
+        "stageOperations": stage_operations,
+        "preformProfiles": [preform.profile() for preform in preforms],
+        "converged": bool(flow_prev.mass_imbalance < 0.05) and (species_summary["speciesConverged"] is not False),
+        "flowIterations": int(flow_prev.iterations),
+        "thermalIterations": int(therm_res.iterations),
+        "speciesIterations": int(species_summary["maxIterations"]),
+        "speciesConvergence": species_convergence_steps,
+        "residualHistory": residual_history,
+        "carbonBalance": carbon_balance,
+        "numericalAudit": audit,
+        "boundaryAudit": last_boundary_audit,
+        "cacheHit": False,
+    }
+    if m6_provenance is not None:
+        diagnostics_payload["provenance"] = m6_provenance
 
     return {
         "engine": "python-fvm-coupled",
@@ -1744,44 +1904,5 @@ def run_simulation(
             arrangement=arrangement,
             solver_mode_used="axisymmetric" if use_rz else "3d",
         ),
-        "diagnostics": {
-            "pressureDropPa": round(flow_prev.pressure_drop_pa, 3),
-            "massImbalancePct": round(flow_prev.mass_imbalance * 100.0, 3),
-            "reynolds": round(flow_prev.reynolds_number, 2),
-            "carbonEfficiencyPct": round(final_diag["carbonEfficiency"], 2),
-            "meanThiele": round(final_diag["meanThiele"], 3),
-            "maxThiele": round(final_diag["maxThiele"], 3),
-            "crustingRatio": thickness_profiles[-1]["crustingRatio"],
-            "feltMeanTempC": round(final_diag["feltMeanTempC"], 1),
-            "feltDeltaTempC": round(final_diag["feltDeltaTempC"], 1),
-            "thermalPowerKw": round(final_diag["thermalPowerKw"], 3),
-            "emPowerKw": round(em_res.power_w / 1000.0, 3),
-            "ecviVoltageV": round(em_res.voltage_v, 3),
-            "ecviResistanceOhm": round(em_res.resistance_ohm, 4),
-            "emApplicable": em_res.applicable,
-            "finalMeanDensity": round(final_mean, 4),
-            "finalUniformity": round(final_unif, 2),
-            "finalGainG": round(final_gain, 2),
-            "finalPorosityPct": round(final_por, 2),
-            "gridShape": grid_shape,
-            "meshStats": {
-                "cells": math.prod(grid_shape),
-                "inletAreaMm2": grid.inlet_area * 1e6,
-                "domainCells": int(np.count_nonzero(grid.region != OUTSIDE)),
-                "porousCells": int(np.count_nonzero(porous_mask)),
-                "spacingMm": [grid.dr * 1000, grid.dy * 1000] if use_rz else [grid.dx * 1000, grid.dy * 1000, grid.dz * 1000],
-            },
-            "stageOperations": stage_operations,
-            "preformProfiles": [preform.profile() for preform in preforms],
-            "converged": bool(flow_prev.mass_imbalance < 0.05) and (species_summary["speciesConverged"] is not False),
-            "flowIterations": int(flow_prev.iterations),
-            "thermalIterations": int(therm_res.iterations),
-            "speciesIterations": int(species_summary["maxIterations"]),
-            "speciesConvergence": species_convergence_steps,
-            "residualHistory": residual_history,
-            "carbonBalance": carbon_balance,
-            "numericalAudit": audit,
-            "boundaryAudit": last_boundary_audit,
-            "cacheHit": False,
-        },
+        "diagnostics": diagnostics_payload,
     }

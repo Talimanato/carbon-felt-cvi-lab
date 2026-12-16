@@ -456,6 +456,12 @@ def simulation_validation_metadata(
         _add_issue("WINDOW_M3_LH_SATURATED", "已启用 M3 试算动力学模型 (m3-lh-saturated / F1)：采用单活性位点 Langmuir–Hinshelwood 氢抑制 (K_H2=4.0 m³/mol) 与壁面饱和 CH₄ 活化 (S_sat=2.5×10⁴ m⁻¹)，不计入固定 CVI-7/1 验收。")
     elif config.kineticsModel == "m3-lh-pathway":
         _add_issue("WINDOW_M3_LH_PATHWAY", "已启用 M3 试算动力学模型 (m3-lh-pathway / F4)：采用竞争单活性位点 LH 抑制 (K_H2=3.8, K_HC=2.5 m³/mol)、壁面饱和 CH₄ 活化 (S_sat=1.8×10⁴ m⁻¹) 与 Cantera GRI-3.0 1% C₂H₄ (0.2 s, y_C2H2=1.0) 碳氢守恒路径，不计入固定 CVI-7/1 验收。")
+    elif config.kineticsModel == "m6-propane-pathway":
+        _add_issue("WINDOW_M6_PROPANE_PATHWAY", "已启用 M6 丙烷原子守恒动力学模型 (m6-propane-pathway)：采用 CRECK C1–C3 高温均相裂解表、显式 C₂H₂ 芳构化路径及竞争单活性位点 LH 氢抑制，仅适用于丙烷气源，不计入固定 CVI-7/1 验收。")
+    elif config.kineticsModel == "m6-high-t-soot":
+        _add_issue("WINDOW_M6_HIGH_T_SOOT", "已启用 M6 高温/低压甲烷与烟炱动力学模型 (m6-high-t-soot)：采用等温 Cantera GRI-3.0 查表、CRECK 位点饱和与 Hertz–Knudsen 碰撞上限，以及 Leung–Lindstedt–Jones + LH 碳守恒烟炱气溶胶沉降通道，不计入固定 CVI-7/1 验收。")
+    if config.wallReactionMode == "graphite-wall":
+        _add_issue("WINDOW_M6_GRAPHITE_WALL", "已启用 M6 热石墨炉壁非均相反应 (wallReactionMode=graphite-wall)：仅依据 FVM 边界几何面积引入光滑石墨壁面活化与热解碳壁面沉积竞争，不计入固定 CVI-7/1 验收。")
     if config.thermalBoundaryMode != "legacy":
         _add_issue("WINDOW_M4_THERMAL_DANCKWERTS", "已启用 M4 热边界模式 (danckwerts-pid)：采用 Danckwerts 入口对流焓边界、不透明界面基体导热及热区控温 PID（并将薄壁圆筒 subgrid 阈值对齐至 wall < dx），不计入固定 CVI-7/1 验收。")
     if config.substepConservationMode != "legacy-frozen":
@@ -481,6 +487,8 @@ def simulation_validation_metadata(
         _add_issue("WINDOW_NON_METHANE_OR_NON_RESISTANCE", "定量案例覆盖电阻加热下的甲烷 CVI。")
     if not 1070 <= config.temperature <= 1100:
         _add_issue("WINDOW_TEMP_RANGE", "炉温超出文献案例 1070–1100 °C。")
+    if config.temperature > 1300.0:
+        _add_issue("WINDOW_HIGH_T_ABOVE_1300C", "炉温高于 1300 °C（1300–1450 °C M6 高温扩展区），烟炱成核与热炉壁碳消耗风险显著升高，需结合高温盲测与碳守恒审计解释。")
     if not 20 <= config.pressure <= 30:
         _add_issue("WINDOW_PRESSURE_RANGE", "总压超出文献案例 20–30 kPa。")
     if not 88 <= initial_porosity_pct <= 93:
@@ -645,10 +653,20 @@ class MultiCalibrationRequest(CalibrationRequest, LayerObservations):
             if _canonical_run_fingerprint(r) in train_fps:
                 raise ValueError(f"训练与盲测炉次存在完全相同的工况与观测指纹（数据泄漏）: {r.runId}")  # type: ignore[attr-defined]
 
-        # 5. Cross-split physics consistency (gas, microstructureModel, kineticsModel)
-        base_sig = (self.config.gas, self.config.microstructureModel, self.config.kineticsModel)
+        # 5. Cross-split physics consistency (gas, microstructureModel, kineticsModel, wallReactionMode)
+        base_sig = (
+            self.config.gas,
+            self.config.microstructureModel,
+            self.config.kineticsModel,
+            self.config.wallReactionMode,
+        )
         for r in all_runs[1:]:
-            sig = (r.config.gas, r.config.microstructureModel, r.config.kineticsModel)
+            sig = (
+                r.config.gas,
+                r.config.microstructureModel,
+                r.config.kineticsModel,
+                r.config.wallReactionMode,
+            )
             if sig != base_sig:
                 raise ValueError("多炉次标定的训练与盲测炉次必须使用一致的气源、微结构模型与动力学模型")
 

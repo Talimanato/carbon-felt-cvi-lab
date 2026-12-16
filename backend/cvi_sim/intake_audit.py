@@ -236,20 +236,21 @@ def audit_campaign_intake(
                     rid = str(r.get("runId") or f"holdout-{idx}")
                     add_error("INTAKE_DUPLICATE_FINGERPRINT", runs=f"{train_fps[fp]} == {rid}")
 
-            # Cross-split physics consistency check (gas, microstructureModel, kineticsModel)
-            physics_sigs: set[tuple[str, str, str]] = set()
+            # Cross-split physics consistency check (gas, microstructureModel, kineticsModel, wallReactionMode)
+            physics_sigs: set[tuple[str, str, str, str]] = set()
             for r in all_raw_runs:
                 rcfg = r.get("config")
                 if not isinstance(rcfg, dict):
                     continue
                 try:
                     cfg_obj = Config.model_validate(rcfg)
-                    physics_sigs.add((cfg_obj.gas, cfg_obj.microstructureModel, cfg_obj.kineticsModel))
+                    physics_sigs.add((cfg_obj.gas, cfg_obj.microstructureModel, cfg_obj.kineticsModel, cfg_obj.wallReactionMode))
                 except Exception:
                     physics_sigs.add((
                         str(rcfg.get("gas") or "methane"),
                         str(rcfg.get("microstructureModel") or "legacy"),
                         str(rcfg.get("kineticsModel") or "legacy"),
+                        str(rcfg.get("wallReactionMode") or "off"),
                     ))
             if len(physics_sigs) > 1:
                 add_error("INTAKE_PHYSICS_MISMATCH")

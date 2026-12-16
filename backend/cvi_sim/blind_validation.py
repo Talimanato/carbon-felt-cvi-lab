@@ -45,6 +45,7 @@ FROZEN_BLIND_MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Frozen Legacy (M1 adaptive)",
         "microstructureModel": "legacy",
         "kineticsModel": "legacy",
+        "wallReactionMode": "off",
         "supportedGases": ["methane", "propane"],
     },
     "ts-bosanquet": {
@@ -52,6 +53,7 @@ FROZEN_BLIND_MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Frozen TS-Bosanquet + Legacy Kinetics (M1 adaptive)",
         "microstructureModel": "ts-bosanquet",
         "kineticsModel": "legacy",
+        "wallReactionMode": "off",
         "supportedGases": ["methane", "propane"],
     },
     "rikvold-stell-ts": {
@@ -59,6 +61,7 @@ FROZEN_BLIND_MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Frozen Rikvold-Stell-TS + Legacy Kinetics (M1 adaptive)",
         "microstructureModel": "rikvold-stell-ts",
         "kineticsModel": "legacy",
+        "wallReactionMode": "off",
         "supportedGases": ["methane", "propane"],
     },
     "m3-lh-saturated": {
@@ -66,6 +69,7 @@ FROZEN_BLIND_MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Frozen TS-Bosanquet + M3 LH-Saturated F1 (M1 adaptive)",
         "microstructureModel": "ts-bosanquet",
         "kineticsModel": "m3-lh-saturated",
+        "wallReactionMode": "off",
         "supportedGases": ["methane"],
     },
     "m3-lh-pathway": {
@@ -73,6 +77,31 @@ FROZEN_BLIND_MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Frozen TS-Bosanquet + M3 LH-Pathway F4 (M1 adaptive)",
         "microstructureModel": "ts-bosanquet",
         "kineticsModel": "m3-lh-pathway",
+        "wallReactionMode": "off",
+        "supportedGases": ["methane"],
+    },
+    "m6-propane-pathway": {
+        "id": "m6-propane-pathway",
+        "label": "Frozen TS-Bosanquet + M6 Propane Pathway (M1 adaptive)",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "m6-propane-pathway",
+        "wallReactionMode": "off",
+        "supportedGases": ["propane"],
+    },
+    "m6-high-t-soot": {
+        "id": "m6-high-t-soot",
+        "label": "Frozen TS-Bosanquet + M6 High-T Soot (M1 adaptive)",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "m6-high-t-soot",
+        "wallReactionMode": "off",
+        "supportedGases": ["methane"],
+    },
+    "m6-high-t-soot-wall": {
+        "id": "m6-high-t-soot-wall",
+        "label": "Frozen TS-Bosanquet + M6 High-T Soot + Graphite Wall (M1 adaptive)",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "m6-high-t-soot",
+        "wallReactionMode": "graphite-wall",
         "supportedGases": ["methane"],
     },
 }
@@ -796,16 +825,28 @@ def _max_finite(values: list[float | None]) -> float | None:
 
 
 def _make_skipped_preset_row(preset: dict[str, Any], dataset_gas: str) -> dict[str, Any]:
+    wall_mode = preset.get("wallReactionMode", "off")
+    if dataset_gas == "methane" and "methane" not in preset.get("supportedGases", []):
+        skip_code = "PRESET_PROPANE_ONLY"
+        skip_reason = (
+            f"M6 propane kinetics preset '{preset['id']}' ({preset['kineticsModel']}) supports propane (C3H8) only; "
+            f"skipped automatically on {dataset_gas} dataset."
+        )
+    else:
+        skip_code = "PRESET_METHANE_ONLY"
+        prefix = "M6 methane kinetics preset" if str(preset["kineticsModel"]).startswith("m6-") else "M3 kinetics preset"
+        skip_reason = (
+            f"{prefix} '{preset['id']}' ({preset['kineticsModel']}) supports methane (CH4) only; "
+            f"skipped automatically on {dataset_gas} dataset."
+        )
     return {
         "modelPreset": preset["id"],
         "microstructureModel": preset["microstructureModel"],
         "kineticsModel": preset["kineticsModel"],
+        "wallReactionMode": wall_mode,
         "skipped": True,
-        "skipCode": "PRESET_METHANE_ONLY",
-        "skipReason": (
-            f"M3 kinetics preset '{preset['id']}' ({preset['kineticsModel']}) supports methane (CH4) only; "
-            f"skipped automatically on {dataset_gas} dataset."
-        ),
+        "skipCode": skip_code,
+        "skipReason": skip_reason,
         "failedSteps": 0,
         "elapsedSec": 0.0,
         "cases": [],
@@ -847,6 +888,10 @@ def _eval_jeong2019(
     rows: list[dict[str, Any]] = []
     for preset in presets:
         _check_blind_cancel(cancel_event)
+        if "methane" not in preset.get("supportedGases", []):
+            rows.append(_make_skipped_preset_row(preset, "methane"))
+            continue
+        wall_mode = preset.get("wallReactionMode", "off")
         pair: dict[str, Any] = {}
         display_cases: list[dict[str, Any]] = []
         for case_id, ch4_pct, carrier in (("P5", 5.0, "hydrogen"), ("P100", 100.0, "nitrogen")):
@@ -881,6 +926,7 @@ def _eval_jeong2019(
                 fiberOrientation="planar-xy",
                 microstructureModel=preset["microstructureModel"],
                 kineticsModel=preset["kineticsModel"],
+                wallReactionMode=wall_mode,
                 **_M1_FROZEN_KWARGS,
             )
             mesh = build_axisymmetric_grid(cfg, objs, bare_dimensions=dims)
@@ -956,6 +1002,7 @@ def _eval_jeong2019(
             "modelPreset": preset["id"],
             "microstructureModel": preset["microstructureModel"],
             "kineticsModel": preset["kineticsModel"],
+            "wallReactionMode": wall_mode,
             "skipped": False,
             "failedSteps": total_failed,
             "elapsedSec": total_elapsed,
@@ -1012,6 +1059,10 @@ def _eval_nam2020(
     model_summaries: list[dict[str, Any]] = []
     for preset in presets:
         _check_blind_cancel(cancel_event)
+        if "methane" not in preset.get("supportedGases", []):
+            model_summaries.append(_make_skipped_preset_row(preset, "methane"))
+            continue
+        wall_mode = preset.get("wallReactionMode", "off")
         case_rows: list[dict[str, Any]] = []
         display_cases: list[dict[str, Any]] = []
         rho_errs: list[float] = []
@@ -1052,6 +1103,7 @@ def _eval_nam2020(
                 fiberOrientation="isotropic",
                 microstructureModel=preset["microstructureModel"],
                 kineticsModel=preset["kineticsModel"],
+                wallReactionMode=wall_mode,
                 **_M1_FROZEN_KWARGS,
             )
             cfg = base_cfg.model_copy(update={"initialDensity": c["rho0"], "fiberDensity": rho_skel})
@@ -1114,6 +1166,7 @@ def _eval_nam2020(
             "modelPreset": preset["id"],
             "microstructureModel": preset["microstructureModel"],
             "kineticsModel": preset["kineticsModel"],
+            "wallReactionMode": wall_mode,
             "skipped": False,
             "failedSteps": total_failed,
             "elapsedSec": total_elapsed,
@@ -1178,6 +1231,10 @@ def _eval_benzinger_part23(
     model_summaries: list[dict[str, Any]] = []
     for preset in presets:
         _check_blind_cancel(cancel_event)
+        if "methane" not in preset.get("supportedGases", []):
+            model_summaries.append(_make_skipped_preset_row(preset, "methane"))
+            continue
+        wall_mode = preset.get("wallReactionMode", "off")
         case_rows: list[dict[str, Any]] = []
         display_cases: list[dict[str, Any]] = []
         b2_end: list[float] = []
@@ -1223,6 +1280,7 @@ def _eval_benzinger_part23(
                 fiberOrientation="isotropic",
                 microstructureModel=preset["microstructureModel"],
                 kineticsModel=preset["kineticsModel"],
+                wallReactionMode=wall_mode,
                 **_M1_FROZEN_KWARGS,
             )
             cfg = base_cfg.model_copy(
@@ -1295,6 +1353,7 @@ def _eval_benzinger_part23(
             "modelPreset": preset["id"],
             "microstructureModel": preset["microstructureModel"],
             "kineticsModel": preset["kineticsModel"],
+            "wallReactionMode": wall_mode,
             "skipped": False,
             "failedSteps": total_failed,
             "elapsedSec": total_elapsed,
@@ -1358,6 +1417,7 @@ def _eval_vignoles2012(
             continue
 
         micro_model = preset["microstructureModel"]
+        wall_mode = preset.get("wallReactionMode", "off")
         case_rows: list[dict[str, Any]] = []
         display_cases: list[dict[str, Any]] = []
         border_errs_cyl: list[float] = []
@@ -1406,7 +1466,8 @@ def _eval_vignoles2012(
                 outletRadiusMm=0.0,
                 fiberOrientation=run_orient,
                 microstructureModel=micro_model,
-                kineticsModel="legacy",
+                kineticsModel=preset["kineticsModel"],
+                wallReactionMode=wall_mode,
                 **_M1_FROZEN_KWARGS,
             )
             cfg = base_cfg.model_copy(update={
@@ -1500,6 +1561,7 @@ def _eval_vignoles2012(
             "modelPreset": preset["id"],
             "microstructureModel": micro_model,
             "kineticsModel": preset["kineticsModel"],
+            "wallReactionMode": wall_mode,
             "skipped": False,
             "failedSteps": total_failed,
             "elapsedSec": total_elapsed,
@@ -1567,6 +1629,7 @@ def _eval_park1994(
             continue
 
         micro_model = preset["microstructureModel"]
+        wall_mode = preset.get("wallReactionMode", "off")
         case_rows: list[dict[str, Any]] = []
         display_cases: list[dict[str, Any]] = []
         rho_errs: list[float] = []
@@ -1607,7 +1670,8 @@ def _eval_park1994(
                 outletRadiusMm=0.0,
                 fiberOrientation="planar-xy",
                 microstructureModel=micro_model,
-                kineticsModel="legacy",
+                kineticsModel=preset["kineticsModel"],
+                wallReactionMode=wall_mode,
                 **_M1_FROZEN_KWARGS,
             )
             cfg = base_cfg.model_copy(update={
@@ -1717,6 +1781,7 @@ def _eval_park1994(
             "modelPreset": preset["id"],
             "microstructureModel": micro_model,
             "kineticsModel": preset["kineticsModel"],
+            "wallReactionMode": wall_mode,
             "skipped": False,
             "failedSteps": total_failed,
             "elapsedSec": total_elapsed,
@@ -1794,12 +1859,13 @@ def _eval_sohda1997(
     ]
     v_ann_m3 = math.pi * (0.037 ** 2 - 0.028 ** 2) * 0.220
 
-    # Cache 3A/3C by kineticsModel since empty annular channel has no porous felt microstructure dependence
-    axial_cache: dict[str, dict[str, Any]] = {}
+    # Cache 3A/3C by (kineticsModel, wallReactionMode) since empty annular channel has no porous felt microstructure dependence
+    axial_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def _run_axial_and_speciation(kin_id: str, micro_id: str) -> dict[str, Any]:
-        if kin_id in axial_cache:
-            return axial_cache[kin_id]
+    def _run_axial_and_speciation(kin_id: str, micro_id: str, wall_mode: str) -> dict[str, Any]:
+        cache_key = (kin_id, wall_mode)
+        if cache_key in axial_cache:
+            return axial_cache[cache_key]
         cond_rows: list[dict[str, Any]] = []
         all_errs: list[float] = []
         nr, ny = dims
@@ -1808,18 +1874,33 @@ def _eval_sohda1997(
             t_c = float(cdata["T_C"])
             p_kpa = float(cdata["P_kPa"])
             t0 = time.perf_counter()
-            base_cfg = Config(
-                diameter=d_tube, height=h_tube, layout="single", layers=1, thickness=20.0, gap=5.0,
-                initialDensity=0.20, fiberDensity=1.80, fiberRadiusUm=rf_um,
-                route="bottom", gas="methane", carrier="nitrogen", fraction=100.0, flow=0.270,
-                temperature=min(t_c, 1300.0), pressure=max(p_kpa, 1.0), hours=10.0,
-                heatingMode="resistance", solverMode="axisymmetric", gridResolution=grid, macroSteps=4,
-                inletRadiusMm=0.0, outletRadiusMm=0.0, inletOpeningMm=d_tube / 2.0, outletOpeningMm=d_tube / 2.0,
-                microstructureModel=micro_id,
-                kineticsModel=kin_id,
-                **_M1_FROZEN_KWARGS,
-            )
-            cfg = base_cfg.model_copy(update={"temperature": t_c, "pressure": p_kpa})
+            if kin_id == "m6-high-t-soot":
+                cfg = Config(
+                    diameter=d_tube, height=h_tube, layout="single", layers=1, thickness=20.0, gap=5.0,
+                    initialDensity=0.20, fiberDensity=1.80, fiberRadiusUm=rf_um,
+                    route="bottom", gas="methane", carrier="nitrogen", fraction=100.0, flow=0.270,
+                    temperature=t_c, pressure=p_kpa, hours=10.0,
+                    heatingMode="resistance", solverMode="axisymmetric", gridResolution=grid, macroSteps=4,
+                    inletRadiusMm=0.0, outletRadiusMm=0.0, inletOpeningMm=d_tube / 2.0, outletOpeningMm=d_tube / 2.0,
+                    microstructureModel=micro_id,
+                    kineticsModel=kin_id,
+                    wallReactionMode=wall_mode,
+                    **_M1_FROZEN_KWARGS,
+                )
+            else:
+                base_cfg = Config(
+                    diameter=d_tube, height=h_tube, layout="single", layers=1, thickness=20.0, gap=5.0,
+                    initialDensity=0.20, fiberDensity=1.80, fiberRadiusUm=rf_um,
+                    route="bottom", gas="methane", carrier="nitrogen", fraction=100.0, flow=0.270,
+                    temperature=min(t_c, 1300.0), pressure=max(p_kpa, 1.0), hours=10.0,
+                    heatingMode="resistance", solverMode="axisymmetric", gridResolution=grid, macroSteps=4,
+                    inletRadiusMm=0.0, outletRadiusMm=0.0, inletOpeningMm=d_tube / 2.0, outletOpeningMm=d_tube / 2.0,
+                    microstructureModel=micro_id,
+                    kineticsModel=kin_id,
+                    wallReactionMode=wall_mode,
+                    **_M1_FROZEN_KWARGS,
+                )
+                cfg = base_cfg.model_copy(update={"temperature": t_c, "pressure": p_kpa})
             mesh = build_axisymmetric_grid(cfg, [block], bare_dimensions=dims)
             T_K = np.full((ny, nr), t_c + 273.15, dtype=np.float64)
             eps_init = np.ones((ny, nr), dtype=np.float64)
@@ -1875,6 +1956,8 @@ def _eval_sohda1997(
                 "predPeakUmH": round(float(np.max(pred_v)), 3),
                 "rmseUmH": round(rmse, 3),
                 "maeUmH": round(mae, 3),
+                "sootCarbonLossPct": round(float(sp_res.soot_carbon_loss_pct), 4),
+                "wallDepositionPct": round(float(sp_res.wall_deposition_pct), 4),
                 "failedSteps": failed,
                 "carbonImbalancePct": sp_res.instantaneous_carbon_imbalance_pct,
                 "elapsedSec": round(elapsed, 3),
@@ -1897,6 +1980,7 @@ def _eval_sohda1997(
                 inletRadiusMm=0.0, outletRadiusMm=0.0, inletOpeningMm=d_tube / 2.0, outletOpeningMm=d_tube / 2.0,
                 microstructureModel=micro_id,
                 kineticsModel=kin_id,
+                wallReactionMode=wall_mode,
                 **_M1_FROZEN_KWARGS,
             )
             mesh = build_axisymmetric_grid(cfg, [block], bare_dimensions=dims)
@@ -1934,6 +2018,8 @@ def _eval_sohda1997(
                 "predC6H6": round(x_c6h6, 6),
                 "expRatioC6H6OverC2H2": pt["C6H6_over_C2H2"],
                 "predRatioC6H6OverC2H2": round(x_c6h6 / max(x_c2h2, 1.0e-12), 5),
+                "sootCarbonLossPct": round(float(sp_res.soot_carbon_loss_pct), 4),
+                "wallDepositionPct": round(float(sp_res.wall_deposition_pct), 4),
             })
 
         out = {
@@ -1942,23 +2028,31 @@ def _eval_sohda1997(
             "conditions": cond_rows,
             "speciationPoints": spec_rows,
         }
-        axial_cache[kin_id] = out
+        axial_cache[cache_key] = out
         return out
 
     model_summaries: list[dict[str, Any]] = []
     for preset in presets:
         _check_blind_cancel(cancel_event)
-        axial_bundle = _run_axial_and_speciation(preset["kineticsModel"], preset["microstructureModel"])
+        if "methane" not in preset.get("supportedGases", []):
+            model_summaries.append(_make_skipped_preset_row(preset, "methane"))
+            continue
+        wall_mode = preset.get("wallReactionMode", "off")
+        axial_bundle = _run_axial_and_speciation(preset["kineticsModel"], preset["microstructureModel"], wall_mode)
 
         felt_rows: list[dict[str, Any]] = []
         display_cases: list[dict[str, Any]] = []
         errs_in_scope: list[float] = []
         errs_all3: list[float] = []
         c_imbs: list[float | None] = []
+        soot_losses: list[float] = []
+        wall_deps: list[float] = []
 
         # Append 3A axial profile cases first
         for ac in axial_bundle["conditions"]:
             c_imbs.append(ac["carbonImbalancePct"])
+            soot_losses.append(float(ac.get("sootCarbonLossPct", 0.0)))
+            wall_deps.append(float(ac.get("wallDepositionPct", 0.0)))
             display_cases.append({
                 "caseId": ac["caseId"],
                 "condition": f"{ac['T_C']:.0f} °C, {ac['P_torr']:.0f} Torr, 0.27 SLM CH4 ({ac['nPts']} axial pts)",
@@ -1966,6 +2060,8 @@ def _eval_sohda1997(
                 "observed": f"{ac['expPeakUmH']:.2f} µm/h",
                 "predicted": f"{ac['predPeakUmH']:.3f} µm/h",
                 "error": f"RMSE {ac['rmseUmH']:.2f} µm/h",
+                "sootCarbonLossPct": ac.get("sootCarbonLossPct", 0.0),
+                "wallDepositionPct": ac.get("wallDepositionPct", 0.0),
                 "failedSteps": ac["failedSteps"],
                 "carbonImbalancePct": ac["carbonImbalancePct"],
                 "elapsedSec": ac["elapsedSec"],
@@ -1978,19 +2074,36 @@ def _eval_sohda1997(
             t_c = float(c["T_C"])
             hrs = float(c["hours"])
             t0 = time.perf_counter()
-            base_cfg = Config(
-                diameter=d_tube, height=h_tube, layout="single", layers=1, thickness=15.0, gap=5.0,
-                initialDensity=0.10, fiberDensity=rho_f, fiberRadiusUm=rf_um,
-                route="bottom", gas="methane", carrier="nitrogen", fraction=100.0, flow=0.270,
-                temperature=min(t_c, 1300.0), pressure=p_felt_kpa, hours=hrs,
-                heatingMode="resistance", solverMode="axisymmetric", gridResolution=grid, macroSteps=macro_steps,
-                inletRadiusMm=0.0, outletRadiusMm=0.0, inletOpeningMm=d_tube / 2.0, outletOpeningMm=d_tube / 2.0,
-                fiberOrientation="isotropic",
-                microstructureModel=preset["microstructureModel"],
-                kineticsModel=preset["kineticsModel"],
-                **_M1_FROZEN_KWARGS,
-            )
-            cfg = base_cfg.model_copy(update={"initialDensity": rho0, "temperature": t_c})
+            if preset["kineticsModel"] == "m6-high-t-soot":
+                base_cfg = Config(
+                    diameter=d_tube, height=h_tube, layout="single", layers=1, thickness=15.0, gap=5.0,
+                    initialDensity=0.10, fiberDensity=rho_f, fiberRadiusUm=rf_um,
+                    route="bottom", gas="methane", carrier="nitrogen", fraction=100.0, flow=0.270,
+                    temperature=t_c, pressure=p_felt_kpa, hours=hrs,
+                    heatingMode="resistance", solverMode="axisymmetric", gridResolution=grid, macroSteps=macro_steps,
+                    inletRadiusMm=0.0, outletRadiusMm=0.0, inletOpeningMm=d_tube / 2.0, outletOpeningMm=d_tube / 2.0,
+                    fiberOrientation="isotropic",
+                    microstructureModel=preset["microstructureModel"],
+                    kineticsModel=preset["kineticsModel"],
+                    wallReactionMode=wall_mode,
+                    **_M1_FROZEN_KWARGS,
+                )
+                cfg = base_cfg.model_copy(update={"initialDensity": rho0})
+            else:
+                base_cfg = Config(
+                    diameter=d_tube, height=h_tube, layout="single", layers=1, thickness=15.0, gap=5.0,
+                    initialDensity=0.10, fiberDensity=rho_f, fiberRadiusUm=rf_um,
+                    route="bottom", gas="methane", carrier="nitrogen", fraction=100.0, flow=0.270,
+                    temperature=min(t_c, 1300.0), pressure=p_felt_kpa, hours=hrs,
+                    heatingMode="resistance", solverMode="axisymmetric", gridResolution=grid, macroSteps=macro_steps,
+                    inletRadiusMm=0.0, outletRadiusMm=0.0, inletOpeningMm=d_tube / 2.0, outletOpeningMm=d_tube / 2.0,
+                    fiberOrientation="isotropic",
+                    microstructureModel=preset["microstructureModel"],
+                    kineticsModel=preset["kineticsModel"],
+                    wallReactionMode=wall_mode,
+                    **_M1_FROZEN_KWARGS,
+                )
+                cfg = base_cfg.model_copy(update={"initialDensity": rho0, "temperature": t_c})
             mesh = build_axisymmetric_grid(cfg, objs_pocket, bare_dimensions=dims)
             res = run_simulation(cfg, objs_pocket, cancel_event=cancel_event, isothermal_grid=mesh)
             elapsed = time.perf_counter() - t0
@@ -2008,7 +2121,11 @@ def _eval_sohda1997(
             sc = na.get("speciesConvergence") or {}
             failed_steps = int(sc.get("failedSteps", 0))
             c_imb = na.get("carbonImbalancePct")
+            soot_pct = round(float(na.get("sootCarbonLossPct") or 0.0), 4)
+            wall_pct = round(float(na.get("wallDepositionPct") or 0.0), 4)
             c_imbs.append(c_imb)
+            soot_losses.append(soot_pct)
+            wall_deps.append(wall_pct)
             felt_rows.append({
                 "caseId": c["id"],
                 "subBenchmark": "3B-rayon-felt",
@@ -2020,6 +2137,8 @@ def _eval_sohda1997(
                 "rhoPredGcm3": round(rho_pred, 4),
                 "deltaRhoRelErrPct": round(rel_err, 2),
                 "finalPorosityPct": round(eps_pred, 2),
+                "sootCarbonLossPct": soot_pct,
+                "wallDepositionPct": wall_pct,
                 "failedSteps": failed_steps,
                 "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
@@ -2031,6 +2150,8 @@ def _eval_sohda1997(
                 "observed": f"{c['rhoExpGcm3']:.3f} g/cm³",
                 "predicted": f"{rho_pred:.4f} g/cm³",
                 "error": f"{rel_err:+.1f}% Δρ",
+                "sootCarbonLossPct": soot_pct,
+                "wallDepositionPct": wall_pct,
                 "failedSteps": failed_steps,
                 "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
@@ -2040,19 +2161,37 @@ def _eval_sohda1997(
         in_scope_rmse = round(float(np.sqrt(np.mean(np.square(errs_in_scope)))), 4)
         all3_rmse = round(float(np.sqrt(np.mean(np.square(errs_all3)))), 4)
         felt_1300 = next(r for r in felt_rows if r["caseId"] == "Felt-1300C-18h")
+        felt_1400 = next(r for r in felt_rows if r["caseId"] == "Felt-1400C-15h")
+        max_soot_pct = round(max(soot_losses), 4) if soot_losses else 0.0
+        max_wall_pct = round(max(wall_deps), 4) if wall_deps else 0.0
         all_cases = axial_bundle["conditions"] + felt_rows
         total_failed = sum(r["failedSteps"] for r in all_cases)
         total_elapsed = round(sum(r["elapsedSec"] for r in all_cases), 3)
+        primary_metrics = [
+            {"key": "felt1300C", "label": "Felt 1300 °C ρ (Exp 1.245)", "value": felt_1300["rhoPredGcm3"], "unit": "g/cm³"},
+            {"key": "feltInScopeRmse", "label": "Felt In-Scope RMSE", "value": in_scope_rmse, "unit": "g/cm³"},
+            {"key": "axial45Rmse", "label": "Axial 45-Pt RMSE", "value": axial_bundle["all45PtsRmseUmH"], "unit": "µm/h"},
+        ]
+        if preset["kineticsModel"] == "m6-high-t-soot" or wall_mode != "off":
+            primary_metrics.extend([
+                {"key": "felt1400C", "label": "Felt 1400 °C ρ (Exp 0.972)", "value": felt_1400["rhoPredGcm3"], "unit": "g/cm³"},
+                {"key": "maxSootLoss", "label": "Max Soot Carbon Loss", "value": max_soot_pct, "unit": "%"},
+                {"key": "maxWallDep", "label": "Max Wall Deposition", "value": max_wall_pct, "unit": "%"},
+            ])
         model_summaries.append({
             "modelPreset": preset["id"],
             "microstructureModel": preset["microstructureModel"],
             "kineticsModel": preset["kineticsModel"],
+            "wallReactionMode": wall_mode,
             "skipped": False,
             "failedSteps": total_failed,
             "elapsedSec": total_elapsed,
             "feltInScope1100_1300RmseGcm3": in_scope_rmse,
             "feltAll3RmseGcm3": all3_rmse,
             "felt1300CPredGcm3": felt_1300["rhoPredGcm3"],
+            "felt1400CPredGcm3": felt_1400["rhoPredGcm3"],
+            "maxSootCarbonLossPct": max_soot_pct,
+            "maxWallDepositionPct": max_wall_pct,
             "axialAll45PtsRmseUmH": axial_bundle["all45PtsRmseUmH"],
             "axialAll45PtsMaeUmH": axial_bundle["all45PtsMaeUmH"],
             "cases": all_cases,
@@ -2060,11 +2199,7 @@ def _eval_sohda1997(
             "axialConditions": axial_bundle["conditions"],
             "speciationPoints": axial_bundle["speciationPoints"],
             "displaySummary": {
-                "primaryMetrics": [
-                    {"key": "felt1300C", "label": "Felt 1300 °C ρ (Exp 1.245)", "value": felt_1300["rhoPredGcm3"], "unit": "g/cm³"},
-                    {"key": "feltInScopeRmse", "label": "Felt In-Scope RMSE", "value": in_scope_rmse, "unit": "g/cm³"},
-                    {"key": "axial45Rmse", "label": "Axial 45-Pt RMSE", "value": axial_bundle["all45PtsRmseUmH"], "unit": "µm/h"},
-                ],
+                "primaryMetrics": primary_metrics,
                 "failedSteps": total_failed,
                 "maxCarbonImbalancePct": _max_finite(c_imbs),
                 "elapsedSec": total_elapsed,

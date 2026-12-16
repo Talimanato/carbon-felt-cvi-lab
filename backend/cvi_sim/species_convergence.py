@@ -60,9 +60,9 @@ _PROPANE_ACTIVE_SPECIES: tuple[str, ...] = (
 )
 
 
-def active_species_keys(gas: str, has_mechanism: bool = False) -> tuple[str, ...]:
+def active_species_keys(gas: str, has_mechanism: bool = False, kinetics_model: str = "legacy") -> tuple[str, ...]:
     """Return active tracked species keys (never includes passive byproductCarbon)."""
-    if not has_mechanism and gas == "propane":
+    if not has_mechanism and gas == "propane" and kinetics_model == "legacy":
         return _PROPANE_ACTIVE_SPECIES
     return _METHANE_ACTIVE_SPECIES
 
