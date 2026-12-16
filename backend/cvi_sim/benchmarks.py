@@ -14,7 +14,16 @@ from pydantic import BaseModel, Field, model_validator
 from . import li2008
 from .acceptance import fixed_scorecard
 from .boundary_audit import slm_to_actual_volumetric_flow, velocity_to_slm
-from .config import ArrangementObject, Config, InletControlMode, SiteSaturation, SpeciesConvergenceMode
+from .config import (
+    ArrangementObject,
+    Config,
+    FiberOrientation,
+    InletControlMode,
+    KineticsModel,
+    MicrostructureModel,
+    SiteSaturation,
+    SpeciesConvergenceMode,
+)
 from .geometry import CylindricalGrid, build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 from .solver_coupled import run_simulation
 
@@ -510,11 +519,16 @@ class BenchmarkRunRequest(BaseModel):
     speciesMaxIterations: int = Field(default=40, ge=2, le=128)
     speciesRelaxation: float = Field(default=1.0, ge=0.2, le=1.0, allow_inf_nan=False)
     inletControlMode: InletControlMode = "flow"
+    microstructureModel: MicrostructureModel = "legacy"
+    kineticsModel: KineticsModel = "legacy"
+    fiberOrientation: FiberOrientation = "isotropic"
 
     @model_validator(mode="after")
     def validate_species_convergence(self) -> "BenchmarkRunRequest":
         if self.speciesConvergenceMode == "fixed" and self.speciesRelaxation != 1.0:
             raise ValueError("固定迭代模式不支持自定义欠松弛系数，请切换到自适应组分收敛模式")
+        if self.kineticsModel != "legacy" and bool(self.hydrogenSiteSaturation):
+            raise ValueError("M3 动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
         return self
 
 
@@ -614,6 +628,9 @@ def _evaluate_case_row(
     species_max_iterations: int = 40,
     species_relaxation: float = 1.0,
     inlet_control_mode: InletControlMode = "flow",
+    microstructure_model: MicrostructureModel = "legacy",
+    kinetics_model: KineticsModel = "legacy",
+    fiber_orientation: FiberOrientation = "isotropic",
 ) -> dict[str, Any]:
     meta = next(case for case in QUANTITATIVE_BENCHMARKS if case["id"] == case_id)
     config = _benchmark_config(case_id)
@@ -632,6 +649,9 @@ def _evaluate_case_row(
     data["speciesRtol"] = species_rtol
     data["speciesMaxIterations"] = species_max_iterations
     data["speciesRelaxation"] = species_relaxation
+    data["microstructureModel"] = microstructure_model
+    data["kineticsModel"] = kinetics_model
+    data["fiberOrientation"] = fiber_orientation
     config = Config(**data)
     arrangement = _benchmark_arrangement(case_id, config)
     if inlet_control_mode == "velocity":
@@ -758,6 +778,9 @@ def _evaluate_case_worker(payload: CasePayload) -> dict[str, Any]:
         species_max_iterations=req.speciesMaxIterations,
         species_relaxation=req.speciesRelaxation,
         inlet_control_mode=req.inletControlMode,
+        microstructure_model=req.microstructureModel,
+        kinetics_model=req.kineticsModel,
+        fiber_orientation=req.fiberOrientation,
     )
 
 
@@ -834,6 +857,9 @@ def run_li2008_transfer(
     species_max_iterations: int = 40,
     species_relaxation: float = 1.0,
     inlet_control_mode: InletControlMode = "flow",
+    microstructure_model: MicrostructureModel = "legacy",
+    kinetics_model: KineticsModel = "legacy",
+    fiber_orientation: FiberOrientation = "isotropic",
 ) -> dict:
     """Separate forward solves: never feed these errors back into the shared fit."""
     if steps not in (4, 8, 16):
@@ -851,6 +877,9 @@ def run_li2008_transfer(
             "speciesRtol": species_rtol,
             "speciesMaxIterations": species_max_iterations,
             "speciesRelaxation": species_relaxation,
+            "microstructureModel": microstructure_model,
+            "kineticsModel": kinetics_model,
+            "fiberOrientation": fiber_orientation,
         })
         config, objects, mesh = _li2008_reactor(config, boundary)
         if inlet_control_mode == "velocity":
@@ -899,6 +928,9 @@ def run_li2008_transfer(
             "speciesRtol": species_rtol,
             "speciesMaxIterations": species_max_iterations,
             "speciesRelaxation": species_relaxation,
+            "microstructureModel": microstructure_model,
+            "kineticsModel": kinetics_model,
+            "fiberOrientation": fiber_orientation,
             "hydrogenSiteSaturation": site_model, "cases": cases}
 
 
@@ -1060,14 +1092,32 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         ((row.get("prediction") or {}).get("boundaryAudit") or {}).get("controlMode") not in (None, "flow")
         for row in rows
     )
+    is_m3_trial = (
+        req.microstructureModel != "legacy"
+        or req.kineticsModel != "legacy"
+        or req.fiberOrientation != "isotropic"
+    )
     is_trial = (
         bool(req.hydrogenSiteSaturation)
         or req.speciesConvergenceMode != "fixed"
         or req.inletControlMode != "flow"
         or any_velocity_row
+        or is_m3_trial
     )
     score = fixed_scorecard(rows, mean_abs) if fixed_suite else None
-    if req.inletControlMode != "flow" or any_velocity_row:
+    if is_m3_trial:
+        m3_parts: list[str] = []
+        if req.microstructureModel != "legacy":
+            m3_parts.append(f"微结构={req.microstructureModel}")
+        if req.kineticsModel != "legacy":
+            m3_parts.append(f"动力学={req.kineticsModel}")
+        if req.fiberOrientation != "isotropic":
+            m3_parts.append(f"纤维取向={req.fiberOrientation}")
+        interpretation = (
+            f"M3 物理候选试算（{'，'.join(m3_parts)}），不计入固定 CVI-7/1 验收；"
+            "仅在 developmentMetrics 中汇报对照指标。"
+        )
+    elif req.inletControlMode != "flow" or any_velocity_row:
         interpretation = "入口速度控制模式试算，不计入固定 CVI-7/1 验收；请结合边界一致性审计表核查名义面积、通流面积与有效流量。"
     elif req.speciesConvergenceMode == "adaptive":
         if req.hydrogenSiteSaturation == "local":
@@ -1090,7 +1140,10 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         "speciesRtol": req.speciesRtol,
         "speciesMaxIterations": req.speciesMaxIterations,
         "speciesRelaxation": req.speciesRelaxation,
-        # Never publish in-sample, velocity-controlled, or adaptive convergence trials as a nominal CVI-7/1 acceptance score.
+        "microstructureModel": req.microstructureModel,
+        "kineticsModel": req.kineticsModel,
+        "fiberOrientation": req.fiberOrientation,
+        # Never publish in-sample, velocity-controlled, adaptive convergence, or M3 trials as a nominal CVI-7/1 acceptance score.
         "scorecard": None if is_trial else score,
         "developmentMetrics": score["metrics"] if is_trial and score else None,
         "timeScaleStatus": time_scale_status,
@@ -1114,6 +1167,9 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             species_max_iterations=req.speciesMaxIterations,
             species_relaxation=req.speciesRelaxation,
             inlet_control_mode=req.inletControlMode,
+            microstructure_model=req.microstructureModel,
+            kinetics_model=req.kineticsModel,
+            fiber_orientation=req.fiberOrientation,
         ) if req.includeLi2008 else None,
         "interpretation": interpretation,
     }
@@ -1148,12 +1204,17 @@ def run_sealed2mm_ablation(
     species_rtol: float = 1.0e-3,
     species_max_iterations: int = 40,
     species_relaxation: float = 0.7,
+    microstructure_model: MicrostructureModel = "legacy",
+    kinetics_model: KineticsModel = "legacy",
+    fiber_orientation: FiberOrientation = "isotropic",
 ) -> dict[str, Any]:
     """Execute the M2 single-variable sealed-2mm ablation matrix (A0–A6 + H0) on fixed M1 adaptive settings."""
     selected_ids = list(case_ids) if case_ids is not None else list(SEALED2MM_ABLATION_SPECS.keys())
     unknown = [cid for cid in selected_ids if cid not in SEALED2MM_ABLATION_SPECS]
     if unknown:
         raise ValueError("未知 sealed-2mm 消融算例: " + ", ".join(unknown))
+    if kinetics_model != "legacy" and any(bool(sm) for sm in site_models):
+        raise ValueError("M3 动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
 
     t_k_ref = float(li2008.SOURCE["conditions"]["temperatureK"])
     u_ref = float(li2008.SOURCE["conditions"]["inletVelocityMS"])
@@ -1179,6 +1240,9 @@ def run_sealed2mm_ablation(
                     "speciesRtol": species_rtol,
                     "speciesMaxIterations": species_max_iterations,
                     "speciesRelaxation": species_relaxation,
+                    "microstructureModel": microstructure_model,
+                    "kineticsModel": kinetics_model,
+                    "fiberOrientation": fiber_orientation,
                 }
                 if spec.get("proxy"):
                     cfg = Config(**common)
@@ -1254,6 +1318,9 @@ def run_sealed2mm_ablation(
                     "caseId": cid,
                     "label": spec["label"],
                     "siteModel": site_model,
+                    "microstructureModel": microstructure_model,
+                    "kineticsModel": kinetics_model,
+                    "fiberOrientation": fiber_orientation,
                     "fiberVolumeFractionPct": fiber_pct,
                     "gridResolution": spec["grid"],
                     "macroSteps": macro_steps,
@@ -1275,6 +1342,175 @@ def run_sealed2mm_ablation(
             "speciesMaxIterations": species_max_iterations,
             "speciesRelaxation": species_relaxation,
             "macroSteps": macro_steps,
+            "microstructureModel": microstructure_model,
+            "kineticsModel": kinetics_model,
+            "fiberOrientation": fiber_orientation,
         },
         "rows": rows,
+    }
+
+
+M3_ABLATION_PRESETS: dict[str, dict[str, Any]] = {
+    "legacy-baseline": {
+        "label": "Legacy baseline (M0)",
+        "stage": "baseline",
+        "microstructureModel": "legacy",
+        "kineticsModel": "legacy",
+        "fiberOrientation": "isotropic",
+    },
+    "m3a-ts-isotropic": {
+        "label": "Single-hypothesis M3-A1: TS-Bosanquet + TR (3D isotropic)",
+        "stage": "single-hypothesis",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "legacy",
+        "fiberOrientation": "isotropic",
+    },
+    "m3a-ts-cylindrical": {
+        "label": "Single-hypothesis M3-A1: TS-Bosanquet + TR (cylindrical-radial)",
+        "stage": "single-hypothesis",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "legacy",
+        "fiberOrientation": "cylindrical-radial",
+    },
+    "m3a-rikvold-stell": {
+        "label": "Single-hypothesis M3-A3: Rikvold-Stell + TS/TR (cylindrical-radial, experimental)",
+        "stage": "single-hypothesis",
+        "microstructureModel": "rikvold-stell-ts",
+        "kineticsModel": "legacy",
+        "fiberOrientation": "cylindrical-radial",
+    },
+    "m3b-lh-saturated": {
+        "label": "Single-hypothesis M3-B: F1 single-site LH + wall-sat CH4 (legacy micro)",
+        "stage": "single-hypothesis",
+        "microstructureModel": "legacy",
+        "kineticsModel": "m3-lh-saturated",
+        "fiberOrientation": "isotropic",
+    },
+    "m3b-lh-pathway": {
+        "label": "Single-hypothesis M3-B: F4 competitive LH + wall-sat CH4 + GRI 1% C2H4 (legacy micro)",
+        "stage": "single-hypothesis",
+        "microstructureModel": "legacy",
+        "kineticsModel": "m3-lh-pathway",
+        "fiberOrientation": "isotropic",
+    },
+    "m3-staged-f1": {
+        "label": "Staged M3 Tier 1 (F1): TS-Bosanquet (cylindrical-radial) + m3-lh-saturated",
+        "stage": "staged",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "m3-lh-saturated",
+        "fiberOrientation": "cylindrical-radial",
+    },
+    "m3-staged-f4": {
+        "label": "Staged M3 Tier 2 (F4): TS-Bosanquet (cylindrical-radial) + m3-lh-pathway",
+        "stage": "staged",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "m3-lh-pathway",
+        "fiberOrientation": "cylindrical-radial",
+    },
+}
+
+
+def run_m3_ablation(
+    preset_ids: Optional[list[str]] = None,
+    *,
+    case_id: str = "A0",
+    fiber_pcts: tuple[float, ...] = (7.1, 14.2),
+    macro_steps: int = 8,
+    species_convergence_mode: SpeciesConvergenceMode = "adaptive",
+    species_rtol: float = 1.0e-3,
+    species_max_iterations: int = 40,
+    species_relaxation: float = 0.7,
+) -> dict[str, Any]:
+    """Run reproducible single-hypothesis and staged M3 ablations on Li 2008 (7.1%, 14.2%, 30 h, 90 h).
+
+    Returns curve/profile RMSE, maxAbs, Δ30/Δ90 top-minus-bottom contrasts, and full pointwise residuals.
+    """
+    if macro_steps not in (4, 8, 16):
+        raise ValueError("Li 2008 M3 消融需要 macro_steps 为 4、8 或 16 以在 30 h 与 90 h 精确保存截面")
+    selected_ids = list(preset_ids) if preset_ids is not None else list(M3_ABLATION_PRESETS.keys())
+    unknown = [pid for pid in selected_ids if pid not in M3_ABLATION_PRESETS]
+    if unknown:
+        raise ValueError("未知 M3 消融预设: " + ", ".join(unknown))
+
+    results: list[dict[str, Any]] = []
+    for pid in selected_ids:
+        preset = M3_ABLATION_PRESETS[pid]
+        ablation = run_sealed2mm_ablation(
+            [case_id],
+            site_models=(False,),
+            fiber_pcts=fiber_pcts,
+            macro_steps=macro_steps,
+            species_convergence_mode=species_convergence_mode,
+            species_rtol=species_rtol,
+            species_max_iterations=species_max_iterations,
+            species_relaxation=species_relaxation,
+            microstructure_model=preset["microstructureModel"],
+            kinetics_model=preset["kineticsModel"],
+            fiber_orientation=preset["fiberOrientation"],
+        )
+        rows = ablation["rows"]
+        row_71 = next((r for r in rows if math.isclose(r["fiberVolumeFractionPct"], 7.1)), None)
+        row_142 = next((r for r in rows if math.isclose(r["fiberVolumeFractionPct"], 14.2)), None)
+
+        li_71 = row_71["li2008"] if row_71 and row_71.get("li2008") else None
+        li_142 = row_142["li2008"] if row_142 and row_142.get("li2008") else None
+        prof_30 = next((p for p in (li_71["profiles"] if li_71 else []) if p["timeHours"] == 30), None)
+        prof_90 = next((p for p in (li_71["profiles"] if li_71 else []) if p["timeHours"] == 90), None)
+
+        carbon_imbs = [
+            float(r["numericalAudit"]["carbonImbalancePct"])
+            for r in rows
+            if r["numericalAudit"].get("carbonImbalancePct") is not None
+        ]
+        failed_steps = sum(int(r["numericalAudit"]["speciesConvergence"]["failedSteps"]) for r in rows)
+        max_iters = max((int(r["numericalAudit"]["speciesConvergence"]["maxIterations"]) for r in rows), default=0)
+
+        results.append({
+            "presetId": pid,
+            "label": preset["label"],
+            "stage": preset["stage"],
+            "caseId": case_id,
+            "microstructureModel": preset["microstructureModel"],
+            "kineticsModel": preset["kineticsModel"],
+            "fiberOrientation": preset["fiberOrientation"],
+            "metrics": {
+                "vf071CurveRmseGcm3": float(li_71["curve"]["rmseGcm3"]) if li_71 else None,
+                "vf071CurveMaxAbsGcm3": float(li_71["curve"]["maxAbsErrorGcm3"]) if li_71 else None,
+                "vf142CurveRmseGcm3": float(li_142["curve"]["rmseGcm3"]) if li_142 else None,
+                "vf142CurveMaxAbsGcm3": float(li_142["curve"]["maxAbsErrorGcm3"]) if li_142 else None,
+                "profile30hRmseGcm3": float(prof_30["rmseGcm3"]) if prof_30 else None,
+                "profile30hMaxAbsGcm3": float(prof_30["maxAbsErrorGcm3"]) if prof_30 else None,
+                "delta30hPredictedGcm3": float(prof_30["topMinusBottom"]["predictedGcm3"]) if prof_30 else None,
+                "delta30hTargetGcm3": float(prof_30["topMinusBottom"]["targetGcm3"]) if prof_30 else None,
+                "delta30hErrorGcm3": float(prof_30["topMinusBottom"]["errorGcm3"]) if prof_30 else None,
+                "profile90hRmseGcm3": float(prof_90["rmseGcm3"]) if prof_90 else None,
+                "profile90hMaxAbsGcm3": float(prof_90["maxAbsErrorGcm3"]) if prof_90 else None,
+                "delta90hPredictedGcm3": float(prof_90["topMinusBottom"]["predictedGcm3"]) if prof_90 else None,
+                "delta90hTargetGcm3": float(prof_90["topMinusBottom"]["targetGcm3"]) if prof_90 else None,
+                "delta90hErrorGcm3": float(prof_90["topMinusBottom"]["errorGcm3"]) if prof_90 else None,
+                "maxCarbonImbalancePct": max(carbon_imbs) if carbon_imbs else None,
+                "failedSteps": failed_steps,
+                "maxIterations": max_iters,
+            },
+            "pointwiseResiduals": {
+                "vf071Curve": li_71["curve"]["points"] if li_71 else [],
+                "vf142Curve": li_142["curve"]["points"] if li_142 else [],
+                "profile30h": prof_30["points"] if prof_30 else [],
+                "profile90h": prof_90["points"] if prof_90 else [],
+            },
+            "rows": rows,
+        })
+
+    return {
+        "protocol": "M3-microstructure-kinetics-ablation",
+        "caseId": case_id,
+        "fiberPcts": list(fiber_pcts),
+        "solver": {
+            "speciesConvergenceMode": species_convergence_mode,
+            "speciesRtol": species_rtol,
+            "speciesMaxIterations": species_max_iterations,
+            "speciesRelaxation": species_relaxation,
+            "macroSteps": macro_steps,
+        },
+        "results": results,
     }

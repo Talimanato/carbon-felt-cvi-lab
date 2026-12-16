@@ -424,6 +424,18 @@ def simulation_validation_metadata(config: Config, final_porosity_pct: Optional[
         window_issues.append("氢气双位点模型使用 Li 径向数据开发，不是独立验证；入口 H₂/CH₄ 超过 0.5 时位点比例不再增加。")
     elif config.textureDensityCoupling:
         window_issues.append("局部织构与热解碳密度的关系需独立测量。")
+    if config.microstructureModel == "ts-bosanquet":
+        window_issues.append("已启用 M3 试算微结构模型 (ts-bosanquet)：采用 Tomadakis–Sotirchos (1993) / Vignoles (2007) Table I 分离 (τ_b, τ_K) Bosanquet 扩散与 Tomadakis–Robertson (2005) 渗透率，不计入固定 CVI-7/1 验收。")
+    elif config.microstructureModel == "rikvold-stell-ts":
+        window_issues.append("已启用实验性 M3 微结构模型 (rikvold-stell-ts)：采用 Rikvold–Stell (1985) / Coindreau–Vignoles (2005) 解析比表面积与 TS/TR 输运；在 ε ∈ [0.06, ε_p] 逾渗断连带可能出现滞留 H₂ 过压，且 4 宏步等粗时间步下存在累计碳漂移风险，不计入固定 CVI-7/1 验收。")
+    if config.microstructureModel != "legacy" and config.fiberOrientation != "isotropic":
+        window_issues.append(f"M3 微结构已启用定向纤维取向张量 ({config.fiberOrientation})，需结合预制体铺层/缠绕结构独立校核。")
+    if config.kineticsModel == "m3-lh-saturated":
+        window_issues.append("已启用 M3 试算动力学模型 (m3-lh-saturated / F1)：采用单活性位点 Langmuir–Hinshelwood 氢抑制 (K_H2=4.0 m³/mol) 与壁面饱和 CH₄ 活化 (S_sat=2.5×10⁴ m⁻¹)，不计入固定 CVI-7/1 验收。")
+    elif config.kineticsModel == "m3-lh-pathway":
+        window_issues.append("已启用 M3 试算动力学模型 (m3-lh-pathway / F4)：采用竞争单活性位点 LH 抑制 (K_H2=3.8, K_HC=2.5 m³/mol)、壁面饱和 CH₄ 活化 (S_sat=1.8×10⁴ m⁻¹) 与 Cantera GRI-3.0 1% C₂H₄ (0.2 s, y_C2H2=1.0) 碳氢守恒路径，不计入固定 CVI-7/1 验收。")
+    if config.kineticsModel != "legacy" and config.textureDensityCoupling:
+        window_issues.append("已显式叠加 M3 动力学与织构-密度耦合（非默认组合，仅用于探索性试算；现有织构关系在纯 CH₄ 工况下会低估热解碳密度）。")
     if config.mechanismYaml:
         window_issues.append("导入机理改变了均相反应，现有文献标定窗口需要重新验证。")
     if any(factor != 1.0 for factor in (config.permeabilityRadial, config.permeabilityAxial, config.diffusivityRadial, config.diffusivityAxial)):

@@ -230,6 +230,9 @@ class SimulationRuntime:
             "kineticScaleModelVersion": config.kineticScaleModelVersion,
             "speciesConvergenceMode": config.speciesConvergenceMode,
             "inletControlMode": config.inletControlMode,
+            "microstructureModel": config.microstructureModel,
+            "kineticsModel": config.kineticsModel,
+            "fiberOrientation": config.fiberOrientation,
         }
         self.cache.put(key, result)
         elapsed_ms = float(result.get("elapsedMs") or 0.0)

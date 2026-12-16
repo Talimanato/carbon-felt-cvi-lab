@@ -1024,8 +1024,12 @@ def run_simulation(
         p_pa = active.pressure * 1000.0
         dt_macro_s = (stage.end - stage.start) * 3600.0
         gas_props = mixture_gas_properties(T_k, p_pa, active.gas, active.carrier, active.fraction)
-        micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas,
-                                    config.fiberRadiusUm * 1.0e-6, config.poreDiameterLogStd)
+        micro = felt_microstructure(
+            eps, eps0, T_k, gas_props, config.gas,
+            config.fiberRadiusUm * 1.0e-6, config.poreDiameterLogStd,
+            model=config.microstructureModel,
+            fiber_orientation=config.fiberOrientation,
+        )
         if step_idx == 0:
             k0_list = micro.kappa[porous_mask]
             kappa0_val = float(np.mean(k0_list)) if k0_list.size else 1.0
@@ -1045,6 +1049,8 @@ def run_simulation(
                     active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
                     max_iters=4 if flow_prev is None else 2,
                     effective_flow_slm=effective_flow_slm,
+                    kappa_radial=micro.kappa_radial,
+                    kappa_axial=micro.kappa_axial,
                 )
                 if isothermal_grid is not None:
                     # Fixed hot inlet as well as hot zone. Flow, species and
@@ -1066,6 +1072,9 @@ def run_simulation(
                     active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
                     max_iters=22 if flow_prev is None else 14,
                     effective_flow_slm=effective_flow_slm,
+                    kappa_radial=micro.kappa_radial,
+                    kappa_axial=micro.kappa_axial,
+                    kappa_theta=micro.kappa_theta,
                 )
                 therm_res = solve_thermal_3d(
                     active, grid, gas_props, micro.k_eff, flow_res.ux, flow_res.uy, flow_res.uz,
@@ -1074,8 +1083,12 @@ def run_simulation(
             flow_prev = flow_res
             T_k = therm_res.temperature_k
             gas_props = mixture_gas_properties(T_k, p_pa, active.gas, active.carrier, active.fraction)
-            micro = felt_microstructure(eps, eps0, T_k, gas_props, config.gas,
-                                        config.fiberRadiusUm * 1.0e-6, config.poreDiameterLogStd)
+            micro = felt_microstructure(
+                eps, eps0, T_k, gas_props, config.gas,
+                config.fiberRadiusUm * 1.0e-6, config.poreDiameterLogStd,
+                model=config.microstructureModel,
+                fiber_orientation=config.fiberOrientation,
+            )
 
         assert em_res is not None and therm_res is not None
         _check_cancel()
@@ -1265,7 +1278,10 @@ def run_simulation(
 
             # Re-evaluate the same literature-derived surface-area curve used by the
             # species solve as porosity drops during the macro step.
-            _, s_v_curve = felt_surface_area(eps, eps0, config.fiberRadiusUm * 1.0e-6)
+            _, s_v_curve = felt_surface_area(
+                eps, eps0, config.fiberRadiusUm * 1.0e-6,
+                model=config.microstructureModel,
+            )
             s_v_sub = np.where(porous_mask, s_v_curve, 0.0)
             r_c_sub = r_c_base * (s_v_sub / s_v_base)
 
@@ -1319,8 +1335,12 @@ def run_simulation(
             sub_supplied.append(cumulative_supplied_g)
             sub_consumed.append(cumulative_deposited_g)
 
-            micro_sub = felt_microstructure(eps, eps0, T_k, gas_props, config.gas,
-                                            config.fiberRadiusUm * 1.0e-6, config.poreDiameterLogStd)
+            micro_sub = felt_microstructure(
+                eps, eps0, T_k, gas_props, config.gas,
+                config.fiberRadiusUm * 1.0e-6, config.poreDiameterLogStd,
+                model=config.microstructureModel,
+                fiber_orientation=config.fiberOrientation,
+            )
             record_frame_diagnostics(rho_g_sub, temp_c_now, micro_sub.kappa, stage_species.carbon_efficiency)
             if stage.target_mean_density is not None and mean_d >= stage.target_mean_density:
                 stage_operations.append({"timeHours": round(sub_t, 3), "flipped": False, "stripDepthMm": 0.0, "removedG": 0.0, "targetStop": True})

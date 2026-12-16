@@ -235,6 +235,10 @@ def generate_openfoam_case(
     case_dir: Path,
 ) -> dict[str, Any]:
     """Generate a complete, runnable OpenFOAM v2406 + Cantera CVI case directory."""
+    if config.microstructureModel != "legacy" or config.kineticsModel != "legacy":
+        raise ValueError(
+            "OpenFOAM 算例导出与求解暂不支持 M3 微结构或动力学候选模型，请先切回 legacy 模型"
+        )
     arr = arrangement if arrangement is not None else generate_arrangement(config)
     case_dir.mkdir(parents=True, exist_ok=True)
     for sub in ("0", "constant", "constant/triSurface", "system"):

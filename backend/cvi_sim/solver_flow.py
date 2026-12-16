@@ -90,6 +90,18 @@ def _darcy_drag(region: np.ndarray, porous_frac: np.ndarray, solid_frac: np.ndar
     return drag
 
 
+def _cylindrical_projection_weights_3d(grid: CartesianGrid3D) -> tuple[np.ndarray, np.ndarray]:
+    """Return (cos^2(theta), sin^2(theta)) of shape (nz, 1, nx) for 3D cylindrical-radial projection."""
+    x2 = (grid.x_centers ** 2)[None, None, :]
+    z2 = (grid.z_centers ** 2)[:, None, None]
+    r2 = x2 + z2
+    positive = r2 > 1.0e-24
+    r2_safe = np.where(positive, r2, 1.0)
+    cos2 = np.where(positive, x2 / r2_safe, 0.5)
+    sin2 = np.where(positive, z2 / r2_safe, 0.5)
+    return cos2, sin2
+
+
 def solve_flow_2d(
     config: Config,
     grid: CylindricalGrid,
@@ -99,6 +111,8 @@ def solve_flow_2d(
     initial_guess: Optional[FlowResult2D] = None,
     max_iters: int = 6,
     effective_flow_slm: Optional[float] = None,
+    kappa_radial: Optional[np.ndarray] = None,
+    kappa_axial: Optional[np.ndarray] = None,
 ) -> FlowResult2D:
     """Solve axisymmetric Navier-Stokes + Darcy-Brinkman + Boussinesq on a staggered MAC grid via Oseen-Picard."""
     if not np.any(grid.inlet_mask) or grid.inlet_area <= 0.0:
@@ -109,8 +123,10 @@ def solve_flow_2d(
     rho = gas.rho
     mu = gas.mu
     opaque = _opaque_mask(grid.region)
-    drag_horizontal = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityRadial)
-    drag_axial = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityAxial)
+    k_rad = kappa_felt if kappa_radial is None else kappa_radial
+    k_ax = kappa_felt if kappa_axial is None else kappa_axial
+    drag_horizontal = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, k_rad * config.permeabilityRadial)
+    drag_axial = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, k_ax * config.permeabilityAxial)
 
     inlet_row = 0 if config.route == "bottom" else ny - 1
     inlet_r_mask = grid.inlet_mask[inlet_row, :]
@@ -494,6 +510,9 @@ def solve_flow_3d(
     initial_guess: Optional[FlowResult3D] = None,
     max_iters: int = 24,
     effective_flow_slm: Optional[float] = None,
+    kappa_radial: Optional[np.ndarray] = None,
+    kappa_axial: Optional[np.ndarray] = None,
+    kappa_theta: Optional[np.ndarray] = None,
 ) -> FlowResult3D:
     """Solve 3D Navier-Stokes + Darcy-Brinkman + Boussinesq on a staggered MAC grid via SIMPLE."""
     if not np.any(grid.inlet_mask) or grid.inlet_area <= 0.0:
@@ -505,8 +524,18 @@ def solve_flow_3d(
     rho = gas.rho
     mu = gas.mu
     opaque = _opaque_mask(grid.region)
-    drag_horizontal = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityRadial)
-    drag_axial = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, kappa_felt * config.permeabilityAxial)
+    k_rad = kappa_felt if kappa_radial is None else kappa_radial
+    k_ax = kappa_felt if kappa_axial is None else kappa_axial
+    drag_axial = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, k_ax * config.permeabilityAxial)
+    if kappa_theta is not None and kappa_theta is not k_rad:
+        cos2, sin2 = _cylindrical_projection_weights_3d(grid)
+        k_x = (k_rad * cos2 + kappa_theta * sin2) * config.permeabilityRadial
+        k_z = (k_rad * sin2 + kappa_theta * cos2) * config.permeabilityRadial
+        drag_x_cell = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, k_x)
+        drag_z_cell = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, k_z)
+    else:
+        drag_x_cell = _darcy_drag(grid.region, grid.porous_frac, grid.solid_frac, mu, k_rad * config.permeabilityRadial)
+        drag_z_cell = drag_x_cell
 
     rho_in_vals = rho[grid.inlet_mask]
     rho_in_mean = float(np.mean(rho_in_vals))
@@ -543,9 +572,9 @@ def solve_flow_3d(
     mu_y = 2.0 * mu[:, :-1, :] * mu[:, 1:, :] / np.maximum(mu[:, :-1, :] + mu[:, 1:, :], 1.0e-18)
     mu_z = 2.0 * mu[:-1, :, :] * mu[1:, :, :] / np.maximum(mu[:-1, :, :] + mu[1:, :, :], 1.0e-18)
 
-    drag_x = 0.5 * (drag_horizontal[:, :, :-1] + drag_horizontal[:, :, 1:])
+    drag_x = 0.5 * (drag_x_cell[:, :, :-1] + drag_x_cell[:, :, 1:])
     drag_y = 0.5 * (drag_axial[:, :-1, :] + drag_axial[:, 1:, :])
-    drag_z = 0.5 * (drag_horizontal[:-1, :, :] + drag_horizontal[1:, :, :])
+    drag_z = 0.5 * (drag_z_cell[:-1, :, :] + drag_z_cell[1:, :, :])
 
     rho_ref = float(np.mean(rho[~opaque])) if np.any(~opaque) else 0.03
     f_buoy_y = (rho_ref - rho) * config.gravity

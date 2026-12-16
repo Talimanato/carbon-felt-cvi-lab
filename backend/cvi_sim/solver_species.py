@@ -31,6 +31,12 @@ from .geometry import (
     CylindricalGrid,
 )
 from .materials import R_GAS, FeltMicrostructure, GasMixtureFields
+from .m3_kinetics import (
+    gri_1pct_c2h4_rate,
+    m3_lh_site_fraction,
+    m3_wall_saturated_ch4_rate,
+    uses_m3_c2h4_pathway,
+)
 from .diagnostics import relative_residual
 from .mechanism import GasMechanism
 from .p0_physics import norinaga_c2h2_aromatization_rate
@@ -83,9 +89,11 @@ def _byproduct_carbon(config, mechanism, kin, void, c2, solve, volume, outlet):
     these products. Use ethylene mobility and no deposition or feedback.
     Never infer the source from a global inlet/outlet discrepancy.
     """
-    if mechanism is not None or config.gas != "methane":
+    if mechanism is not None or config.gas != "methane" or uses_m3_c2h4_pathway(config.kineticsModel):
         return 0.0, 0.0
     source = 2.0 * (1.0 - kin["y_c2h2"]) * void * kin["k_g2"] * c2
+    if not np.any(source):
+        return 0.0, 0.0
     zeros = np.zeros_like(source)
     tracer = solve(5, source, zeros, 0.0, zeros)
     return float(np.sum(source * volume)), float(np.sum(tracer * outlet))
@@ -131,17 +139,85 @@ def _species_effective_diff(
     return np.maximum(d, 1.0e-12)
 
 
+def _cylindrical_projection_weights_3d(grid: CartesianGrid3D) -> tuple[np.ndarray, np.ndarray]:
+    """Return (cos^2(theta), sin^2(theta)) of shape (nz, 1, nx) for 3D cylindrical-radial projection."""
+    x2 = (grid.x_centers ** 2)[None, None, :]
+    z2 = (grid.z_centers ** 2)[:, None, None]
+    r2 = x2 + z2
+    positive = r2 > 1.0e-24
+    r2_safe = np.where(positive, r2, 1.0)
+    cos2 = np.where(positive, x2 / r2_safe, 0.5)
+    sin2 = np.where(positive, z2 / r2_safe, 0.5)
+    return cos2, sin2
+
+
 def _directional_diffusion(config, grid, gas, micro):
-    def fields(multiplier):
+    if micro.d_eff_radial is None and micro.d_eff_axial is None:
+        def fields(multiplier):
+            diffusion = [
+                _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], multiplier * micro.d_eff[i])
+                for i in range(5)
+            ]
+            return [*diffusion, diffusion[1]]
+
+        horizontal = fields(config.diffusivityRadial)
+        axial = horizontal if config.diffusivityAxial == config.diffusivityRadial else fields(config.diffusivityAxial)
+        return horizontal, axial
+
+    d_rad_src = micro.d_eff_radial if micro.d_eff_radial is not None else micro.d_eff
+    d_ax_src = micro.d_eff_axial if micro.d_eff_axial is not None else micro.d_eff
+
+    def fields_from(src, multiplier):
         diffusion = [
-            _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], multiplier * micro.d_eff[i])
+            _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], multiplier * src[i])
             for i in range(5)
         ]
         return [*diffusion, diffusion[1]]
 
-    horizontal = fields(config.diffusivityRadial)
-    axial = horizontal if config.diffusivityAxial == config.diffusivityRadial else fields(config.diffusivityAxial)
+    horizontal = fields_from(d_rad_src, config.diffusivityRadial)
+    if d_ax_src is d_rad_src and config.diffusivityAxial == config.diffusivityRadial:
+        axial = horizontal
+    else:
+        axial = fields_from(d_ax_src, config.diffusivityAxial)
     return horizontal, axial
+
+
+def _directional_diffusion_3d(config, grid: CartesianGrid3D, gas, micro):
+    if micro.d_eff_radial is None and micro.d_eff_axial is None and micro.d_eff_theta is None:
+        horizontal, axial = _directional_diffusion(config, grid, gas, micro)
+        return horizontal, axial, horizontal
+
+    d_rad_src = micro.d_eff_radial if micro.d_eff_radial is not None else micro.d_eff
+    d_ax_src = micro.d_eff_axial if micro.d_eff_axial is not None else micro.d_eff
+    d_th_src = micro.d_eff_theta if micro.d_eff_theta is not None else d_rad_src
+
+    def fields_from(src, multiplier):
+        diffusion = [
+            _species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], multiplier * src[i])
+            for i in range(5)
+        ]
+        return [*diffusion, diffusion[1]]
+
+    if d_th_src is d_rad_src:
+        diff_x = fields_from(d_rad_src, config.diffusivityRadial)
+        diff_z = diff_x
+    else:
+        cos2, sin2 = _cylindrical_projection_weights_3d(grid)
+        dx_list = []
+        dz_list = []
+        for i in range(5):
+            dr_i = config.diffusivityRadial * d_rad_src[i]
+            dt_i = config.diffusivityRadial * d_th_src[i]
+            dx_list.append(_species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], dr_i * cos2 + dt_i * sin2))
+            dz_list.append(_species_effective_diff(grid.region, grid.porous_frac, gas.d_mol[i], dr_i * sin2 + dt_i * cos2))
+        diff_x = [*dx_list, dx_list[1]]
+        diff_z = [*dz_list, dz_list[1]]
+
+    if d_ax_src is d_rad_src and d_th_src is d_rad_src and config.diffusivityAxial == config.diffusivityRadial:
+        diff_y = diff_x
+    else:
+        diff_y = fields_from(d_ax_src, config.diffusivityAxial)
+    return diff_x, diff_y, diff_z
 
 
 def _face_diffusion(left: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -155,10 +231,6 @@ def _face_diffusion(left: np.ndarray, right: np.ndarray) -> np.ndarray:
 NORINAGA_C2H4_T_K = np.array([1073.0, 1173.0, 1273.0, 1343.0, 1423.0, 1523.0])
 NORINAGA_C2H4_K_S = np.array([4.47018857e-4, 6.87950216e-3, 6.79969580e-2, 2.71559616e-1, 1.09763954, 4.97189219])
 NORINAGA_C2H2_YIELD = np.array([0.50044347, 0.60540253, 0.67440441, 0.70688645, 0.73254237, 0.75215754])
-# Apparent first-order disappearance of C2H2 at x=0.01 in methane, same mechanism.
-# The concentration-dependent part is linearized during Picard iteration.
-NORINAGA_C2H2_K01_S = np.array([1.75797333e-2, 7.53867902e-2, 2.58067157e-1, 5.48866119e-1, 1.19030554, 2.80633448])
-NORINAGA_C2H2_INIT_FRAC = np.array([0.26391111, 0.28376593, 0.30211757, 0.31423250, 0.32747249, 0.34327478])
 
 # Apparent pure-methane disappearance rates [1/s] over the industrially relevant
 # first 0.5 s, computed batchwise with the open GRI-Mech 3.0 gas-phase mechanism.
@@ -275,14 +347,19 @@ def _reaction_rates(
         k_g1 = _gri_methane_initiation_rate(T, config.pressure)
         if porous_mask is not None:
             activation_scale = float(np.clip(getattr(config, "methaneActivationScale", 1.0), 0.0, 10.0))
-            # Normalize the surface-assisted velocity at Tang's 1343 K condition and
-            # give it a methane C-H activation-scale temperature dependence. Without
-            # this strong temperature sensitivity the same coefficient cannot span the
-            # 1343 K Tang and 1368 K Li validations.
-            v_act = METHANE_SURFACE_ACTIVATION_VELOCITY_1343 * np.exp(
-                METHANE_SURFACE_ACTIVATION_EA / R_GAS * (1.0 / 1343.0 - 1.0 / T)
-            )
-            k_g1_surface = activation_scale * v_act * micro.s_v * porous_mask
+            if config.kineticsModel != "legacy":
+                k_g1_surface = m3_wall_saturated_ch4_rate(
+                    config.kineticsModel, T, micro.s_v, porous_mask, activation_scale=activation_scale,
+                )
+            else:
+                # Normalize the surface-assisted velocity at Tang's 1343 K condition and
+                # give it a methane C-H activation-scale temperature dependence. Without
+                # this strong temperature sensitivity the same coefficient cannot span the
+                # 1343 K Tang and 1368 K Li validations.
+                v_act = METHANE_SURFACE_ACTIVATION_VELOCITY_1343 * np.exp(
+                    METHANE_SURFACE_ACTIVATION_EA / R_GAS * (1.0 / 1343.0 - 1.0 / T)
+                )
+                k_g1_surface = activation_scale * v_act * micro.s_v * porous_mask
         else:
             k_g1_surface = np.zeros_like(T)
         n_c1 = 1.0
@@ -291,7 +368,10 @@ def _reaction_rates(
         nu_h2_surf1 = 2.0
 
     if config.gas == "methane":
-        k_g2 = _norinaga_c2h4_rate(T, config.pressure)
+        if uses_m3_c2h4_pathway(config.kineticsModel):
+            k_g2 = gri_1pct_c2h4_rate(T, config.pressure)
+        else:
+            k_g2 = _norinaga_c2h4_rate(T, config.pressure)
     else:
         k_g2 = 9.7e5 * np.exp(-175000.0 / rt)
 
@@ -313,7 +393,10 @@ def _reaction_rates(
     k_s5 = kinetic_scale * 1.35e1 * np.exp(-126000.0 * ea_scale / rt)   # C2H2
     k_s3 = kinetic_scale * 4.71e5 * np.exp(-217000.0 * ea_scale / rt)   # C6H6/PAH surrogate
 
-    y_c2h2 = _norinaga_c2h2_yield(T) if config.gas == "methane" else np.ones_like(T) * 0.65
+    if config.gas == "methane":
+        y_c2h2 = np.ones_like(T) if uses_m3_c2h4_pathway(config.kineticsModel) else _norinaga_c2h2_yield(T)
+    else:
+        y_c2h2 = np.ones_like(T) * 0.65
 
     k_h2_ads = 1.6 * np.exp(15000.0 / rt)
     i_h2o = 1.0 / (1.0 + config.humidityPpm / 600.0)
@@ -437,15 +520,19 @@ def _surface_terms(
     concentration is moderate.
     """
     h_scale = float(np.clip(config.hydrogenInhibitionScale, 0.1, 10.0))
-    if config.gas == "methane":
-        i1 = _ratio_inhibition(c4, c1, 2.094 * h_scale)
+    if config.gas == "methane" and config.kineticsModel != "legacy":
+        theta = m3_lh_site_fraction(config.kineticsModel, c2, c4, c5, hydrogen_inhibition_scale=h_scale)
+        i1 = i2 = i5 = i3 = theta
     else:
-        # Propane does not yet have a validated ratio-inhibition constant in this
-        # reduced network; retain the former absolute-H2 engineering inhibition.
-        i1 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
-    i2 = _ethylene_factor(config, c2, c4, kin["saturation_scale"])
-    i5 = _ratio_inhibition(c4, c5, 3.269 * h_scale)
-    i3 = _ratio_inhibition(c4, c3, 0.5887 * h_scale)
+        if config.gas == "methane":
+            i1 = _ratio_inhibition(c4, c1, 2.094 * h_scale)
+        else:
+            # Propane does not yet have a validated ratio-inhibition constant in this
+            # reduced network; retain the former absolute-H2 engineering inhibition.
+            i1 = 1.0 / (1.0 + kin["k_h2_ads"] * c4)
+        i2 = _ethylene_factor(config, c2, c4, kin["saturation_scale"])
+        i5 = _ratio_inhibition(c4, c5, 3.269 * h_scale)
+        i3 = _ratio_inhibition(c4, c3, 0.5887 * h_scale)
 
     def branch(k_s: np.ndarray, inhib: np.ndarray, d_eff: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         k_app = micro.s_v * inhib * kin["i_h2o"] * kin["f_ecvi"] * k_s
@@ -453,10 +540,11 @@ def _surface_terms(
         base = p_porous * inhib
         return base * eta, eta, base
 
-    surf1, eta1, base1 = branch(kin["k_s1"], i1, micro.d_eff[0])
-    surf2, eta2, base2 = branch(kin["k_s2"], i2, micro.d_eff[1])
-    surf5, eta5, base5 = branch(kin["k_s5"], i5, micro.d_eff[4])
-    surf3, eta3, base3 = branch(kin["k_s3"], i3, micro.d_eff[2])
+    d_eff_subgrid = micro.d_eff_radial if micro.d_eff_radial is not None else micro.d_eff
+    surf1, eta1, base1 = branch(kin["k_s1"], i1, d_eff_subgrid[0])
+    surf2, eta2, base2 = branch(kin["k_s2"], i2, d_eff_subgrid[1])
+    surf5, eta5, base5 = branch(kin["k_s5"], i5, d_eff_subgrid[4])
+    surf3, eta3, base3 = branch(kin["k_s3"], i3, d_eff_subgrid[2])
     return {
         "surf1": surf1,
         "surf2": surf2,
@@ -1008,7 +1096,7 @@ def solve_species_3d(
         idx[1:, :, :].ravel(), idx[:-1, :, :].ravel(),
     ])
 
-    diffusion_xz, diffusion_y = _directional_diffusion(config, grid, gas, micro)
+    diffusion_x, diffusion_y, diffusion_z = _directional_diffusion_3d(config, grid, gas, micro)
 
     # Same here: prescribed inlet flux belongs to the RHS, not to the
     # concentration-dependent divergence correction.
@@ -1035,10 +1123,10 @@ def solve_species_3d(
             and math.isfinite(c_in_val)
         ):
             return np.full((nz, ny, nx), np.nan, dtype=np.float64)
-        xz, y = diffusion_xz[sp_idx], diffusion_y[sp_idx]
-        dx_f = _face_diffusion(xz[:, :, :-1], xz[:, :, 1:])
-        dy_f = _face_diffusion(y[:, :-1, :], y[:, 1:, :])
-        dz_f = _face_diffusion(xz[:-1, :, :], xz[1:, :, :])
+        dx_field, dy_field, dz_field = diffusion_x[sp_idx], diffusion_y[sp_idx], diffusion_z[sp_idx]
+        dx_f = _face_diffusion(dx_field[:, :, :-1], dx_field[:, :, 1:])
+        dy_f = _face_diffusion(dy_field[:, :-1, :], dy_field[:, 1:, :])
+        dz_f = _face_diffusion(dz_field[:-1, :, :], dz_field[1:, :, :])
 
         diff_x = np.where(fx_o, 0.0, dx_f * ax / grid.dx)
         diff_y = np.where(fy_o, 0.0, dy_f * ay / grid.dy)

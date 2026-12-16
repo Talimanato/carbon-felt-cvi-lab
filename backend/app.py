@@ -909,7 +909,10 @@ def openfoam_status() -> dict[str, Any]:
 @app.post("/api/openfoam/export-case", summary="Export a runnable OpenFOAM v2406 + Cantera case tarball")
 def export_openfoam_case_endpoint(request: Request, req: SimulationRequest) -> Response:
     _require_compute_access(request)
-    payload = create_openfoam_case_archive(req.config, req.arrangement)
+    try:
+        payload = create_openfoam_case_archive(req.config, req.arrangement)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     filename = f"cvi-openfoam-{req.config.layout}-{int(req.config.temperature)}C.tar.gz"
     return Response(
         content=payload,

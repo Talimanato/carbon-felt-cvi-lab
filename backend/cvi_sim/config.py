@@ -15,6 +15,8 @@ SensorLayout = Literal["none", "wall", "load", "distributed", "custom", "points"
 SolverMode = Literal["auto", "axisymmetric", "3d"]
 SolverEngine = Literal["python-fvm", "openfoam-cantera"]
 FiberOrientation = Literal["isotropic", "planar-xy", "axial-y", "cylindrical-radial"]
+MicrostructureModel = Literal["legacy", "ts-bosanquet", "rikvold-stell-ts"]
+KineticsModel = Literal["legacy", "m3-lh-saturated", "m3-lh-pathway"]
 RadiationModel = Literal["auto", "p1", "surface", "fvDOM"]
 TurbulenceModel = Literal["laminar", "kOmegaSST"]
 GridResolution = Literal["fast", "standard", "fine"]
@@ -180,6 +182,8 @@ class Config(BaseModel):
     solverEngine: SolverEngine = "python-fvm"
     radiationModel: RadiationModel = "auto"
     fiberOrientation: FiberOrientation = "isotropic"
+    microstructureModel: MicrostructureModel = "legacy"
+    kineticsModel: KineticsModel = "legacy"
     assemblyParts: list[AssemblyPart] = Field(default_factory=list, max_length=32, repr=False)
     openfoamParallelProcs: int = Field(default=4, ge=1, le=64)
     openfoamMeshTargetCells: int = Field(default=250_000, ge=10_000, le=5_000_000)
@@ -257,6 +261,17 @@ class Config(BaseModel):
             raise ValueError("织构或双位点模型仅支持 Python FVM 双向耦合")
         if self.hydrogenSiteSaturation and (self.textureDensityCoupling or self.gas != "methane" or self.mechanismYaml):
             raise ValueError("氢气双位点模型仅支持内置甲烷机理，不能叠加原织构模型")
+        if self.microstructureModel != "legacy" and (self.solverEngine != "python-fvm" or self.couplingMode != "coupled"):
+            raise ValueError("M3 微结构模型仅支持 Python FVM 双向耦合求解器")
+        if self.kineticsModel != "legacy" and (
+            self.solverEngine != "python-fvm"
+            or self.couplingMode != "coupled"
+            or self.gas != "methane"
+            or bool(self.mechanismYaml)
+        ):
+            raise ValueError("M3 动力学模型仅支持 Python FVM 双向耦合内置甲烷机理")
+        if self.kineticsModel != "legacy" and bool(self.hydrogenSiteSaturation):
+            raise ValueError("M3 动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
         if self.poreDiameterLogStd and (self.couplingMode == "two-scale" or self.solverEngine != "python-fvm"):
             raise ValueError("双孔径扩散仅支持 Python FVM 双向耦合")
         if len({point.label for point in self.sensorPoints}) != len(self.sensorPoints):
@@ -294,7 +309,12 @@ class Config(BaseModel):
             # do not present an old-model inverse fit as calibration of the current
             # split-species methane mechanism.
             self.kineticScaleSource = "manual"
-        if (self.mechanismYaml or self.hydrogenSiteSaturation) and self.kineticScaleSource in ("calibrated", "multi-calibrated"):
+        if (
+            self.mechanismYaml
+            or self.hydrogenSiteSaturation
+            or self.microstructureModel != "legacy"
+            or self.kineticsModel != "legacy"
+        ) and self.kineticScaleSource in ("calibrated", "multi-calibrated"):
             self.kineticScaleSource = "manual"
         if self.initialDensity / self.fiberDensity >= 0.92:
             raise ValueError("初始密度相对纤维骨架密度过高，初始孔隙率必须至少保留 8%")
