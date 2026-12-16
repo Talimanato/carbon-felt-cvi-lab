@@ -62,7 +62,7 @@ export type InletBlockageStatus = 'open' | 'partially-occluded' | 'blocked';
 
 export interface StructuredWarningEntry {
   code: string;
-  params?: Record<string, string | number | string[] | undefined>;
+  params?: Record<string, string | number | string[] | null | undefined>;
 }
 
 export interface BoundaryAudit {

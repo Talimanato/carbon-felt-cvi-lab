@@ -282,9 +282,10 @@ function formatBoundaryWarningEntry(entry: StructuredWarningEntry, fallback?: st
         tangentialPct: formatUnsignedFixed(p.tangentialPct, 1),
       });
     case 'BOUNDARY_B6A_VOL_RELAX': {
-      const stepIndex = Number(p.stepIndex ?? 0);
-      const prefix = Number.isFinite(stepIndex) && stepIndex >= 1
-        ? t('acceptance.boundary.warn.stepPrefix', { stepIndex: Math.trunc(stepIndex) })
+      const hasStep = p.stepIndex !== undefined && p.stepIndex !== null && p.stepIndex !== ''
+        && Number.isFinite(Number(p.stepIndex)) && Number(p.stepIndex) >= 0;
+      const prefix = hasStep
+        ? t('acceptance.boundary.warn.stepPrefix', { stepIndex: Math.trunc(Number(p.stepIndex)) })
         : '';
       return t('acceptance.boundary.warn.BOUNDARY_B6A_VOL_RELAX', {
         prefix,
@@ -1119,8 +1120,8 @@ export function blindCatalogSummary(
       const title = formatBlindField(ds.citation) || formatBlindField(ds.paper) || formatBlindField(ds.title);
       const doi = formatBlindField(ds.doi);
       const labFurnace = [formatBlindField(ds.lab), formatBlindField(ds.furnace)].filter(Boolean).join(' · ');
-      const matSpec = [formatBlindField(ds.substrate) || formatBlindField(ds.material), formatBlindField(ds.specimens)].filter(Boolean).join(' · ');
-      const gasTp = [formatBlindField(ds.precursor) || formatBlindField(ds.gasBasis), formatBlindField(ds.tpHistory)].filter(Boolean).join(' · ');
+      const matSpec = [formatBlindField(ds.material) || formatBlindField(ds.substrate), formatBlindField(ds.specimens)].filter(Boolean).join(' · ');
+      const gasTp = [formatBlindField(ds.gasBasis) || formatBlindField(ds.precursor), formatBlindField(ds.tpHistory)].filter(Boolean).join(' · ');
       const methodParts = [
         formatBlindField(ds.measurementMethod),
         ds.digitizedFlag === true

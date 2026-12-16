@@ -1698,3 +1698,38 @@ test('M5 FurnaceCampaign pre-flight catches case-insensitive runId duplicates, c
   assert.equal(withLocale('zh-CN', () => formatValidationIssues(null)).length, 0);
   assert.equal(withLocale('zh-CN', () => formatSolverWarnings(null)).length, 0);
 });
+
+test('BOUNDARY_B6A_VOL_RELAX preserves step 0 prefix and omits prefix for null/undefined summary; blindCatalogSummary prefers full material/gasBasis', () => {
+  const b6aAudit = sampleBoundaryAudit({
+    warnings: ['stale zh 0', 'stale zh summary', 'stale zh absent'],
+    warningCodes: ['BOUNDARY_B6A_VOL_RELAX', 'BOUNDARY_B6A_VOL_RELAX', 'BOUNDARY_B6A_VOL_RELAX'],
+    warningEntries: [
+      { code: 'BOUNDARY_B6A_VOL_RELAX', params: { stepIndex: 0, diffPct: 0.125 } },
+      { code: 'BOUNDARY_B6A_VOL_RELAX', params: { stepIndex: null, diffPct: -0.064 } },
+      { code: 'BOUNDARY_B6A_VOL_RELAX', params: { diffPct: 0.091 } },
+    ],
+  });
+
+  const enLines = withLocale('en', () => formatBoundaryWarnings(b6aAudit));
+  assert.ok(enLines[0].startsWith('Step 0: ') && enLines[0].includes('+0.125%'));
+  assert.ok(!enLines[1].startsWith('Step ') && enLines[1].includes('-0.064%'));
+  assert.ok(!enLines[2].startsWith('Step ') && enLines[2].includes('+0.091%'));
+  for (const line of enLines) assert.equal(/[\u4e00-\u9fff]/.test(line), false);
+
+  const zhLines = withLocale('zh-CN', () => formatBoundaryWarnings(b6aAudit));
+  assert.ok(zhLines[0].startsWith('第 0 步') && zhLines[0].includes('+0.125%'));
+  assert.ok(!zhLines[1].startsWith('第 ') && zhLines[1].includes('-0.064%'));
+  assert.ok(!zhLines[2].startsWith('第 ') && zhLines[2].includes('+0.091%'));
+
+  // M4 provenance preservation: material/gasBasis preferred over short substrate/precursor slugs
+  const html = withLocale('en', () => blindCatalogSummary([{
+    sourceId: 'jeong2019-kicet',
+    substrate: '2.5d-pan-carbon-felt',
+    material: '2.5D PAN carbon felt (50 mm dia x 10 mm, rho0=0.45 g/cm3)',
+    precursor: 'methane',
+    gasBasis: '300 sccm CH4/H2 (STP)',
+    split: 'blind',
+  }], 'loaded'));
+  assert.ok(html.includes('2.5D PAN carbon felt (50 mm dia x 10 mm, rho0=0.45 g/cm3)'));
+  assert.ok(html.includes('300 sccm CH4/H2 (STP)'));
+});

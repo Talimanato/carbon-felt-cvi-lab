@@ -327,13 +327,6 @@ export class StudiesPanel {
     const hasPropane = selectedDatasets.some(ds => datasetPrecursorGas(ds) === 'propane');
     const onlyPropaneSelected = hasPropane && !hasMethane;
     const mixedGasSelected = hasPropane && hasMethane;
-    if (onlyPropaneSelected) {
-      for (const preset of presets) {
-        if (!isPresetPropaneCompatible(preset)) {
-          this.blindSelectedPresets.delete(preset.id);
-        }
-      }
-    }
     const effectiveSelectedPresets = presets.filter(
       p => this.blindSelectedPresets.has(p.id) && (!onlyPropaneSelected || isPresetPropaneCompatible(p)),
     );

@@ -959,7 +959,8 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     { code: 'BOUNDARY_INLET_OCCLUDED', params: { occludedPct: 35.4, openAreaMm2: 180.25 } },
     { code: 'BOUNDARY_AREA_MISMATCH', params: { openAreaMm2: 240.1, nominalAreaMm2: 263.89, diffPct: -9.0 } },
     { code: 'BOUNDARY_OUTLET_TANGENTIAL', params: { tangentialPct: 18.5 } },
-    { code: 'BOUNDARY_B6A_VOL_RELAX', params: { stepIndex: 0, diffPct: 0.083 } },
+    { code: 'BOUNDARY_B6A_VOL_RELAX', params: { stepIndex: null, diffPct: 0.083 } },
+    { code: 'BOUNDARY_B6A_VOL_RELAX', params: { stepIndex: 0, diffPct: 0.041 } },
     { code: 'BOUNDARY_B6A_VOL_RELAX', params: { stepIndex: 2, diffPct: -0.125 } },
     { code: 'BOUNDARY_INLET_TEMP_NONUNIFORM', params: { minK: 300.0, maxK: 412.5 } },
     { code: 'BOUNDARY_FLOW_MASS_FLUX_ERR', params: { errPct: 0.214 } },
@@ -1052,8 +1053,9 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     const bEn = formatBoundaryWarnings(boundaryAudit);
     assert.equal(bEn.length, allBoundaryEntries.length);
     for (const line of bEn) assertNoCjk(line, 'formatBoundaryWarnings en');
-    assert.ok(bEn[4].includes('+0.083%'));
-    assert.ok(bEn[5].startsWith('Step 2: ') && bEn[5].includes('-0.125%'));
+    assert.ok(!bEn[4].startsWith('Step ') && bEn[4].includes('+0.083%'));
+    assert.ok(bEn[5].startsWith('Step 0: ') && bEn[5].includes('+0.041%'));
+    assert.ok(bEn[6].startsWith('Step 2: ') && bEn[6].includes('-0.125%'));
     assertNoCjk(boundaryAuditSummary(boundaryAudit), 'boundaryAuditSummary en structured');
 
     const accEn = formatValidationAccuracy(validation);
@@ -1084,7 +1086,9 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
 
   withLocale('zh-CN', () => {
     const bZh = formatBoundaryWarnings(boundaryAudit);
-    assert.ok(bZh[5].startsWith('第 2 步') && bZh[5].includes('-0.125%'));
+    assert.ok(!bZh[4].startsWith('第 ') && bZh[4].includes('+0.083%'));
+    assert.ok(bZh[5].startsWith('第 0 步') && bZh[5].includes('+0.041%'));
+    assert.ok(bZh[6].startsWith('第 2 步') && bZh[6].includes('-0.125%'));
     assert.ok(CJK_RE.test(formatValidationAccuracy(validation)));
     assert.equal(formatValidationIssues(validation).length, 27);
     assert.ok(formatSolverWarnings(solverSim)[1].includes('等 5 件'));

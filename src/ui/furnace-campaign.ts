@@ -69,7 +69,6 @@ export class FurnaceCampaign {
     this.rawMessage = '';
     try {
       if (file.size > 4 * 1024 * 1024) {
-        this.messageKey = 'campaign.errSize';
         this.preflight = {
           valid: false,
           blockingErrors: [{ key: 'campaign.errSize' }],
@@ -85,7 +84,6 @@ export class FurnaceCampaign {
       }
     } catch (error) {
       if (error instanceof SyntaxError) {
-        this.messageKey = 'campaign.errJson';
         this.preflight = {
           valid: false,
           blockingErrors: [{ key: 'campaign.errJson' }],

@@ -270,12 +270,14 @@ function renderRunScores(label: string, runs: CampaignRunScore[]): string {
 
 export function renderCampaignFitSummary(fit: CampaignFit): string {
   const audit = fit.intakeAudit ?? null;
+  const auditErrors = audit?.errors ?? [];
+  const auditWarnings = audit?.warnings ?? [];
   const auditHtml = audit
     ? `<div class="campaign-audit-box">
         <strong>${escapeHtml(t('campaign.audit.title'))}</strong>
         <p class="field-hint">${escapeHtml(audit.strictReady ? t('campaign.audit.strictReady') : t('campaign.audit.notStrictReady'))}${audit.isSynthetic ? ` · ${escapeHtml(t('campaign.audit.syntheticTag'))}` : ''}</p>
-        ${audit.errors.length ? `<ul class="form-error">${audit.errors.map(e => `<li>${escapeHtml(e)}</li>`).join('')}</ul>` : ''}
-        ${audit.warnings.length ? `<ul class="audit-warn">${audit.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('')}</ul>` : ''}
+        ${auditErrors.length ? `<ul class="form-error">${auditErrors.map(e => `<li>${escapeHtml(e)}</li>`).join('')}</ul>` : ''}
+        ${auditWarnings.length ? `<ul class="audit-warn">${auditWarnings.map(w => `<li>${escapeHtml(w)}</li>`).join('')}</ul>` : ''}
       </div>`
     : '';
 
