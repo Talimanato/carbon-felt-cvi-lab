@@ -15,6 +15,7 @@ from typing import Any, Literal, Optional
 from pydantic import ValidationError
 
 from .config import Config, layer_count
+from .i18n_backend import localize_error_message
 from .materials import EPS_CLOSED
 
 Locale = Literal["zh-CN", "en"]
@@ -89,7 +90,7 @@ def audit_campaign_intake(
     locale: Locale = "zh-CN",
 ) -> dict[str, Any]:
     """Audit a MultiCalibrationRequest or raw campaign dict for data leakage, bounds, and provenance."""
-    from .calibration import MultiCalibrationRequest
+    from .calibration import CalibrationPoint, MultiCalibrationRequest
 
     error_codes: list[str] = []
     errors: list[str] = []
@@ -97,13 +98,11 @@ def audit_campaign_intake(
     warnings: list[str] = []
 
     def add_error(code: str, **params: Any) -> None:
-        if code not in error_codes:
-            error_codes.append(code)
+        error_codes.append(code)
         errors.append(_format_audit_msg(code, locale, **params))
 
     def add_warning(code: str, **params: Any) -> None:
-        if code not in warning_codes:
-            warning_codes.append(code)
+        warning_codes.append(code)
         warnings.append(_format_audit_msg(code, locale, **params))
 
     raw: Optional[dict[str, Any]] = raw_dict
@@ -117,9 +116,16 @@ def audit_campaign_intake(
             req = MultiCalibrationRequest.model_validate(payload)
         except ValidationError as exc:
             first_msg = str(exc.errors()[0].get("msg", str(exc))) if exc.errors() else str(exc)
+            if locale == "en":
+                first_msg = localize_error_message(first_msg, "en")
             add_error("INTAKE_SCHEMA_INVALID", detail=first_msg)
     else:
-        add_error("INTAKE_SCHEMA_INVALID", detail="Expected JSON object or MultiCalibrationRequest")
+        bad_type_detail = (
+            "Expected JSON object or MultiCalibrationRequest"
+            if locale == "en"
+            else "需要 JSON 对象或 MultiCalibrationRequest"
+        )
+        add_error("INTAKE_SCHEMA_INVALID", detail=bad_type_detail)
 
     # Inspect raw dict (even if schema failed, also surface leakage/implicit-default issues cleanly)
     if raw is not None and isinstance(raw, dict):
@@ -190,6 +196,63 @@ def audit_campaign_intake(
             }
             if train_batches & hold_batches:
                 add_error("INTAKE_BATCH_LEAKAGE", ids=", ".join(sorted(train_batches & hold_batches)))
+
+            # Cross-split identical (config, points, finalLayerDensities) fingerprint detection
+            def _raw_run_fp(r_dict: dict[str, Any]) -> Optional[str]:
+                rcfg = r_dict.get("config")
+                if not isinstance(rcfg, dict):
+                    return None
+                try:
+                    cfg_dump = Config.model_validate(rcfg).model_dump()
+                except Exception:
+                    cfg_dump = dict(rcfg)
+                pts_raw = r_dict.get("points")
+                pts_list: list[dict[str, Any]] = []
+                if isinstance(pts_raw, list):
+                    for pt in pts_raw:
+                        if isinstance(pt, dict):
+                            try:
+                                pts_list.append(CalibrationPoint.model_validate(pt).model_dump())
+                            except Exception:
+                                pts_list.append(dict(pt))
+                fl_raw = r_dict.get("finalLayerDensities")
+                fl_list: list[float] = []
+                if isinstance(fl_raw, list):
+                    try:
+                        fl_list = [float(x) for x in fl_raw]
+                    except Exception:
+                        return None
+                return _run_fingerprint(cfg_dump, pts_list, fl_list)
+
+            train_fps: dict[str, str] = {}
+            for idx, r in enumerate(raw_train_runs):
+                fp = _raw_run_fp(r)
+                if fp is not None:
+                    rid = str(r.get("runId") or ("primary" if idx == 0 else f"train-{idx}"))
+                    train_fps.setdefault(fp, rid)
+            for idx, r in enumerate(raw_holdout_runs):
+                fp = _raw_run_fp(r)
+                if fp is not None and fp in train_fps:
+                    rid = str(r.get("runId") or f"holdout-{idx}")
+                    add_error("INTAKE_DUPLICATE_FINGERPRINT", runs=f"{train_fps[fp]} == {rid}")
+
+            # Cross-split physics consistency check (gas, microstructureModel, kineticsModel)
+            physics_sigs: set[tuple[str, str, str]] = set()
+            for r in all_raw_runs:
+                rcfg = r.get("config")
+                if not isinstance(rcfg, dict):
+                    continue
+                try:
+                    cfg_obj = Config.model_validate(rcfg)
+                    physics_sigs.add((cfg_obj.gas, cfg_obj.microstructureModel, cfg_obj.kineticsModel))
+                except Exception:
+                    physics_sigs.add((
+                        str(rcfg.get("gas") or "methane"),
+                        str(rcfg.get("microstructureModel") or "legacy"),
+                        str(rcfg.get("kineticsModel") or "legacy"),
+                    ))
+            if len(physics_sigs) > 1:
+                add_error("INTAKE_PHYSICS_MISMATCH")
 
             # Upfront bounds & layer count check on raw runs if parseable
             for idx, r in enumerate(all_raw_runs):

@@ -42,7 +42,12 @@ from backend.cvi_sim.blind_validation import (
 )
 from backend.cvi_sim.calibration import MultiCalibrationRequest, fit_multi_parameters
 from backend.cvi_sim.config import ArrangementObject, Config
-from backend.cvi_sim.i18n_backend import localize_error_message, parse_accept_language
+from backend.cvi_sim.i18n_backend import (
+    _localize_job_title_en,
+    localize_error_message,
+    localize_response_payload,
+    parse_accept_language,
+)
 from backend.cvi_sim.intake_audit import audit_campaign_intake
 from backend.cvi_sim.runtime import SimulationCancelledError, make_cache_key
 from backend.cvi_sim.solver_coupled import run_simulation
@@ -524,6 +529,30 @@ def test_m5_backend_i18n_zero_cjk_across_all_endpoints_and_errors():
     assert CJK_RE.search(localize_error_message("Google 授权码交换失败 (HTTP 400)", "en")) is None
     assert CJK_RE.search(localize_error_message("Value error, minScale 必须小于 maxScale", "en")) is None
 
+    # P1-1 regression: staggered-rack job title substring order + legacy static windowIssues fallback
+    staggered_title = _localize_job_title_en("错层料架3层 · 1080°C · 80h")
+    assert CJK_RE.search(staggered_title) is None
+    assert "Staggered Rack" in staggered_title
+    assert staggered_title == "Staggered Rack 3L · 1080°C · 80h"
+    assert _localize_job_title_en("料架3层 · 1080°C · 80h") == "Rack 3L · 1080°C · 80h"
+
+    legacy_val = localize_response_payload(
+        {
+            "validation": {
+                "quantitativeStatus": "uncalibrated-nominal-model",
+                "literatureConfidence": "trend-only",
+                "windowIssues": [
+                    "炉温超出文献案例 1070–1100 °C。",
+                    "总压超出文献案例 20–30 kPa。",
+                    '三维电阻加热自定义装配缺少 role="heater" 加热体，温场未达到工艺设定温度。',
+                ],
+            }
+        },
+        "en",
+    )
+    _assert_no_cjk(legacy_val, context="legacy-static-window-issues-en")
+    assert len(legacy_val["validation"]["windowIssues"]) == 3
+
 
 # ---------------------------------------------------------------------------
 # 4. M5-B Industrial Holdout Intake Hardening & Standalone CLI Verifier
@@ -673,6 +702,61 @@ def test_m5_industrial_intake_hardening_and_cli(tmp_path: Path):
     raw_audit = audit_campaign_intake(bad_raw, raw_dict=bad_raw, locale="en")
     assert "INTAKE_IMPLICIT_DEFAULTS" in raw_audit["warningCodes"]
     assert "INTAKE_NON_STP_FLOW_BASIS" in raw_audit["warningCodes"]
+    assert len(raw_audit["warningCodes"]) == len(raw_audit["warnings"])
+    _assert_no_cjk(raw_audit, context="intake-audit-raw-warnings-en")
+
+    # P1-2 regression: duplicate fingerprint & physics mismatch on invalid JSON with --locale en -> 0 CJK & 1-to-1 codes
+    dup_fp_path = tmp_path / "dup_fp_campaign.json"
+    dup_fp_path.write_text(json.dumps(dup_fp), encoding="utf-8")
+    p_dup_fp = subprocess.run(
+        [sys.executable, "-m", "backend.cvi_sim.intake_audit", str(dup_fp_path), "--locale", "en", "--json"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_dup_fp.returncode == 1
+    rep_dup_fp = json.loads(p_dup_fp.stdout)
+    assert rep_dup_fp["valid"] is False
+    assert "INTAKE_DUPLICATE_FINGERPRINT" in rep_dup_fp["errorCodes"]
+    assert len(rep_dup_fp["errorCodes"]) == len(rep_dup_fp["errors"])
+    assert len(rep_dup_fp["warningCodes"]) == len(rep_dup_fp["warnings"])
+    _assert_no_cjk(rep_dup_fp, context="intake-audit-dup-fp-en")
+
+    bad_gas_audit = audit_campaign_intake(bad_gas, raw_dict=bad_gas, locale="en")
+    assert "INTAKE_PHYSICS_MISMATCH" in bad_gas_audit["errorCodes"]
+    assert len(bad_gas_audit["errorCodes"]) == len(bad_gas_audit["errors"])
+    _assert_no_cjk(bad_gas_audit, context="intake-audit-physics-mismatch-en")
+
+    # Multi-run repeated error code stays 1-to-1 aligned and prints every failing run in CLI
+    multi_oob = json.loads(json.dumps(real_clean))
+    multi_oob["finalLayerDensities"] = [0.05]
+    multi_oob["holdoutRuns"][0]["finalLayerDensities"] = [0.05]
+    multi_oob_path = tmp_path / "multi_oob.json"
+    multi_oob_path.write_text(json.dumps(multi_oob), encoding="utf-8")
+    p_oob_json = subprocess.run(
+        [sys.executable, "-m", "backend.cvi_sim.intake_audit", str(multi_oob_path), "--locale", "en", "--json"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_oob_json.returncode == 1
+    rep_oob = json.loads(p_oob_json.stdout)
+    assert rep_oob["errorCodes"].count("INTAKE_LAYER_DENSITY_OUT_OF_BOUNDS") == 2
+    assert len(rep_oob["errorCodes"]) == len(rep_oob["errors"])
+    _assert_no_cjk(rep_oob, context="intake-audit-multi-oob-en")
+
+    p_oob_txt = subprocess.run(
+        [sys.executable, "-m", "backend.cvi_sim.intake_audit", str(multi_oob_path), "--locale", "en"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_oob_txt.returncode == 1
+    assert CJK_RE.search(p_oob_txt.stdout) is None
+    assert p_oob_txt.stdout.count("ERROR [INTAKE_LAYER_DENSITY_OUT_OF_BOUNDS]:") == 2
 
 
 # ---------------------------------------------------------------------------

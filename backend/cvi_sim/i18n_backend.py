@@ -472,6 +472,35 @@ _WINDOW_ISSUE_EN: dict[str, str] = {
 }
 
 
+_WINDOW_ISSUE_ZH_TO_CODE: dict[str, str] = {
+    "内置文献验证采用恒定工况，分段时间表需独立验证。": "WINDOW_SCHEDULE",
+    "导入几何需独立进行网格和实验验证。": "WINDOW_IMPORTED_MESH",
+    "面对面辐射采用透明气体和等温炉壁，需要独立热场验证。": "WINDOW_SURFACE_RADIATION",
+    "两尺度模型固定反应器气场，需验证增密反馈及平板厚度方向剖面。": "WINDOW_TWO_SCALE",
+    "双孔径扩散需要孔径分布测量和独立增密实验验证。": "WINDOW_BIMODAL_PORE",
+    "局部温氢饱和模型以 Li、Tang 等数据开发，含反应生成的氢气。温度修正仅在 1343–1398 K 内变化，未经独立验证。": "WINDOW_SITE_SAT_LOCAL",
+    "氢气双位点模型使用 Li 径向数据开发，不是独立验证；入口 H₂/CH₄ 超过 0.5 时位点比例不再增加。": "WINDOW_SITE_SAT_FEED",
+    "局部织构与热解碳密度的关系需独立测量。": "WINDOW_TEXTURE_LEGACY",
+    "已启用 M3 试算微结构模型 (ts-bosanquet)：采用 Tomadakis–Sotirchos (1993) / Vignoles (2007) Table I 分离 (τ_b, τ_K) Bosanquet 扩散与 Tomadakis–Robertson (2005) 渗透率，不计入固定 CVI-7/1 验收。": "WINDOW_M3_TS_BOSANQUET",
+    "已启用实验性 M3/M4 微结构模型 (rikvold-stell-ts)：采用 Rikvold–Stell (1985) / Coindreau–Vignoles (2005) 解析比表面积、TS/TR 输运与 M4-P2 逾渗一致光滑闭孔（band=0.04）；4 宏步等粗时间步建议配合 substepConservationMode 消除子步碳漂移，不计入固定 CVI-7/1 验收。": "WINDOW_M3_RIKVOLD_STELL",
+    "已启用 M3 试算动力学模型 (m3-lh-saturated / F1)：采用单活性位点 Langmuir–Hinshelwood 氢抑制 (K_H2=4.0 m³/mol) 与壁面饱和 CH₄ 活化 (S_sat=2.5×10⁴ m⁻¹)，不计入固定 CVI-7/1 验收。": "WINDOW_M3_LH_SATURATED",
+    "已启用 M3 试算动力学模型 (m3-lh-pathway / F4)：采用竞争单活性位点 LH 抑制 (K_H2=3.8, K_HC=2.5 m³/mol)、壁面饱和 CH₄ 活化 (S_sat=1.8×10⁴ m⁻¹) 与 Cantera GRI-3.0 1% C₂H₄ (0.2 s, y_C2H2=1.0) 碳氢守恒路径，不计入固定 CVI-7/1 验收。": "WINDOW_M3_LH_PATHWAY",
+    "已启用 M4 热边界模式 (danckwerts-pid)：采用 Danckwerts 入口对流焓边界、不透明界面基体导热及热区控温 PID（并将薄壁圆筒 subgrid 阈值对齐至 wall < dx），不计入固定 CVI-7/1 验收。": "WINDOW_M4_THERMAL_DANCKWERTS",
+    "已启用 M4 Zhang (2002) 织构-密度耦合模型 (zhang2002-h2-ch4)：仅验证适用于 ~1050–1120 °C、15–35 kPa 的中温中压甲烷 ICVI 窗口（Jeong 2019 盲测在 1200 °C / 1.33 kPa 低压高温下存在 HT/LT 织构反转），不计入固定 CVI-7/1 验收。": "WINDOW_M4_TEXTURE_ZHANG2002",
+    "已启用实验性 M4 化学摩尔膨胀 / Stefan 流 (molarExpansionFlow)：在连续性方程注入 Darcy-逾渗门控的净摩尔源项并执行外层流场-组分 Picard 耦合（耗时约增加 3.5×，且停留时间缩短可能改变 7.1% Vf 轴向拟合），不计入固定 CVI-7/1 验收。": "WINDOW_M4_MOLAR_EXPANSION",
+    "已显式叠加 M3 动力学与 M4 Zhang (2002) 织构-密度耦合（探索性试算，仅限 ~1050–1120 °C, 15–35 kPa 甲烷 ICVI 窗口）。": "WINDOW_M3_KINETICS_PLUS_M4_TEXTURE",
+    "已显式叠加 M3 动力学与织构-密度耦合（非默认组合，仅用于探索性试算；现有织构关系在纯 CH₄ 工况下会低估热解碳密度）。": "WINDOW_M3_KINETICS_PLUS_LEGACY_TEXTURE",
+    "导入机理改变了均相反应，现有文献标定窗口需要重新验证。": "WINDOW_CUSTOM_MECHANISM",
+    "定向渗透率和扩散倍率需要独立材料试验校验。": "WINDOW_ANISOTROPIC_TRANSPORT",
+    "定量案例覆盖电阻加热下的甲烷 CVI。": "WINDOW_NON_METHANE_OR_NON_RESISTANCE",
+    "炉温超出文献案例 1070–1100 °C。": "WINDOW_TEMP_RANGE",
+    "总压超出文献案例 20–30 kPa。": "WINDOW_PRESSURE_RANGE",
+    "初始孔隙率超出文献案例 88–93%。": "WINDOW_POROSITY_RANGE",
+    "运行时长超出文献案例最长 144 h。": "WINDOW_DURATION_RANGE",
+    '三维电阻加热自定义装配缺少 role="heater" 加热体，温场未达到工艺设定温度。': "WINDOW_3D_RESISTANCE_NO_HEATER",
+}
+
+
 def _format_window_issue_en(code: str, params: Mapping[str, Any], fallback: str = "") -> str:
     if code == "WINDOW_M3_FIBER_ORIENTATION":
         orient = params.get("orientation", "")
@@ -675,15 +704,18 @@ _BLIND_GAP_DETAIL_ZH: dict[str, str] = {
 }
 
 _LAYOUT_ZH_TO_EN: dict[str, str] = {
-    "叠层": "Stack",
-    "通道式": "Channel",
-    "单块": "Single",
-    "同心环": "Annular",
-    "料架": "Rack",
     "错层料架": "Staggered Rack",
     "竖直圆筒": "Vertical Tube",
+    "通道式": "Channel",
+    "同心环": "Annular",
+    "叠层": "Stack",
+    "单块": "Single",
+    "料架": "Rack",
     "碳毡": "Carbon Felt",
 }
+_LAYOUT_ZH_TO_EN_SORTED: tuple[tuple[str, str], ...] = tuple(
+    sorted(_LAYOUT_ZH_TO_EN.items(), key=lambda kv: len(kv[0]), reverse=True)
+)
 
 
 def _localize_interpretation_en(payload: Mapping[str, Any]) -> str:
@@ -796,7 +828,7 @@ def _localize_job_title_en(title: str) -> str:
     text = text.replace("网格收敛 · ", "Mesh Convergence · ")
     text = text.replace("不确定度 · ", "Uncertainty · ")
     text = text.replace("Pareto 优化 · ", "Pareto Optimization · ")
-    for zh_l, en_l in _LAYOUT_ZH_TO_EN.items():
+    for zh_l, en_l in _LAYOUT_ZH_TO_EN_SORTED:
         text = text.replace(zh_l, en_l + " ")
     text = re.sub(r"\s+(\d+)层", r" \1L", text)
     text = re.sub(r"(\d+)层", r"\1L", text)
@@ -830,10 +862,14 @@ def _localize_validation_en(val: Mapping[str, Any]) -> dict[str, Any]:
             for e, msg in zip(entries, issues)
         ]
     elif issues:
-        # Fallback translation for legacy cached payloads without windowIssueEntries
+        # Fallback translation for legacy persisted payloads without windowIssueEntries
         en_issues: list[str] = []
         for msg in issues:
             s = str(msg)
+            static_code = _WINDOW_ISSUE_ZH_TO_CODE.get(s)
+            if static_code is not None:
+                en_issues.append(_WINDOW_ISSUE_EN[static_code])
+                continue
             m_fo = re.match(r"^M3 微结构已启用定向纤维取向张量 \((.+?)\)", s)
             m_sc = re.match(r"^已启用 M4 子步守恒模式 \((.+?)\)", s)
             if m_fo:
@@ -841,7 +877,7 @@ def _localize_validation_en(val: Mapping[str, Any]) -> dict[str, Any]:
             elif m_sc:
                 en_issues.append(_format_window_issue_en("WINDOW_M4_SUBSTEP_CONSERVATION", {"mode": m_sc.group(1)}, s))
             else:
-                en_issues.append(s)
+                en_issues.append(localize_error_message(s, "en"))
         out["windowIssues"] = en_issues
     if out.get("literatureConfidence") == "trend-only" or out.get("windowIssues"):
         stmt += " Operating conditions lie outside the built-in literature coverage window; extrapolation is for trend analysis only."
@@ -1129,16 +1165,7 @@ def localize_response_payload(payload: Any, locale: Locale) -> Any:
         if isinstance(out.get("result"), Mapping):
             out["result"] = localize_response_payload(out["result"], locale)
 
-    # 7. Mesh / Time studies (nested simulations if present)
-    if isinstance(out.get("meshes"), list):
-        out["meshes"] = [
-            {**m, "boundaryAudit": _localize_boundary_audit_en(m["boundaryAudit"])}
-            if isinstance(m, Mapping) and isinstance(m.get("boundaryAudit"), Mapping)
-            else m
-            for m in out["meshes"]
-        ]
-
-    # 8. OpenFOAM SSE progress phase
+    # 7. OpenFOAM SSE progress phase
     if isinstance(out.get("phase"), str) and out["phase"] in _EXACT_ERRORS_EN:
         out["phase"] = _EXACT_ERRORS_EN[out["phase"]]
 
