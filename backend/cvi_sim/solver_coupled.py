@@ -12,7 +12,9 @@ from scipy.ndimage import distance_transform_edt, maximum_filter
 
 from .acceptance import CARBON_LIMIT_PCT
 from .boundary_audit import (
+    B6A_VOL_DIFF_WARN_PCT,
     build_boundary_audit,
+    format_b6a_warning,
     inlet_temperature_stats,
     resolve_inlet_flow_slm,
 )
@@ -1101,12 +1103,11 @@ def run_simulation(
                 effective_flow_slm=effective_flow_slm,
                 solver_mode_used="axisymmetric" if use_rz else "3d",
                 isothermal=isothermal_grid is not None,
+                include_b6a_warning=False,
             )
             step_vol_diff = step_audit["fluxConservation"]["flowVsSpeciesInletVolRelDiffPct"]
-            if step_vol_diff is not None and abs(step_vol_diff) > 0.05:
-                msg = (
-                    f"第 {step_idx} 步流动与组分入口体积通量存在 {step_vol_diff:+.3f}% 温态松弛偏差（B6a 审计）"
-                )
+            if step_vol_diff is not None and abs(step_vol_diff) > B6A_VOL_DIFF_WARN_PCT:
+                msg = format_b6a_warning(step_vol_diff, step_index=step_idx)
                 if msg not in step_boundary_warnings:
                     step_boundary_warnings.append(msg)
             last_boundary_audit = step_audit

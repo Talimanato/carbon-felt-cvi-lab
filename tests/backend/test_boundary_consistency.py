@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 import json
 import math
 import re
@@ -15,7 +16,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from backend.app import app
-from backend.cvi_sim import benchmarks, materials
+from backend.cvi_sim import benchmarks, materials, solver_coupled
 from backend.cvi_sim.benchmarks import (
     BenchmarkRunRequest,
     _li2008_reactor,
@@ -692,6 +693,52 @@ def test_b6a_3d_step0_flow_vs_species_diff_audited_and_gas_mixtures():
         fc = sim["diagnostics"]["boundaryAudit"]["fluxConservation"]
         assert abs(fc["discreteFlowMassRelErrPct"]) < 1e-9
         assert abs(fc["discreteSpeciesCarbonRelErrPct"]) < 1e-9
+
+
+def test_b6a_3d_warning_deduplicated_single_and_later_steps(monkeypatch):
+    # 1. Single-step 3D run (hours=0.0): exactly 1 step-indexed B6a warning, no generic duplicate
+    sim_3d_single = run_simulation(
+        Config(layout="single", solverMode="3d", gridResolution="fast", hours=0.0, flow=8.0)
+    )
+    ba_single = sim_3d_single["diagnostics"]["boundaryAudit"]
+    diff_single = ba_single["fluxConservation"]["flowVsSpeciesInletVolRelDiffPct"]
+    assert diff_single is not None and abs(diff_single) > 0.05
+    b6a_single = [w for w in ba_single["warnings"] if "B6a" in w]
+    assert len(b6a_single) == 1
+    assert b6a_single[0].startswith("第 0 步")
+    assert len(ba_single["warnings"]) == len(set(ba_single["warnings"]))
+
+    # 2. Multi-step 3D run where only step 0 triggers B6a: still exactly 1 step-indexed B6a warning
+    sim_3d_multi = run_simulation(
+        Config(layout="single", solverMode="3d", gridResolution="fast", hours=2.0, macroSteps=2, flow=8.0)
+    )
+    ba_multi = sim_3d_multi["diagnostics"]["boundaryAudit"]
+    b6a_multi = [w for w in ba_multi["warnings"] if "B6a" in w]
+    assert len(b6a_multi) == 1
+    assert b6a_multi[0].startswith("第 0 步")
+    assert len(ba_multi["warnings"]) == len(set(ba_multi["warnings"]))
+
+    # 3. Step > 0 (final step) triggers B6a: emits exactly 1 step-indexed warning for that step
+    orig_build = solver_coupled.build_boundary_audit
+    call_idx = 0
+
+    def _inject_step2_b6a(config, grid, gas, T_K, flow_res, spec_res, **kwargs):
+        nonlocal call_idx
+        if call_idx == 2:
+            flow_res = replace(flow_res, inlet_vol_flow_m3_s=spec_res.inlet_vol_flow_m3_s * 1.001)
+        call_idx += 1
+        return orig_build(config, grid, gas, T_K, flow_res, spec_res, **kwargs)
+
+    monkeypatch.setattr(solver_coupled, "build_boundary_audit", _inject_step2_b6a)
+    sim_step2 = run_simulation(
+        Config(layout="single", solverMode="axisymmetric", gridResolution="fast", hours=2.0, macroSteps=2, flow=5.0)
+    )
+    ba_step2 = sim_step2["diagnostics"]["boundaryAudit"]
+    assert ba_step2["fluxConservation"]["flowVsSpeciesInletVolRelDiffPct"] == pytest.approx(0.1, abs=1e-6)
+    b6a_step2 = [w for w in ba_step2["warnings"] if "B6a" in w]
+    assert len(b6a_step2) == 1
+    assert b6a_step2[0].startswith("第 2 步")
+    assert len(ba_step2["warnings"]) == len(set(ba_step2["warnings"]))
 
 
 # ---------------------------------------------------------------------------

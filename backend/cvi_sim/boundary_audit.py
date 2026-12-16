@@ -53,8 +53,18 @@ __all__ = [
     "inlet_temperature_stats",
     "resolve_inlet_flow_slm",
     "compute_outlet_volumetric_fluxes",
+    "B6A_VOL_DIFF_WARN_PCT",
+    "format_b6a_warning",
     "build_boundary_audit",
 ]
+
+B6A_VOL_DIFF_WARN_PCT = 0.05
+
+
+def format_b6a_warning(flow_vs_spec_vol_diff_pct: float, *, step_index: Optional[int] = None) -> str:
+    """Format the B6a flow-vs-species inlet volumetric relaxation warning."""
+    prefix = f"第 {step_index} 步" if step_index is not None else ""
+    return f"{prefix}流动与组分入口体积通量存在 {flow_vs_spec_vol_diff_pct:+.3f}% 温态松弛偏差（B6a 审计）"
 
 _REGION_NAMES: dict[int, str] = {
     OUTSIDE: "OUTSIDE",
@@ -357,6 +367,8 @@ def build_boundary_audit(
     effective_flow_slm: float,
     solver_mode_used: str,
     isothermal: bool,
+    step_index: Optional[int] = None,
+    include_b6a_warning: bool = True,
     extra_warnings: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Assemble strictly JSON-finite diagnostics.boundaryAudit payload matching M2 spec §5.2."""
@@ -471,10 +483,12 @@ def build_boundary_audit(
         warnings.append(
             f"出口边界存在显著切向汇流（占净出口体积流量的 {outlet_tang_pct:.1f}%），当前默认组分出口采用法向面通量口径（B5 仅审计不改默认解）"
         )
-    if flow_vs_spec_vol_diff_pct is not None and abs(flow_vs_spec_vol_diff_pct) > 0.05:
-        warnings.append(
-            f"流动与组分入口体积通量存在 {flow_vs_spec_vol_diff_pct:+.3f}% 温态松弛偏差（B6a 审计）"
-        )
+    if (
+        include_b6a_warning
+        and flow_vs_spec_vol_diff_pct is not None
+        and abs(flow_vs_spec_vol_diff_pct) > B6A_VOL_DIFF_WARN_PCT
+    ):
+        warnings.append(format_b6a_warning(flow_vs_spec_vol_diff_pct, step_index=step_index))
     if not thermal_state["inletTempUniform"]:
         warnings.append(
             f"进气口网格温度不均匀（{thermal_state['inletTempMinK']:.1f}–{thermal_state['inletTempMaxK']:.1f} K），请核查入口区域材质与热边界"
