@@ -114,8 +114,8 @@ Every dataset recorded in this registry and exposed via [blind_validation.py](..
 |---|---:|---:|---:|---:|
 | `legacy` | 0.0462 | 77.44% | 0.0461 | 66.83% |
 | `ts-bosanquet` | 0.0583 | 87.76% | 0.0516 | 72.67% |
-| `m3-lh-saturated` | 0.0490 | 64.61% | 0.0351 | 48.73% |
-| **`m3-lh-pathway`** | **`0.0440`** | **`51.20%`** | **`0.0250`** | **`29.58%`** |
+| `m3-lh-saturated` | 0.0489 | 64.61% | 0.0351 | 48.73% |
+| **`m3-lh-pathway`** | **`0.0440`** | **`51.20%`** | **`0.0249`** | **`29.58%`** |
 
 - **Honest Gap**: Frozen `m3-lh-pathway` cuts open-pore (`6.6–30 kPa, 1100 °C`) $\Delta\rho$ MAPE by more than half (`66.83% -> 29.58%`), but at $\ge 60\text{ kPa}$ or $1150\text{ }^\circ\text{C}$, experimental open porosity plateaus at `8.2–8.8%` due to inter-ply crack bridging while felt solvers continue filling toward `EPS_CLOSED = 6.0%` (`+55%..+91%` overshoot).
 
@@ -287,9 +287,9 @@ Every dataset recorded in this registry and exposed via [blind_validation.py](..
 
 ---
 
-## 4. Excluded Candidates Audit Ledger (All 21 Candidate Groups: M4 5 + M5 16)
+## 4. Excluded Candidates Audit Ledger (21 Phase-Audit Entries / 19 Distinct Candidate Groups: M4 5 + M5 16)
 
-All 21 candidate groups screened across Phase M4 and Phase M5 were verified against primary full texts or CrossRef/Unpaywall metadata and rejected for explicit scientific, duplication, or sanctioned-access reasons.
+All 21 phase-audit entries screened across Phase M4 (`5`) and Phase M5 (`16`, representing **19 distinct candidate groups**, since `M5-16` explicitly re-confirms `M4-1` Zhou 2024 and `M4-2` Lyu 2025 during the M5 large-tube/multi-layer screen) were verified against primary full texts or CrossRef/Unpaywall metadata and rejected for explicit scientific, duplication, or sanctioned-access reasons.
 
 ### 4.1 Phase M4 Excluded Candidates (5 Groups — Logged in `EXCLUDED_BLIND_CANDIDATES`)
 
