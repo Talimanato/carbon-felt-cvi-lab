@@ -1,13 +1,13 @@
-import type { ArrangementObject } from '../arrangement';
-import type { Config, MechanicsReport, OptimizationResult, Simulation, TwinReplayResult } from '../model';
+import type { ArrangementObject } from '../arrangement.ts';
+import type { Config, MechanicsReport, OptimizationResult, Simulation, TwinReplayResult } from '../model.ts';
 import {
   deleteTwinRun,
   listTwinRuns,
   replayDigitalTwin,
   runMechanicsAnalysis,
   runOptimization,
-} from '../simulation-client';
-import { escapeHtml } from './dom';
+} from '../simulation-client.ts';
+import { escapeHtml } from './dom.ts';
 import { t, type MessageKey } from '../i18n.ts';
 
 const SAMPLE_PLC_CSV = `time_h,temp_zone1_C,temp_zone2_C,temp_zone3_C,pressure_kPa,flow_SLM,ch4_pct
@@ -144,9 +144,33 @@ export class ProductionPanels {
         ? t(`prod.sootRecommendation.${sim.sootRisk.level}`)
         : sim.sootRisk.recommendation)
       : '';
-    const sootBadge = sim?.sootRisk
-      ? `<p class="field-hint"><span class="risk-pill risk-${sim.sootRisk.level}">${escapeHtml(t('prod.sootRisk', { level: riskLabel(sim.sootRisk.level), index: sim.sootRisk.riskIndex.toFixed(2) }))}</span> ${escapeHtml(sootRec)}</p>`
+    const sootLossPct = sim?.sootRisk?.sootCarbonLossPct ?? sim?.diagnostics?.sootCarbonLossPct ?? sim?.diagnostics?.numericalAudit?.sootCarbonLossPct;
+    const sootYieldPct = sim?.sootRisk?.sootYieldPct ?? sim?.diagnostics?.sootYieldPct ?? sim?.diagnostics?.numericalAudit?.sootYieldPct;
+    const wallDepPct = sim?.sootRisk?.wallDepositionPct ?? sim?.diagnostics?.wallDepositionPct ?? sim?.diagnostics?.numericalAudit?.wallDepositionPct;
+    const peakSootArea = sim?.sootRisk?.peakSootAreaMInv ?? sim?.diagnostics?.peakSootAreaMInv ?? sim?.diagnostics?.numericalAudit?.peakSootAreaMInv;
+    const m6HighTActive = sim?.config.kineticsModel === 'm6-high-t-soot';
+    const m6WallActive = sim?.config.wallReactionMode === 'graphite-wall';
+    const quantParts: string[] = [];
+    if (sootLossPct != null && Number.isFinite(sootLossPct) && (sootLossPct > 0 || m6HighTActive)) {
+      quantParts.push(t('prod.sootQuantLoss', { pct: sootLossPct.toFixed(2) }));
+    }
+    if (sootYieldPct != null && Number.isFinite(sootYieldPct) && (sootYieldPct > 0 || m6HighTActive)) {
+      quantParts.push(t('prod.sootQuantYield', { pct: sootYieldPct.toFixed(2) }));
+    }
+    if (peakSootArea != null && Number.isFinite(peakSootArea) && peakSootArea > 0) {
+      quantParts.push(t('prod.sootQuantArea', { area: Number(peakSootArea.toPrecision(3)) }));
+    }
+    if (wallDepPct != null && Number.isFinite(wallDepPct) && (wallDepPct > 0 || m6WallActive)) {
+      quantParts.push(t('prod.sootQuantWall', { pct: wallDepPct.toFixed(2) }));
+    }
+    const sootQuantHtml = quantParts.length
+      ? `<span class="prod-soot-quant"> · ${escapeHtml(quantParts.join(' · '))}</span>`
       : '';
+    const sootBadge = sim?.sootRisk
+      ? `<p class="field-hint"><span class="risk-pill risk-${sim.sootRisk.level}">${escapeHtml(t('prod.sootRisk', { level: riskLabel(sim.sootRisk.level), index: sim.sootRisk.riskIndex.toFixed(2) }))}</span> ${escapeHtml(sootRec)}${sootQuantHtml}</p>`
+      : quantParts.length
+        ? `<p class="field-hint">${escapeHtml(quantParts.join(' · '))}</p>`
+        : '';
     const vtuBtn = sim?.artifactId
       ? `<a class="text-button" href="/api/artifacts/${encodeURIComponent(sim.artifactId)}/vtu" download>${escapeHtml(t('prod.vtuDownload'))}</a>`
       : '';

@@ -11,10 +11,12 @@ import {
   SUBSTEP_CONSERVATION_MODE_LABELS,
   TEXTURE_DENSITY_MODEL_LABELS,
   THERMAL_BOUNDARY_MODE_LABELS,
+  WALL_REACTION_MODE_LABELS,
   auditSummary,
   boundaryAuditSummary,
   formatValidationAccuracy,
   formatValidationIssues,
+  isM6KineticsModel,
   isSpeciesConvergenceFailed,
 } from './acceptance.ts';
 
@@ -180,6 +182,7 @@ export function generateEngineeringReportHtml(
   const provenance = result.provenance;
   const microModel = cfg.microstructureModel ?? provenance?.microstructureModel ?? 'legacy';
   const kineticsModel = cfg.kineticsModel ?? provenance?.kineticsModel ?? 'legacy';
+  const wallReactionMode = cfg.wallReactionMode ?? provenance?.wallReactionMode ?? 'off';
   const fiberOrientation = cfg.fiberOrientation ?? provenance?.fiberOrientation ?? 'isotropic';
   const thermalBoundaryMode = cfg.thermalBoundaryMode ?? provenance?.thermalBoundaryMode ?? 'legacy';
   const substepConservationMode = cfg.substepConservationMode ?? provenance?.substepConservationMode ?? 'legacy-frozen';
@@ -187,10 +190,23 @@ export function generateEngineeringReportHtml(
   const molarExpansionFlow = cfg.molarExpansionFlow ?? provenance?.molarExpansionFlow ?? false;
   const microLabel = MICROSTRUCTURE_MODEL_LABELS[microModel] ?? microModel;
   const kineticsLabel = KINETICS_MODEL_LABELS[kineticsModel] ?? kineticsModel;
+  const wallReactionLabel = WALL_REACTION_MODE_LABELS[wallReactionMode] ?? wallReactionMode;
   const fiberLabel = FIBER_ORIENTATION_LABELS[fiberOrientation] ?? fiberOrientation;
   const thermalBoundaryLabel = THERMAL_BOUNDARY_MODE_LABELS[thermalBoundaryMode] ?? thermalBoundaryMode;
   const substepConservationLabel = SUBSTEP_CONSERVATION_MODE_LABELS[substepConservationMode] ?? substepConservationMode;
   const textureDensityLabel = TEXTURE_DENSITY_MODEL_LABELS[textureDensityModel] ?? textureDensityModel;
+  const sootLossPct = diag?.numericalAudit?.sootCarbonLossPct ?? diag?.sootCarbonLossPct ?? result.sootRisk?.sootCarbonLossPct;
+  const sootYieldPct = diag?.numericalAudit?.sootYieldPct ?? diag?.sootYieldPct ?? result.sootRisk?.sootYieldPct;
+  const wallDepPct = diag?.numericalAudit?.wallDepositionPct ?? diag?.wallDepositionPct ?? result.sootRisk?.wallDepositionPct;
+  const showSootKpi = sootLossPct != null && Number.isFinite(sootLossPct) && (sootLossPct > 0 || kineticsModel === 'm6-high-t-soot');
+  const showSootYieldKpi = sootYieldPct != null && Number.isFinite(sootYieldPct) && (sootYieldPct > 0 || kineticsModel === 'm6-high-t-soot');
+  const showWallKpi = wallDepPct != null && Number.isFinite(wallDepPct) && (wallDepPct > 0 || wallReactionMode === 'graphite-wall');
+  const sootKpi = showSootKpi
+    ? `<div class="kpi"><span>${escapeHtml(t('report.kpiSootLoss'))}</span><strong>${sootLossPct!.toFixed(2)}%${showSootYieldKpi ? ` · ${escapeHtml(t('report.kpiSootYieldInline', { pct: sootYieldPct!.toFixed(2) }))}` : ''}</strong></div>`
+    : '';
+  const wallKpi = showWallKpi
+    ? `<div class="kpi"><span>${escapeHtml(t('report.kpiWallDep'))}</span><strong>${wallDepPct!.toFixed(2)}%</strong></div>`
+    : '';
   const tempBasisLabel = INLET_VELOCITY_TEMP_BASIS_LABELS[cfg.inletVelocityTemperatureBasis] ?? cfg.inletVelocityTemperatureBasis;
   const areaBasisLabel = INLET_AREA_BASIS_LABELS[cfg.inletAreaBasis] ?? cfg.inletAreaBasis;
   const isVelocityControl = cfg.inletControlMode === 'velocity' || cfg.flow == null;
@@ -207,7 +223,7 @@ export function generateEngineeringReportHtml(
     : `<div class="cfg-row"><span>${escapeHtml(t('report.inletFlowRow'))}</span><strong>${cfg.flow} SLM · ${cfg.pressure} kPa</strong></div>`;
   const engineeringSection = `<section class="card">
     <h2>${escapeHtml(t('report.engTitle'))}</h2>
-    ${auditSummary(diag?.numericalAudit)}
+    ${auditSummary(diag?.numericalAudit, { m6Active: kineticsModel === 'm6-high-t-soot', wallActive: wallReactionMode === 'graphite-wall' })}
     ${boundaryAuditSummary(diag?.boundaryAudit)}
     <ul><li>${escapeHtml(result.engine === 'python-fvm-coupled' ? t('report.bullet.fvm') : t('report.bullet.worker'))}</li>
     <li>${escapeHtml(t('report.bullet.closure'))}</li>
@@ -217,13 +233,20 @@ export function generateEngineeringReportHtml(
     ${microModel !== 'legacy'
       ? `<li>${escapeHtml(t('report.bullet.m3Micro', { label: microLabel, fiber: fiberLabel, code: fiberOrientation }))}</li>`
       : ''}
-    ${kineticsModel !== 'legacy'
-      ? `<li>${escapeHtml(t('report.bullet.m3Kinetics', { label: kineticsLabel }))}</li>`
+    ${kineticsModel === 'm6-propane-pathway'
+      ? `<li>${escapeHtml(t('report.bullet.m6PropaneKinetics', { label: kineticsLabel }))}</li>`
+      : kineticsModel === 'm6-high-t-soot'
+        ? `<li>${escapeHtml(t('report.bullet.m6HighTSootKinetics', { label: kineticsLabel }))}</li>`
+        : kineticsModel !== 'legacy'
+          ? `<li>${escapeHtml(t('report.bullet.m3Kinetics', { label: kineticsLabel }))}</li>`
+          : ''}
+    ${wallReactionMode !== 'off'
+      ? `<li>${escapeHtml(t('report.bullet.m6GraphiteWall', { label: wallReactionLabel }))}</li>`
       : ''}
     ${microModel === 'legacy' && fiberOrientation !== 'isotropic'
       ? `<li>${escapeHtml(t('report.bullet.fiberLegacy', { fiber: fiberLabel, code: fiberOrientation }))}</li>`
       : ''}
-    ${kineticsModel !== 'legacy' && cfg.textureDensityCoupling
+    ${kineticsModel !== 'legacy' && !isM6KineticsModel(kineticsModel) && cfg.textureDensityCoupling
       ? `<li>${escapeHtml(t('report.bullet.m3Texture'))}</li>`
       : ''}
     ${thermalBoundaryMode !== 'legacy'
@@ -252,6 +275,7 @@ export function generateEngineeringReportHtml(
       : t('report.speciesModeFixed'))}</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowMicro'))}</span><strong>${escapeHtml(microLabel)}</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowKinetics'))}</span><strong>${escapeHtml(kineticsLabel)}</strong></div>
+    <div class="cfg-row"><span>${escapeHtml(t('report.rowWallReaction'))}</span><strong>${escapeHtml(wallReactionLabel)}</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowFiber'))}</span><strong>${escapeHtml(fiberLabel)} (${escapeHtml(fiberOrientation)})</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowThermalBoundary'))}</span><strong>${escapeHtml(thermalBoundaryLabel)}</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowSubstepConservation'))}</span><strong>${escapeHtml(substepConservationLabel)}</strong></div>
@@ -344,6 +368,8 @@ export function generateEngineeringReportHtml(
         <div class="kpi"><span>${escapeHtml(t('report.kpiCarbonEff'))}</span><strong>${eff != null ? `${eff.toFixed(1)} %` : '—'}</strong></div>
         <div class="kpi"><span>${escapeHtml(t('report.kpiCrustThiele'))}</span><strong>${crust != null ? `${crust.toFixed(2)}×` : '—'} · Φ=${thiele != null ? thiele.toFixed(2) : '—'}</strong></div>
         <div class="kpi"><span>${escapeHtml(t('report.kpiTempPower'))}</span><strong>${dt != null ? `${dt.toFixed(1)} °C` : '—'} · ${powerKw != null ? `${powerKw.toFixed(2)} kW` : '—'}</strong></div>
+        ${sootKpi}
+        ${wallKpi}
         ${ecviMetric}
       </div>
     </section>

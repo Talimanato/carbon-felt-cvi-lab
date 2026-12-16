@@ -163,6 +163,7 @@
 .blind-gas-propane { border-color: var(--warning); color: var(--warning); }
 .blind-gas-methane { border-color: var(--accent); color: var(--accent); }
 .blind-gas-ch4-only { border-color: var(--line); color: var(--muted); }
+.blind-gas-c3h8-only { border-color: var(--warning); color: var(--warning); }
 .blind-boundary-pill { border-color: var(--line); color: var(--muted); }
 .blind-provenance-strip {
   display: flex;
@@ -182,7 +183,16 @@
 .blind-result-card .table-wrap { overflow-x: auto; max-width: 100%; margin: 6px 0; }
 .blind-result-card table { width: 100%; border-collapse: collapse; font-size: 11px; font-variant-numeric: tabular-nums; }
 .blind-result-card th, .blind-result-card td { padding: 5px 6px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
-.blind-result-card th:first-child, .blind-result-card td:first-child { text-align: left; }
+.study-stack .blind-result-card th:first-child,
+.study-stack .blind-result-card td:first-child,
+.blind-result-card th:first-child,
+.blind-result-card td:first-child {
+  text-align: left;
+  white-space: nowrap;
+  min-width: 112px;
+  overflow-wrap: normal;
+  word-break: normal;
+}
 .blind-skipped-cell { color: var(--muted); font-style: italic; text-align: left !important; white-space: normal !important; }
 .blind-cases-details { margin-top: 6px; border-top: 1px dashed var(--line); padding-top: 4px; }
 .blind-cases-details > summary { cursor: pointer; font-size: 11px; font-weight: 600; color: var(--muted-strong); padding: 4px 0; }

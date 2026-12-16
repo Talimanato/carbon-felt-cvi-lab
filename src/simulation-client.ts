@@ -219,7 +219,7 @@ async function pollJob<T>(
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function hydrateBackendSimulation(raw: any): Simulation {
+export function hydrateBackendSimulation(raw: any): Simulation {
   const decodeStageList = (list?: string[]): Float32Array[] | undefined =>
     Array.isArray(list) ? list.map(decodeBase64Float32) : undefined;
 
@@ -414,6 +414,12 @@ function hasNonDefaultM4Options(config: Config): boolean {
     || Boolean(config.molarExpansionFlow ?? false);
 }
 
+function hasNonDefaultM6Options(config: Config): boolean {
+  return config.kineticsModel === 'm6-propane-pathway'
+    || config.kineticsModel === 'm6-high-t-soot'
+    || (config.wallReactionMode ?? 'off') !== 'off';
+}
+
 export function calculateWorker(
   config: Config,
   arrangement?: ArrangementObject[],
@@ -424,6 +430,9 @@ export function calculateWorker(
   }
   if (config.speciesConvergenceMode === 'adaptive') {
     return Promise.reject(new Error(t('client.offline.adaptive')));
+  }
+  if (hasNonDefaultM6Options(config)) {
+    return Promise.reject(new Error(t('client.offline.m6')));
   }
   if ((config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy') {
     return Promise.reject(new Error(t('client.offline.m3')));
@@ -615,6 +624,9 @@ export async function calculate(
   }
   if (config.speciesConvergenceMode === 'adaptive') {
     throw new Error(t('client.offline.adaptive'));
+  }
+  if (hasNonDefaultM6Options(config)) {
+    throw new Error(t('client.offline.m6'));
   }
   if ((config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy') {
     throw new Error(t('client.offline.m3'));

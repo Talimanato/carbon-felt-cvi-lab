@@ -43,6 +43,7 @@ import {
   SUBSTEP_CONSERVATION_MODE_LABELS,
   TEXTURE_DENSITY_MODEL_LABELS,
   THERMAL_BOUNDARY_MODE_LABELS,
+  WALL_REACTION_MODE_LABELS,
   auditSummary,
   blindCatalogSummary,
   blindGapLedgerHtml,
@@ -62,6 +63,7 @@ import {
   textureDensityModelOptions,
   thermalBoundaryModeOptions,
   validationTable,
+  wallReactionModeOptions,
   type Matrix,
 } from '../src/ui/acceptance.ts';
 import { compareFieldsMarkup } from '../src/ui/compare-fields.ts';
@@ -468,6 +470,7 @@ test('getter-backed exported label collections react dynamically to locale switc
   checkDynamic('INLET_AREA_BASIS_LABELS', () => Object.values(INLET_AREA_BASIS_LABELS));
   checkDynamic('MICROSTRUCTURE_MODEL_LABELS', () => Object.values(MICROSTRUCTURE_MODEL_LABELS));
   checkDynamic('KINETICS_MODEL_LABELS', () => Object.values(KINETICS_MODEL_LABELS));
+  checkDynamic('WALL_REACTION_MODE_LABELS', () => Object.values(WALL_REACTION_MODE_LABELS));
   checkDynamic('FIBER_ORIENTATION_LABELS', () => Object.values(FIBER_ORIENTATION_LABELS));
   checkDynamic('THERMAL_BOUNDARY_MODE_LABELS', () => Object.values(THERMAL_BOUNDARY_MODE_LABELS));
   checkDynamic('SUBSTEP_CONSERVATION_MODE_LABELS', () => Object.values(SUBSTEP_CONSERVATION_MODE_LABELS));
@@ -727,6 +730,8 @@ test('rendered validation, audit, mesh study, results, scene bounds, and enginee
     assertNoCjk(meshStudyTable(meshStudy), 'meshStudyTable');
     assertNoCjk(microstructureModelOptions('ts-bosanquet'), 'microstructureModelOptions');
     assertNoCjk(kineticsModelOptions('m3-lh-pathway'), 'kineticsModelOptions');
+    assertNoCjk(kineticsModelOptions('m6-high-t-soot'), 'kineticsModelOptions M6');
+    assertNoCjk(wallReactionModeOptions('graphite-wall'), 'wallReactionModeOptions M6');
     assertNoCjk(fiberOrientationOptions('planar-xy'), 'fiberOrientationOptions');
     assertNoCjk(thermalBoundaryModeOptions('danckwerts-pid'), 'thermalBoundaryModeOptions');
     assertNoCjk(substepConservationModeOptions('pfr-damped'), 'substepConservationModeOptions');
@@ -1008,7 +1013,8 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     'WINDOW_SCHEDULE', 'WINDOW_IMPORTED_MESH', 'WINDOW_SURFACE_RADIATION', 'WINDOW_TWO_SCALE',
     'WINDOW_BIMODAL_PORE', 'WINDOW_SITE_SAT_LOCAL', 'WINDOW_SITE_SAT_FEED', 'WINDOW_TEXTURE_LEGACY',
     'WINDOW_M3_TS_BOSANQUET', 'WINDOW_M3_RIKVOLD_STELL', 'WINDOW_M3_FIBER_ORIENTATION',
-    'WINDOW_M3_LH_SATURATED', 'WINDOW_M3_LH_PATHWAY', 'WINDOW_M4_THERMAL_DANCKWERTS',
+    'WINDOW_M3_LH_SATURATED', 'WINDOW_M3_LH_PATHWAY', 'WINDOW_M6_PROPANE_PATHWAY', 'WINDOW_M6_HIGH_T_SOOT',
+    'WINDOW_M6_GRAPHITE_WALL', 'WINDOW_HIGH_T_ABOVE_1300C', 'WINDOW_M4_THERMAL_DANCKWERTS',
     'WINDOW_M4_SUBSTEP_CONSERVATION', 'WINDOW_M4_TEXTURE_ZHANG2002', 'WINDOW_M4_MOLAR_EXPANSION',
     'WINDOW_M3_KINETICS_PLUS_M4_TEXTURE', 'WINDOW_M3_KINETICS_PLUS_LEGACY_TEXTURE',
     'WINDOW_CUSTOM_MECHANISM', 'WINDOW_ANISOTROPIC_TRANSPORT', 'WINDOW_NON_METHANE_OR_NON_RESISTANCE',
@@ -1063,7 +1069,7 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     assert.ok(accEn.includes('nominal') && accEn.includes('trend analysis'));
 
     const wEn = formatValidationIssues(validation);
-    assert.equal(wEn.length, 27);
+    assert.equal(wEn.length, 31);
     for (const line of wEn) assertNoCjk(line, 'formatValidationIssues en');
     assert.ok(wEn.some(s => s.includes('planar-xy')));
     assert.ok(wEn.some(s => s.includes('pfr-damped')));
@@ -1090,7 +1096,7 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     assert.ok(bZh[5].startsWith('第 0 步') && bZh[5].includes('+0.041%'));
     assert.ok(bZh[6].startsWith('第 2 步') && bZh[6].includes('-0.125%'));
     assert.ok(CJK_RE.test(formatValidationAccuracy(validation)));
-    assert.equal(formatValidationIssues(validation).length, 27);
+    assert.equal(formatValidationIssues(validation).length, 31);
     assert.ok(formatSolverWarnings(solverSim)[1].includes('等 5 件'));
     const notFittedZh = formatCalibrationNotFitted(['activation energies', 'gas-phase cracking rates', 'effective diffusivity correlations', 'reactor inlet geometry']);
     assert.deepEqual(notFittedZh, ['活化能', '气相裂解速率', '有效扩散率关联式', '反应器入口几何']);
@@ -1190,4 +1196,75 @@ test('M5 blind runner outputs and campaign audit/CI95 render with zero CJK in en
   }));
   assertNoCjk(fitEn, 'renderCampaignFitSummary en');
   assert.ok(fitEn.includes('[1.020, 1.240]'));
+});
+
+test('M6 i18n parity: new validation errors, offline refusals, soot/wall audit, and PRESET_PROPANE_ONLY have zero CJK in en', async () => {
+  withLocale('en', () => {
+    assert.throws(
+      () => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm6-propane-pathway' }),
+      err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'validateConfig m6-propane-pathway');
+        return /propane/i.test(err.message);
+      },
+    );
+    assert.throws(
+      () => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm6-high-t-soot' }),
+      err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'validateConfig m6-high-t-soot');
+        return /methane/i.test(err.message);
+      },
+    );
+    assert.throws(
+      () => validateConfig({ ...DEFAULT, gas: 'argon', wallReactionMode: 'graphite-wall' }),
+      err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'validateConfig graphite-wall');
+        return /graphite-wall/i.test(err.message);
+      },
+    );
+
+    const auditEn = auditSummary({
+      carbonLimitPct: 1,
+      carbonImbalancePct: 0.001,
+      carbonImbalanceG: 1e-5,
+      maxFlowImbalancePct: 0.01,
+      solidInventoryDefectG: 0,
+      maxAbsEnergyEquationDefectW: null,
+      sootCarbonLossPct: 35.92,
+      sootYieldPct: 48.1,
+      sootAerosolG: 0.72,
+      peakSootAreaMInv: 14.2,
+      wallDepositionPct: 2.35,
+      wallDepositedG: 0.047,
+    });
+    assertNoCjk(auditEn, 'auditSummary M6 soot/wall');
+    assert.ok(auditEn.includes('35.92%') && auditEn.includes('2.35%'));
+
+    const blindEn = blindValidationResultsHtml({
+      protocol: 'Phase-M6-Blind',
+      split: 'blind',
+      scored: false,
+      scorecard: null,
+      frozenParameters: true,
+      zeroFitting: true,
+      gridResolution: 'fast',
+      elapsedSec: 1.5,
+      results: {
+        'sohda1997-tanso-methane': {
+          sourceId: 'sohda1997-tanso-methane',
+          split: 'blind',
+          presets: [
+            { modelPreset: 'm6-propane-pathway', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+            { modelPreset: 'm6-high-t-soot', skipped: true, skipCode: 'PRESET_METHANE_ONLY' },
+          ],
+        },
+      },
+    });
+    assertNoCjk(blindEn, 'blindValidationResultsHtml M6 skips');
+    assert.ok(blindEn.includes('Propane-only M6'));
+    assert.ok(blindEn.includes('Methane-only M6'));
+    assert.doesNotMatch(blindEn, /score-cell|\bPass\b|达标/);
+  });
 });

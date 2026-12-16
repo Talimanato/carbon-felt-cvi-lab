@@ -1,4 +1,11 @@
-import { LAYOUT_NAMES, PROCESS_RECIPES, type Config, type Layout } from './model';
+import {
+  LAYOUT_NAMES,
+  PROCESS_RECIPES,
+  pressureBoundsForKinetics,
+  temperatureBoundsForKinetics,
+  type Config,
+  type Layout,
+} from './model';
 import { element, escapeHtml, icon } from './ui/dom';
 import {
   kineticsModelOptions,
@@ -7,6 +14,7 @@ import {
   substepConservationModeOptions,
   textureDensityModelOptions,
   thermalBoundaryModeOptions,
+  wallReactionModeOptions,
 } from './ui/acceptance';
 import { getLocale, t, type MessageKey } from './i18n.ts';
 
@@ -190,11 +198,13 @@ function processControls(config: Config): string {
       </select>
     </label>`;
 
+  const [minTemp, maxTemp] = temperatureBoundsForKinetics(config.kineticsModel);
+  const [minPress, maxPress] = pressureBoundsForKinetics(config.kineticsModel);
   const core = `<div class="subsection-title" data-i18n="process.coreSection">${escapeHtml(t('process.coreSection'))}</div>
     <div class="field-grid two-emphasis">
-      ${numeric(config, 'process.temperature', 'temperature', '°C', 800, 1300, 'any')}
+      ${numeric(config, 'process.temperature', 'temperature', '°C', minTemp, maxTemp, 'any')}
       ${numeric(config, 'process.hours', 'hours', 'h', 0, 500, 'any')}
-      ${numeric(config, 'process.pressure', 'pressure', 'kPa', 1, 100, 'any')}
+      ${numeric(config, 'process.pressure', 'pressure', 'kPa', minPress, maxPress, 'any')}
       ${numeric(config, 'process.flow', 'flow', 'SLM', 0.1, 100, 'any', 'process.flowTitle')}
       ${numeric(config, 'process.inletVelocity', 'inletVelocityMs', 'm/s', 0.0001, 50, 'any', 'process.inletVelocityTitle')}
     </div>
@@ -405,9 +415,13 @@ function solverControls(config: Config): string {
       <select id="microstructure-model" name="microstructureModel">${microstructureModelOptions(config.microstructureModel)}</select>
     </label>
     <label class="field"><span data-i18n="solver.kineticsModelLabel">${escapeHtml(t('solver.kineticsModelLabel'))}</span>
-      <select id="kinetics-model" name="kineticsModel">${kineticsModelOptions(config.kineticsModel)}</select>
+      <select id="kinetics-model" name="kineticsModel">${kineticsModelOptions(config.kineticsModel, { gas: config.gas })}</select>
     </label>
     <p class="field-hint" id="m3-physics-hint" data-i18n="solver.m3Hint">${escapeHtml(t('solver.m3Hint'))}</p>
+    <label class="field"><span data-i18n="solver.wallReactionLabel">${escapeHtml(t('solver.wallReactionLabel'))}</span>
+      <select id="wall-reaction-mode" name="wallReactionMode">${wallReactionModeOptions(config.wallReactionMode)}</select>
+    </label>
+    <p class="field-hint" id="m6-physics-hint" data-i18n="solver.m6Hint">${escapeHtml(t('solver.m6Hint'))}</p>
     <label class="field"><span data-i18n="solver.thermalBoundaryLabel">${escapeHtml(t('solver.thermalBoundaryLabel'))}</span>
       <select id="thermal-boundary-mode" name="thermalBoundaryMode">${thermalBoundaryModeOptions(config.thermalBoundaryMode)}</select>
     </label>

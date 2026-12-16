@@ -10,6 +10,9 @@ import {
   PROCESS_RECIPES,
   STP_MOLAR_VOLUME_L,
   STP_P_KPA,
+  isKineticsModelCompatibleWithGas,
+  pressureBoundsForKinetics,
+  temperatureBoundsForKinetics,
   validateConfig,
   layerCount,
   loadingHeight,
@@ -25,6 +28,7 @@ import {
   type InletAreaBasis,
   type InletControlMode,
   type InletVelocityTemperatureBasis,
+  type KineticsModel,
   type SensorPoint,
   type Simulation,
   type SimulationProgress,
@@ -96,12 +100,14 @@ import {
   parseSubstepConservationMode,
   parseTextureDensityModel,
   parseThermalBoundaryMode,
+  parseWallReactionMode,
   siteModelOptions,
   speciesConvergenceShortStatus,
   speciesRelaxationOnModeSwitch,
   substepConservationModeOptions,
   textureDensityModelOptions,
   thermalBoundaryModeOptions,
+  wallReactionModeOptions,
 } from './ui/acceptance';
 import { FurnaceCampaign } from './ui/furnace-campaign';
 import { FieldProbe } from './ui/field-probe';
@@ -410,6 +416,10 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
   if (kineticsSel?.value) {
     config.kineticsModel = parseKineticsModel(kineticsSel.value);
   }
+  const wallSel = form.elements.namedItem('wallReactionMode') as HTMLSelectElement | null;
+  if (wallSel?.value) {
+    config.wallReactionMode = parseWallReactionMode(wallSel.value);
+  }
   const thermalSel = form.elements.namedItem('thermalBoundaryMode') as HTMLSelectElement | null;
   if (thermalSel?.value) {
     config.thermalBoundaryMode = parseThermalBoundaryMode(thermalSel.value);
@@ -423,6 +433,10 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
     config.textureDensityModel = parseTextureDensityModel(texModelSel.value);
   }
   config.schedule = readSchedule(element('#process-segments'));
+  if (storedConfig.kineticsModel === 'm6-high-t-soot' && config.kineticsModel !== 'm6-high-t-soot' && config.zoneTemperatures.length) {
+    const [minTemp, maxTemp] = temperatureBoundsForKinetics(config.kineticsModel);
+    config.zoneTemperatures = config.zoneTemperatures.map(val => Math.min(maxTemp, Math.max(minTemp, val)));
+  }
   config.feltMesh = storedConfig.feltMesh;
   config.sensorPoints = sensorPoints;
   config.mechanismYaml = mechanismYaml;
@@ -490,8 +504,54 @@ function updatePresetButtons(config: Config): void {
   });
 }
 
+function syncBoundsForKinetics(form: HTMLFormElement, kineticsModel: KineticsModel, clampToRange = false): void {
+  const [minTemp, maxTemp] = temperatureBoundsForKinetics(kineticsModel);
+  const [minPress, maxPress] = pressureBoundsForKinetics(kineticsModel);
+  const tempInput = form.elements.namedItem('temperature') as HTMLInputElement | null;
+  if (tempInput) {
+    tempInput.min = String(minTemp);
+    tempInput.max = String(maxTemp);
+    if (clampToRange && Number.isFinite(tempInput.valueAsNumber)) {
+      if (tempInput.valueAsNumber > maxTemp) tempInput.value = String(maxTemp);
+      else if (tempInput.valueAsNumber < minTemp) tempInput.value = String(minTemp);
+    }
+  }
+  const pressInput = form.elements.namedItem('pressure') as HTMLInputElement | null;
+  if (pressInput) {
+    const pFactor = gasUnitFactor('pressure');
+    const minDisplay = Number((minPress * pFactor).toPrecision(13));
+    const maxDisplay = Number((maxPress * pFactor).toPrecision(13));
+    pressInput.min = String(minDisplay);
+    pressInput.max = String(maxDisplay);
+    if (clampToRange && Number.isFinite(pressInput.valueAsNumber)) {
+      if (pressInput.valueAsNumber < minDisplay) pressInput.value = String(minDisplay);
+      else if (pressInput.valueAsNumber > maxDisplay) pressInput.value = String(maxDisplay);
+    }
+  }
+  const segHost = document.querySelector<HTMLElement>('#process-segments');
+  if (segHost) {
+    segHost.querySelectorAll<HTMLInputElement>('input[data-segment-key="temperature"]').forEach(inp => {
+      inp.min = String(minTemp);
+      inp.max = String(maxTemp);
+      if (clampToRange && Number.isFinite(inp.valueAsNumber)) {
+        if (inp.valueAsNumber > maxTemp) inp.value = String(maxTemp);
+        else if (inp.valueAsNumber < minTemp) inp.value = String(minTemp);
+      }
+    });
+    segHost.querySelectorAll<HTMLInputElement>('input[data-segment-key="pressure"]').forEach(inp => {
+      inp.min = String(minPress);
+      inp.max = String(maxPress);
+      if (clampToRange && Number.isFinite(inp.valueAsNumber)) {
+        if (inp.valueAsNumber < minPress) inp.value = String(minPress);
+        else if (inp.valueAsNumber > maxPress) inp.value = String(maxPress);
+      }
+    });
+  }
+}
+
 function setForm(config: Config): void {
   const form = element<HTMLFormElement>('#config-form');
+  syncBoundsForKinetics(form, config.kineticsModel, false);
   for (const [key, value] of Object.entries(config)) {
     const input = form.elements.namedItem(key) as HTMLInputElement | HTMLSelectElement | null;
     if (!input) continue;
@@ -567,6 +627,21 @@ function updateFieldAvailability(config: Config): void {
   setFieldEnabled(form, 'speciesRtol', isAdaptiveSpecies, true);
   setFieldEnabled(form, 'speciesMaxIterations', isAdaptiveSpecies, true);
   setFieldEnabled(form, 'speciesRelaxation', isAdaptiveSpecies, true);
+  syncBoundsForKinetics(form, config.kineticsModel, false);
+  const coupledFvmBuiltin = config.solverEngine === 'python-fvm' && config.couplingMode === 'coupled' && !config.mechanismYaml;
+  const kineticsSel = form.elements.namedItem('kineticsModel') as HTMLSelectElement | null;
+  if (kineticsSel) {
+    for (const opt of Array.from(kineticsSel.options)) {
+      const val = opt.value as KineticsModel;
+      opt.disabled = val !== 'legacy' && (!coupledFvmBuiltin || !isKineticsModelCompatibleWithGas(val, config.gas));
+    }
+  }
+  const wallSupported = coupledFvmBuiltin && config.gas !== 'argon';
+  const wallSel = form.elements.namedItem('wallReactionMode') as HTMLSelectElement | null;
+  if (!wallSupported && wallSel && wallSel.value !== 'off') {
+    wallSel.value = 'off';
+  }
+  setFieldEnabled(form, 'wallReactionMode', wallSupported);
   const hasM3Kinetics = config.kineticsModel !== 'legacy';
   if (hasM3Kinetics) {
     const siteSel = form.elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
@@ -762,6 +837,7 @@ function updateLabels(config: Config): void {
     || config.hydrogenSiteSaturation || config.textureDensityCoupling
     || config.inletControlMode === 'velocity'
     || config.microstructureModel !== 'legacy' || config.kineticsModel !== 'legacy'
+    || config.wallReactionMode !== 'off'
     || config.thermalBoundaryMode !== 'legacy' || config.substepConservationMode !== 'legacy-frozen'
     || config.textureDensityModel !== 'legacy' || config.molarExpansionFlow
     || [config.diffusivityAxial, config.diffusivityRadial, config.permeabilityRadial, config.permeabilityAxial].some(factor => factor !== 1);
@@ -1553,17 +1629,42 @@ function onFormChanged(ev?: Event): void {
       }
     }
   }
+  if (ev?.target instanceof HTMLSelectElement && ['gas', 'solverEngine', 'couplingMode'].includes(ev.target.name)) {
+    const form = element<HTMLFormElement>('#config-form');
+    const nextGas = ((form.elements.namedItem('gas') as HTMLSelectElement | null)?.value ?? storedConfig.gas) as Config['gas'];
+    const nextEngine = (form.elements.namedItem('solverEngine') as HTMLSelectElement | null)?.value ?? storedConfig.solverEngine;
+    const nextCoupling = (form.elements.namedItem('couplingMode') as HTMLSelectElement | null)?.value ?? storedConfig.couplingMode;
+    const coupledFvmBuiltin = nextEngine === 'python-fvm' && nextCoupling === 'coupled' && !storedConfig.mechanismYaml;
+    const kineticsSel = form.elements.namedItem('kineticsModel') as HTMLSelectElement | null;
+    if (kineticsSel) {
+      const activeKin = parseKineticsModel(kineticsSel.value);
+      if (activeKin !== 'legacy' && (!coupledFvmBuiltin || !isKineticsModelCompatibleWithGas(activeKin, nextGas))) {
+        kineticsSel.value = 'legacy';
+        syncBoundsForKinetics(form, 'legacy', true);
+      }
+    }
+    const wallSel = form.elements.namedItem('wallReactionMode') as HTMLSelectElement | null;
+    if (wallSel && wallSel.value !== 'off' && (!coupledFvmBuiltin || nextGas === 'argon')) {
+      wallSel.value = 'off';
+    }
+  }
   if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'kineticsModel') {
-    if (ev.target.value !== 'legacy') {
-      const siteSel = element<HTMLFormElement>('#config-form').elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
+    const form = element<HTMLFormElement>('#config-form');
+    const nextKin = parseKineticsModel(ev.target.value);
+    if (nextKin !== 'legacy') {
+      const siteSel = form.elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
       if (siteSel) siteSel.value = 'false';
     }
+    syncBoundsForKinetics(form, nextKin, nextKin !== 'm6-high-t-soot');
   }
   if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'hydrogenSiteSaturation') {
     if (ev.target.value !== 'false') {
       const form = element<HTMLFormElement>('#config-form');
       const kineticsSel = form.elements.namedItem('kineticsModel') as HTMLSelectElement | null;
-      if (kineticsSel) kineticsSel.value = 'legacy';
+      if (kineticsSel) {
+        kineticsSel.value = 'legacy';
+        syncBoundsForKinetics(form, 'legacy', true);
+      }
       const texModelSel = form.elements.namedItem('textureDensityModel') as HTMLSelectElement | null;
       if (texModelSel && texModelSel.value !== 'legacy') texModelSel.value = 'legacy';
       const texCb = form.elements.namedItem('textureDensityCoupling') as HTMLInputElement | null;
@@ -1592,7 +1693,7 @@ function onFormChanged(ev?: Event): void {
   if ((ev?.target instanceof HTMLInputElement || ev?.target instanceof HTMLSelectElement) && ['kineticScale', 'surfaceActivationScale',
     'hydrogenInhibitionScale', 'diffusivityAxial', 'poreDiameterLogStd', 'pyrocarbonDensity',
     'textureDensityCoupling', 'hydrogenSiteSaturation', 'microstructureModel', 'kineticsModel', 'fiberOrientation',
-    'thermalBoundaryMode', 'substepConservationMode', 'textureDensityModel', 'molarExpansionFlow'].includes(ev.target.name)) {
+    'thermalBoundaryMode', 'substepConservationMode', 'textureDensityModel', 'molarExpansionFlow', 'wallReactionMode'].includes(ev.target.name)) {
     const provenance = element<HTMLFormElement>('#config-form').elements.namedItem('kineticScaleSource') as HTMLInputElement | null;
     if (provenance) {
       provenance.value = 'manual';
@@ -2491,7 +2592,20 @@ element<HTMLInputElement>('#mechanism-file').addEventListener('change', async ev
     const solved = await requestStudy<{ reactionCount: number }>('/api/mechanism/check', { gas, carrier, yaml });
     const config = readConfig();
     if (config.gas !== gas || config.carrier !== carrier) throw new Error(t('main.mechanismChanged'));
-    applyConfigState(validateConfig({ ...config, mechanismYaml: yaml }), arrangement);
+    applyConfigState(validateConfig({
+      ...config,
+      mechanismYaml: yaml,
+      kineticsModel: 'legacy',
+      wallReactionMode: 'off',
+      temperature: Math.min(1300, Math.max(800, config.temperature)),
+      pressure: Math.max(1, config.pressure),
+      zoneTemperatures: config.zoneTemperatures.map(val => Math.min(1300, Math.max(800, val))),
+      schedule: config.schedule.map(seg => ({
+        ...seg,
+        temperature: Math.min(1300, Math.max(800, seg.temperature)),
+        pressure: Math.max(1, seg.pressure),
+      })),
+    }), arrangement);
     status.textContent = t('process.mechanismReactions', { count: solved.reactionCount });
   } catch (error) {
     status.textContent = previous;
@@ -2591,7 +2705,8 @@ for (const [key, low, high] of [['flow', 0.1, 100], ['pressure', 1, 100]] as con
     const factor = gasUnitFactor(key);
     previousFactor = factor;
     const convert = (n: number) => String(Number((n * factor).toPrecision(13)));
-    input.min = convert(low);
+    const effLow = key === 'pressure' ? pressureBoundsForKinetics(storedConfig.kineticsModel)[0] : low;
+    input.min = convert(effLow);
     input.max = convert(high);
     input.value = Number.isFinite(canonical) ? convert(canonical) : '';
     const unit = input.closest('label')?.querySelector('small');
@@ -3349,8 +3464,14 @@ function refreshLocaleUi(): void {
   const kineticsSel = document.querySelector<HTMLSelectElement>('#kinetics-model');
   if (kineticsSel) {
     const val = parseKineticsModel(kineticsSel.value);
-    kineticsSel.innerHTML = kineticsModelOptions(val);
+    kineticsSel.innerHTML = kineticsModelOptions(val, { gas: storedConfig.gas });
     kineticsSel.value = val;
+  }
+  const wallSel = document.querySelector<HTMLSelectElement>('#wall-reaction-mode');
+  if (wallSel) {
+    const val = parseWallReactionMode(wallSel.value);
+    wallSel.innerHTML = wallReactionModeOptions(val);
+    wallSel.value = val;
   }
   const siteSel = document.querySelector<HTMLSelectElement>('select[name="hydrogenSiteSaturation"]');
   if (siteSel) {

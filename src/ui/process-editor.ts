@@ -1,13 +1,17 @@
-import type { Config, ProcessSegment } from '../model';
+import { pressureBoundsForKinetics, temperatureBoundsForKinetics, type Config, type ProcessSegment } from '../model';
 import { t } from '../i18n.ts';
 import { escapeHtml } from './dom';
 
-const fields = [
-  ['hours', 'schedule.hours', 0.01, 500],
-  ['temperature', 'schedule.temperature', 800, 1300],
-  ['pressure', 'schedule.pressure', 1, 100],
-  ['flow', 'schedule.flow', 0.1, 100],
-] as const;
+function segmentFieldsFor(config: Config) {
+  const [minTemp, maxTemp] = temperatureBoundsForKinetics(config.kineticsModel);
+  const [minPress, maxPress] = pressureBoundsForKinetics(config.kineticsModel);
+  return [
+    ['hours', 'schedule.hours', 0.01, 500],
+    ['temperature', 'schedule.temperature', minTemp, maxTemp],
+    ['pressure', 'schedule.pressure', minPress, maxPress],
+    ['flow', 'schedule.flow', 0.1, 100],
+  ] as const;
+}
 
 export function readSchedule(host: HTMLElement): ProcessSegment[] {
   return Array.from(host.querySelectorAll<HTMLFieldSetElement>('fieldset'), row => {
@@ -41,6 +45,7 @@ export function readSchedule(host: HTMLElement): ProcessSegment[] {
 }
 
 export function renderSchedule(host: HTMLElement, config: Config): void {
+  const fields = segmentFieldsFor(config);
   host.innerHTML = config.schedule.map((segment, i) => {
     const isPulse = segment.mode === 'pulse';
     return `<fieldset class="process-row">

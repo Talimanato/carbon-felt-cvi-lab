@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setLocale, withLocale } from '../src/i18n.ts';
 import { en } from '../src/locales/en.ts';
 import { zhCN } from '../src/locales/zh-CN.ts';
 import {
+  CURRENT_KINETIC_MODEL_VERSION,
   DEFAULT,
+  isKineticsModelCompatibleWithGas,
+  pressureBoundsForKinetics,
   simulate,
+  temperatureBoundsForKinetics,
   validateConfig,
   type BoundaryAudit,
+  type KineticsModel,
   type SpeciesConvergenceStep,
   type SpeciesConvergenceSummary,
+  type WallReactionMode,
 } from '../src/model.ts';
 import {
   RECOMMENDED_ADAPTIVE_SPECIES_RELAXATION,
@@ -29,6 +36,7 @@ import {
   formatValidationAccuracy,
   formatValidationIssues,
   inletVelocityOnModeSwitch,
+  isPresetMethaneCompatible,
   isPresetPropaneCompatible,
   kineticsModelOptions,
   microstructureModelOptions,
@@ -41,6 +49,7 @@ import {
   parseSubstepConservationMode,
   parseTextureDensityModel,
   parseThermalBoundaryMode,
+  parseWallReactionMode,
   siteModelOptions,
   speciesConvergenceStepTable,
   speciesRelaxationOnModeSwitch,
@@ -48,6 +57,7 @@ import {
   textureDensityModelOptions,
   thermalBoundaryModeOptions,
   validationTable,
+  wallReactionModeOptions,
   type BlindCatalogDataset,
   type Matrix,
 } from '../src/ui/acceptance.ts';
@@ -1732,4 +1742,551 @@ test('BOUNDARY_B6A_VOL_RELAX preserves step 0 prefix and omits prefix for null/u
   }], 'loaded'));
   assert.ok(html.includes('2.5D PAN carbon felt (50 mm dia x 10 mm, rho0=0.45 g/cm3)'));
   assert.ok(html.includes('300 sccm CH4/H2 (STP)'));
+});
+
+test('M6 option builders, parsers, gas compatibility, conditional 1450C/0.25kPa validation, and kineticScaleSource demotion', () => {
+  assert.equal(DEFAULT.wallReactionMode, 'off');
+
+  // Round-trip all kineticsModel literals including M6 options
+  for (const model of ['legacy', 'm3-lh-saturated', 'm3-lh-pathway', 'm6-propane-pathway', 'm6-high-t-soot'] as const) {
+    const selected = kineticsModelOptions(model).match(/value="([^"]+)" selected/g);
+    assert.deepEqual(selected, [`value="${model}" selected`]);
+    assert.equal(parseKineticsModel(model), model);
+  }
+  assert.throws(() => parseKineticsModel('m6-unknown'));
+
+  // Gas-aware option filtering & methaneOnly CVI-7/1 exclusion
+  const propaneOpts = kineticsModelOptions('m6-propane-pathway', { gas: 'propane' });
+  assert.match(propaneOpts, /value="m6-propane-pathway" selected>/);
+  assert.match(propaneOpts, /value="m6-high-t-soot"  disabled>/);
+  assert.match(propaneOpts, /value="m3-lh-pathway"  disabled>/);
+  const methaneOpts = kineticsModelOptions('m6-high-t-soot', { gas: 'methane' });
+  assert.match(methaneOpts, /value="m6-high-t-soot" selected>/);
+  assert.match(methaneOpts, /value="m6-propane-pathway"  disabled>/);
+  const cviMethaneOnlyOpts = kineticsModelOptions('legacy', { methaneOnly: true });
+  assert.equal(cviMethaneOnlyOpts.includes('m6-propane-pathway'), false);
+  assert.equal(cviMethaneOnlyOpts.includes('m6-high-t-soot'), true);
+
+  assert.equal(isKineticsModelCompatibleWithGas('m6-propane-pathway', 'propane'), true);
+  assert.equal(isKineticsModelCompatibleWithGas('m6-propane-pathway', 'methane'), false);
+  assert.equal(isKineticsModelCompatibleWithGas('m6-high-t-soot', 'methane'), true);
+  assert.equal(isKineticsModelCompatibleWithGas('m6-high-t-soot', 'propane'), false);
+  assert.deepEqual(temperatureBoundsForKinetics('m6-high-t-soot'), [800, 1450]);
+  assert.deepEqual(temperatureBoundsForKinetics('legacy'), [800, 1300]);
+  assert.deepEqual(pressureBoundsForKinetics('m6-high-t-soot'), [0.25, 100]);
+  assert.deepEqual(pressureBoundsForKinetics('m6-propane-pathway'), [1, 100]);
+
+  // Round-trip wallReactionMode
+  for (const mode of ['off', 'graphite-wall'] as const) {
+    const selected = wallReactionModeOptions(mode).match(/value="([^"]+)" selected/g);
+    assert.deepEqual(selected, [`value="${mode}" selected`]);
+    assert.equal(parseWallReactionMode(mode), mode);
+  }
+  assert.throws(() => parseWallReactionMode('quartz-wall'));
+
+  // Pre-M6 JSON omitting wallReactionMode defaults cleanly to 'off'
+  const preM6 = { ...DEFAULT } as Record<string, unknown>;
+  delete preM6.wallReactionMode;
+  assert.equal(validateConfig(preM6).wallReactionMode, 'off');
+
+  // M6-A propane kinetics validation
+  const m6Propane = validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm6-propane-pathway' });
+  assert.equal(m6Propane.kineticsModel, 'm6-propane-pathway');
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm6-propane-pathway' }), /丙烷/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm6-propane-pathway', solverEngine: 'openfoam-cantera' }), /Python FVM/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm6-propane-pathway', couplingMode: 'two-scale', layout: 'stack' }), /双向耦合/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm6-propane-pathway', mechanismYaml: 'description: custom' }), /Cantera/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm6-propane-pathway', hydrogenSiteSaturation: true }), /互斥|甲烷/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm6-propane-pathway', temperature: 1350 }), /1300/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm6-propane-pathway', pressure: 0.5 }), /1–100/);
+
+  // M6-B high-T soot kinetics unlocks 1450 C and 0.25 kPa (including schedule & zoneTemperatures)
+  const m6HighT = validateConfig({
+    ...DEFAULT,
+    gas: 'methane',
+    kineticsModel: 'm6-high-t-soot',
+    wallReactionMode: 'graphite-wall',
+    temperature: 1450,
+    pressure: 0.25,
+    zoneTemperatures: [1350, 1400, 1450],
+    schedule: [{ hours: 10, temperature: 1400, pressure: 0.27, flow: 1, ramp: false, flip: false, stripDepthMm: 0 }],
+  });
+  assert.equal(m6HighT.temperature, 1450);
+  assert.equal(m6HighT.pressure, 0.25);
+  assert.equal(m6HighT.wallReactionMode, 'graphite-wall');
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm6-high-t-soot', temperature: 1451 }), /1450/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm6-high-t-soot', pressure: 0.2 }), /0\.25/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm6-high-t-soot' }), /甲烷/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm6-high-t-soot', hydrogenSiteSaturation: 'local' }), /互斥/);
+  // Legacy / M3 still strictly rejects > 1300 C or < 1 kPa
+  assert.throws(() => validateConfig({ ...DEFAULT, temperature: 1350 }), /1300/);
+  assert.throws(() => validateConfig({ ...DEFAULT, pressure: 0.5 }), /1–100/);
+  assert.throws(() => validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-pathway', temperature: 1350 }), /1300/);
+
+  // wallReactionMode validation
+  assert.equal(validateConfig({ ...DEFAULT, gas: 'propane', wallReactionMode: 'graphite-wall' }).wallReactionMode, 'graphite-wall');
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'argon', wallReactionMode: 'graphite-wall' }), /壁面/);
+  assert.throws(() => validateConfig({ ...DEFAULT, solverEngine: 'openfoam-cantera', wallReactionMode: 'graphite-wall' }), /Python FVM/);
+  assert.throws(() => validateConfig({ ...DEFAULT, couplingMode: 'two-scale', layout: 'stack', wallReactionMode: 'graphite-wall' }), /双向耦合/);
+  assert.throws(() => validateConfig({ ...DEFAULT, mechanismYaml: 'description: custom', wallReactionMode: 'graphite-wall' }), /Cantera/);
+  assert.throws(() => validateConfig({ ...DEFAULT, wallReactionMode: 'invalid' as unknown as WallReactionMode }), /不支持的选项/);
+
+  // Calibrated provenance demotes to manual on any M6 option
+  const calBase = {
+    ...DEFAULT,
+    kineticScale: 1.2,
+    kineticScaleSource: 'calibrated' as const,
+    kineticScaleModelVersion: CURRENT_KINETIC_MODEL_VERSION,
+  };
+  assert.equal(validateConfig({ ...calBase, kineticsModel: 'm6-high-t-soot' }).kineticScaleSource, 'manual');
+  assert.equal(validateConfig({ ...calBase, gas: 'propane', kineticsModel: 'm6-propane-pathway' }).kineticScaleSource, 'manual');
+  assert.equal(validateConfig({ ...calBase, wallReactionMode: 'graphite-wall' }).kineticScaleSource, 'manual');
+});
+
+test('M6 validationTable trial banners, transferTable header, and 4 new WINDOW_* codes in zh-CN and en (0 CJK)', () => {
+  const metric = { value: 3.0, limit: 10, stretch: 5, passed: true };
+  const catalog: Matrix = {
+    quantitativeCases: [{
+      id: 'Li-2006',
+      knownGap: 'Single-preform proxy',
+      target: { finalTotalPorosityPct: 25 },
+      prediction: { finalPorosityPct: 24.5 },
+      error: { densityGainRelativePct: 1.5, transientMeanAbsDensityGainRelativePct: null, radialRmsDensityErrorGcm3: null },
+    }],
+    li2008Source: { paper: 'Li 2008', doi: '10.1016/j.compscitech.2007.07.007', knownGap: 'Single slice' },
+  };
+  const fakeScorecard = {
+    protocol: 'CVI-7/1',
+    metrics: { meanGainPct: metric, worstEndpointPct: metric, worstRadialRMSE: metric, worstCarbonPct: metric },
+  };
+  const devMetrics = {
+    meanGainPct: metric,
+    worstEndpointPct: metric,
+    worstRadialRMSE: { value: 0.05, limit: 0.1, stretch: 0.05, passed: true },
+    worstCarbonPct: { value: 0.15, limit: 1, stretch: 0.1, passed: true },
+  };
+
+  for (const patch of [
+    { kineticsModel: 'm6-high-t-soot' as KineticsModel },
+    { kineticsModel: 'm6-propane-pathway' as KineticsModel },
+    { wallReactionMode: 'graphite-wall' as WallReactionMode },
+    { kineticsModel: 'm6-high-t-soot' as KineticsModel, wallReactionMode: 'graphite-wall' as WallReactionMode },
+  ]) {
+    const run: Matrix = { ...catalog, ...patch, scorecard: fakeScorecard, developmentMetrics: devMetrics };
+    const zhHtml = withLocale('zh-CN', () => validationTable(catalog, run, 'standard'));
+    assert.match(zhHtml, /class="audit-warn"/);
+    assert.doesNotMatch(zhHtml, /CVI-7/);
+    const enHtml = withLocale('en', () => validationTable(catalog, run, 'standard'));
+    assert.match(enHtml, /class="audit-warn"/);
+    assert.doesNotMatch(enHtml, /CVI-7/);
+    assert.equal(/[\u4e00-\u9fff]/.test(enHtml), false, 'English M6 validationTable must have zero CJK');
+  }
+
+  // transferTable displays M6 header cleanly
+  const m6TransferEn = withLocale('en', () => validationTable(catalog, {
+    ...catalog,
+    kineticsModel: 'm6-high-t-soot',
+    wallReactionMode: 'graphite-wall',
+    li2008Transfer: {
+      source: catalog.li2008Source!,
+      macroSteps: 4,
+      boundary: 'proxy',
+      kineticsModel: 'm6-high-t-soot',
+      wallReactionMode: 'graphite-wall',
+      cases: [{
+        fiberVolumeFractionPct: 7.1,
+        speciesIterations: 8,
+        curve: { rmseGcm3: 0.04, maxAbsErrorGcm3: 0.08, points: [{ timeHours: 30, targetDensityGcm3: 1.0, predictedDensityGcm3: 1.02 }] },
+        profiles: [],
+      }],
+    },
+  }));
+  assert.match(m6TransferEn, /M6 trial setup:[\s\S]*m6-high-t-soot[\s\S]*graphite-wall/);
+  assert.equal(/[\u4e00-\u9fff]/.test(m6TransferEn), false);
+
+  // 4 new M6 WINDOW_* codes format cleanly in both en (0 CJK) and zh-CN
+  const m6Codes = [
+    'WINDOW_M6_PROPANE_PATHWAY',
+    'WINDOW_M6_HIGH_T_SOOT',
+    'WINDOW_M6_GRAPHITE_WALL',
+    'WINDOW_HIGH_T_ABOVE_1300C',
+  ];
+  const m6Validation = {
+    quantitativeStatus: 'uncalibrated-nominal-model',
+    kineticScale: 1,
+    accuracyStatement: 'stale',
+    windowIssues: m6Codes.map(() => '旧中文'),
+    windowIssueCodes: m6Codes,
+    windowIssueEntries: m6Codes.map(code => ({ code, params: {} })),
+    requiredForPaperReproduction: [],
+  };
+  const enIssues = withLocale('en', () => formatValidationIssues(m6Validation));
+  assert.equal(enIssues.length, 4);
+  for (const line of enIssues) assert.equal(/[\u4e00-\u9fff]/.test(line), false, `CJK in en window issue: ${line}`);
+  assert.match(enIssues[0], /m6-propane-pathway/i);
+  assert.match(enIssues[1], /m6-high-t-soot/i);
+  assert.match(enIssues[2], /graphite-wall/i);
+  assert.match(enIssues[3], /1300 °C/);
+
+  const zhIssues = withLocale('zh-CN', () => formatValidationIssues(m6Validation));
+  assert.equal(zhIssues.length, 4);
+  assert.match(zhIssues[0], /m6-propane-pathway/);
+  assert.match(zhIssues[1], /m6-high-t-soot/);
+  assert.match(zhIssues[2], /graphite-wall/);
+  assert.match(zhIssues[3], /1300 °C/);
+});
+
+test('M6 quantitative sootCarbonLossPct, sootYieldPct, and wallDepositionPct render in auditSummary, report.ts, and ProductionPanels', async () => {
+  const audit = {
+    carbonLimitPct: 1,
+    carbonImbalancePct: 0.0004,
+    maxInstantaneousCarbonImbalancePct: 0.00001,
+    carbonImbalanceG: 1e-6,
+    maxFlowImbalancePct: 0.01,
+    solidInventoryDefectG: 0,
+    maxAbsEnergyEquationDefectW: null,
+    sootCarbonLossPct: 37.4,
+    sootYieldPct: 51.06,
+    sootFluxMolS: 0.0012,
+    sootAerosolG: 1.42,
+    peakSootAreaMInv: 18.5,
+    wallDepositionPct: 2.94,
+    wallFluxMolS: 0.00009,
+    wallDepositedG: 0.112,
+  };
+
+  const auditZh = withLocale('zh-CN', () => auditSummary(audit));
+  assert.match(auditZh, /炭黑气溶胶碳损失[\s\S]*37\.40% \(1\.42 g\)/);
+  assert.match(auditZh, /炭黑转化收率[\s\S]*51\.06%/);
+  assert.match(auditZh, /峰值炭黑比表面积 A_s[\s\S]*18\.5 m⁻¹/);
+  assert.match(auditZh, /高温石墨壁面沉积[\s\S]*2\.94% \(0\.112 g\)/);
+
+  const auditEn = withLocale('en', () => auditSummary(audit));
+  assert.match(auditEn, /Soot Aerosol Carbon Loss[\s\S]*37\.40% \(1\.42 g\)/);
+  assert.match(auditEn, /Soot Carbon Yield[\s\S]*51\.06%/);
+  assert.match(auditEn, /Hot Wall Carbon Deposition[\s\S]*2\.94% \(0\.112 g\)/);
+  assert.equal(/[\u4e00-\u9fff]/.test(auditEn), false);
+
+  const sim = simulate(validateConfig({
+    ...DEFAULT,
+    kineticsModel: 'm6-high-t-soot',
+    wallReactionMode: 'graphite-wall',
+    temperature: 1400,
+    pressure: 2.67,
+    hours: 15,
+  }));
+  sim.sootRisk = {
+    riskIndex: 0.92,
+    level: 'high',
+    peakLocationMm: [0, 80, 0],
+    recommendation: 'High soot risk',
+    sootCarbonLossPct: 72.74,
+    sootYieldPct: 81.2,
+    peakSootAreaMInv: 42.3,
+    wallDepositionPct: 6.8,
+  };
+  sim.diagnostics = {
+    pressureDropPa: 0.12,
+    massImbalancePct: 0.01,
+    reynolds: 3.1,
+    carbonEfficiencyPct: 12.4,
+    meanThiele: 0.85,
+    maxThiele: 1.42,
+    crustingRatio: 1.25,
+    feltMeanTempC: 1400,
+    feltDeltaTempC: 12,
+    thermalPowerKw: 5.5,
+    emPowerKw: 0,
+    ecviVoltageV: 0,
+    ecviResistanceOhm: 0,
+    emApplicable: false,
+    finalMeanDensity: 0.79,
+    finalUniformity: 88,
+    finalGainG: 14.2,
+    finalPorosityPct: 55,
+    converged: true,
+    numericalAudit: audit,
+    sootCarbonLossPct: 72.74,
+    sootYieldPct: 81.2,
+    wallDepositionPct: 6.8,
+  };
+
+  const reportEn = withLocale('en', () => generateEngineeringReportHtml(sim, 0));
+  assert.equal(/[\u4e00-\u9fff]/.test(reportEn), false);
+  assert.match(reportEn, /M6 high-T \/ low-P methane kinetics trial/);
+  assert.match(reportEn, /M6 hot graphite wall reactions trial/);
+  assert.match(reportEn, /Hot Graphite Wall Reactions[\s\S]*graphite-wall/);
+  assert.match(reportEn, /Soot Aerosol Carbon Loss[\s\S]*37\.40%/);
+  assert.match(reportEn, /Hot Wall Carbon Deposition[\s\S]*2\.94%/);
+
+  const reportZh = withLocale('zh-CN', () => generateEngineeringReportHtml(sim, 0));
+  assert.match(reportZh, /M6 高温低压甲烷动力学试算/);
+  assert.match(reportZh, /M6 高温石墨壁面反应试算/);
+  assert.match(reportZh, /高温石墨壁面反应[\s\S]*graphite-wall/);
+  assert.match(reportZh, /高温壁面碳沉积[\s\S]*2\.94%/);
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker {}',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { ProductionPanels } = await import('../src/ui/production-panels.ts');
+    const prodPanel = new ProductionPanels();
+    const prodEn = withLocale('en', () => prodPanel.renderMarkup(sim));
+    assert.equal(/[\u4e00-\u9fff]/.test(prodEn), false);
+    assert.match(prodEn, /Soot C loss 72\.74%/);
+    assert.match(prodEn, /Soot yield 81\.20%/);
+    assert.match(prodEn, /Wall dep\. 6\.80%/);
+
+    const prodZh = withLocale('zh-CN', () => prodPanel.renderMarkup(sim));
+    assert.match(prodZh, /炭黑碳损失 72\.74%/);
+    assert.match(prodZh, /炭黑收率 81\.20%/);
+    assert.match(prodZh, /壁面沉积 6\.80%/);
+  } finally {
+    hooks.deregister();
+  }
+});
+
+test('M6 symmetric blindValidationResultsHtml renders PRESET_PROPANE_ONLY, PRESET_METHANE_ONLY, M6 presets, zero score-cell, and zero CJK in en', () => {
+  const m6Presets = [
+    { id: 'legacy', label: 'Legacy', microstructureModel: 'legacy' as const, kineticsModel: 'legacy' as const, supportedGases: ['methane' as const, 'propane' as const] },
+    { id: 'm6-propane-pathway', label: 'M6 Propane Pathway', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-propane-pathway' as const, supportedGases: ['propane' as const] },
+    { id: 'm6-high-t-soot', label: 'M6 High-T Soot', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-high-t-soot' as const, wallReactionMode: 'off' as const, supportedGases: ['methane' as const] },
+    { id: 'm6-high-t-soot-wall', label: 'M6 High-T Soot + Wall', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-high-t-soot' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['methane' as const] },
+  ];
+  assert.equal(isPresetPropaneCompatible(m6Presets[0]), true);
+  assert.equal(isPresetMethaneCompatible(m6Presets[0]), true);
+  assert.equal(isPresetPropaneCompatible(m6Presets[1]), true);
+  assert.equal(isPresetMethaneCompatible(m6Presets[1]), false);
+  assert.equal(isPresetPropaneCompatible(m6Presets[2]), false);
+  assert.equal(isPresetMethaneCompatible(m6Presets[2]), true);
+  assert.equal(isPresetPropaneCompatible(m6Presets[3]), false);
+  assert.equal(isPresetMethaneCompatible(m6Presets[3]), true);
+
+  const runPayload = {
+    protocol: 'Phase-M6-Independent-Blind-Validation-Frozen-Models',
+    split: 'blind',
+    scored: false,
+    scorecard: null as null,
+    frozenParameters: true,
+    zeroFitting: true,
+    gridResolution: 'fast',
+    elapsedSec: 4.56,
+    results: {
+      'sohda1997-tanso-methane': {
+        sourceId: 'sohda1997-tanso-methane',
+        split: 'blind',
+        presets: [
+          {
+            modelPreset: 'm6-high-t-soot-wall',
+            wallReactionMode: 'graphite-wall',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'rmse3a', label: '3A RMSE', value: 2.449, unit: 'µm/h' },
+                { key: 'sootLoss', label: 'Soot Loss', value: 78.95, unit: '%' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 0.0001,
+              elapsedSec: 2.1,
+            },
+            displayCases: [{
+              caseId: 'T1400-P20Torr',
+              condition: '1400 °C · 2.67 kPa · CH₄',
+              metricLabel: 'Wall Rate',
+              observed: '6.38 µm/h',
+              predicted: '5.13 µm/h',
+              error: '0.997 µm/h',
+              failedSteps: 0,
+              carbonImbalancePct: 0.0001,
+            }],
+          },
+          {
+            modelPreset: 'm6-propane-pathway',
+            skipped: true,
+            skipCode: 'PRESET_PROPANE_ONLY',
+            skipReason: 'Propane only',
+          },
+        ],
+      },
+      'vignoles2012-lcts-propane': {
+        sourceId: 'vignoles2012-lcts-propane',
+        split: 'blind',
+        presets: [
+          {
+            modelPreset: 'm6-propane-pathway',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'borderMape', label: 'Border MAPE', value: 39.45, unit: '%' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 0.0001,
+              elapsedSec: 1.8,
+            },
+          },
+          {
+            modelPreset: 'm6-high-t-soot',
+            skipped: true,
+            skipCode: 'PRESET_METHANE_ONLY',
+            skipReason: 'Methane only',
+          },
+          {
+            modelPreset: 'm3-lh-pathway',
+            skipped: true,
+            skipCode: 'PRESET_METHANE_ONLY',
+            skipReason: 'Methane only',
+          },
+        ],
+      },
+    },
+  };
+
+  const enHtml = withLocale('en', () => blindValidationResultsHtml(runPayload));
+  assert.equal(/[\u4e00-\u9fff]/.test(enHtml), false, 'English M6 blind results must contain zero CJK');
+  assert.doesNotMatch(enHtml, /score-cell|\bPass\b|达标/);
+  assert.match(enHtml, /m6-high-t-soot-wall[\s\S]*2\.449[\s\S]*78\.95/);
+  assert.match(enHtml, /Skipped — Propane-only M6 kinetics preset \(methane dataset\)/);
+  assert.match(enHtml, /Skipped — Methane-only M6 kinetics preset \(propane dataset\)/);
+  assert.match(enHtml, /Skipped — Methane-only M3 kinetics preset \(propane dataset\)/);
+
+  const zhHtml = withLocale('zh-CN', () => blindValidationResultsHtml(runPayload));
+  assert.doesNotMatch(zhHtml, /score-cell|\bPass\b|达标/);
+  assert.match(zhHtml, /已跳过 — M6 动力学预设仅支持丙烷（甲烷数据集）/);
+  assert.match(zhHtml, /已跳过 — M6 动力学预设仅支持甲烷（丙烷数据集）/);
+  assert.match(zhHtml, /已跳过 — M3 动力学预设仅支持甲烷（丙烷数据集）/);
+});
+
+test('M6 offline refusal guards, hydrateBackendSimulation soot/wall passthrough, and mobile CSS polish are wired cleanly', async () => {
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker { postMessage(msg) { this.onmessage?.({ data: { id: msg.id, error: "MOCK_WORKER_REACHED" } }); } }',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const client = await import('../src/simulation-client.ts');
+    const m6Cases = [
+      validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm6-propane-pathway' }),
+      validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm6-high-t-soot', temperature: 1400, pressure: 0.5 }),
+      validateConfig({ ...DEFAULT, wallReactionMode: 'graphite-wall' }),
+    ];
+    for (const cfg of m6Cases) {
+      setLocale('en');
+      await assert.rejects(() => client.calculateWorker(cfg), err => {
+        assert.ok(err instanceof Error);
+        assert.equal(/[\u4e00-\u9fff]/.test(err.message), false);
+        return /M6.*Python FVM/i.test(err.message);
+      });
+      await assert.rejects(() => client.calculate(cfg), /M6.*Python FVM/i);
+
+      setLocale('zh-CN');
+      await assert.rejects(() => client.calculateWorker(cfg), /M6 可选物理试算选项.*Python FVM/);
+      await assert.rejects(() => client.calculate(cfg), /M6 可选物理试算选项.*Python FVM/);
+    }
+
+    // Verify hydrateBackendSimulation preserves additive M6 soot/wall carbon fields
+    const hydrated = client.hydrateBackendSimulation({
+      config: m6Cases[1],
+      cells: [],
+      frames: [],
+      volume: 10,
+      initialMass: 2,
+      sootRisk: {
+        riskIndex: 0.9,
+        level: 'high',
+        peakLocationMm: [0, 50, 0],
+        recommendation: 'High soot',
+        sootCarbonLossPct: 46.76,
+        sootYieldPct: 51.13,
+        sootFluxMolS: 0.0005,
+        sootAerosolG: 0.88,
+        peakSootAreaMInv: 24.5,
+      },
+      diagnostics: {
+        pressureDropPa: 0.1,
+        massImbalancePct: 0.01,
+        reynolds: 2,
+        carbonEfficiencyPct: 18,
+        meanThiele: 0.5,
+        maxThiele: 0.9,
+        crustingRatio: 1.1,
+        feltMeanTempC: 1315,
+        feltDeltaTempC: 10,
+        thermalPowerKw: 4,
+        emPowerKw: 0,
+        ecviVoltageV: 0,
+        ecviResistanceOhm: 0,
+        emApplicable: false,
+        finalMeanDensity: 0.9,
+        finalUniformity: 90,
+        finalGainG: 12,
+        finalPorosityPct: 60,
+        sootCarbonLossPct: 46.76,
+        wallDepositionPct: 2.2,
+        numericalAudit: {
+          carbonImbalancePct: 0.0001,
+          carbonImbalanceG: 1e-6,
+          maxFlowImbalancePct: 0.01,
+          solidInventoryDefectG: 0,
+          maxAbsEnergyEquationDefectW: null,
+          sootCarbonLossPct: 46.76,
+          sootYieldPct: 51.13,
+          sootFluxMolS: 0.0005,
+          sootAerosolG: 0.88,
+          peakSootAreaMInv: 24.5,
+          wallDepositionPct: 2.2,
+          wallFluxMolS: 0.00002,
+          wallDepositedG: 0.041,
+        },
+      },
+      provenance: {
+        parameterHash: 'abc',
+        hashFormat: 'sha256',
+        solverVersion: '2.0.0',
+        gridResolution: 'fast',
+        kineticScaleSource: 'nominal',
+        kineticScaleModelVersion: 'legacy',
+        kineticsModel: 'm6-high-t-soot',
+        wallReactionMode: 'graphite-wall',
+      },
+    });
+    assert.equal(hydrated.sootRisk?.sootCarbonLossPct, 46.76);
+    assert.equal(hydrated.sootRisk?.peakSootAreaMInv, 24.5);
+    assert.equal(hydrated.diagnostics?.numericalAudit?.sootYieldPct, 51.13);
+    assert.equal(hydrated.diagnostics?.numericalAudit?.wallDepositionPct, 2.2);
+    assert.equal(hydrated.diagnostics?.numericalAudit?.wallDepositedG, 0.041);
+    assert.equal(hydrated.provenance?.wallReactionMode, 'graphite-wall');
+  } finally {
+    setLocale('zh-CN');
+    hooks.deregister();
+  }
+
+  // Verify M6 UI controls, symmetric blind runner, and mobile CSS polish
+  const root = resolve(import.meta.dirname, '..');
+  const workbench = readFileSync(resolve(root, 'src/workbench.ts'), 'utf8');
+  const main = readFileSync(resolve(root, 'src/main.ts'), 'utf8');
+  const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
+  const css = readFileSync(resolve(root, 'src/ui/studies.css'), 'utf8');
+
+  assert.ok(workbench.includes('id="wall-reaction-mode"'));
+  assert.ok(workbench.includes('id="m6-physics-hint"'));
+  assert.ok(main.includes('syncBoundsForKinetics('));
+  assert.ok(main.includes('isKineticsModelCompatibleWithGas('));
+  assert.ok(studies.includes('id="matrix-wall-reaction"'));
+  assert.ok(studies.includes('methaneOnly: true'));
+  assert.ok(studies.includes('isPresetMethaneCompatible('));
+  assert.ok(studies.includes('blind-gas-c3h8-only'));
+  assert.match(css, /\.blind-result-card th:first-child[\s\S]*white-space:\s*nowrap/);
+  assert.match(css, /\.blind-result-card td:first-child[\s\S]*min-width:\s*112px/);
 });
