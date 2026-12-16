@@ -616,11 +616,6 @@ def _solve_thermal_3d_danckwerts_pid(
         t_h_field = np.full((nz, ny, nx), t_set_k + 18.0, dtype=np.float64)
         return _solve_once(t_h_field, initial_T_k)
 
-    if len(config.zoneTemperatures) == 3:
-        z_prof = _zone_heater_temperature_k(config, ny)
-        t_h_field = np.broadcast_to(z_prof[None, :, None], (nz, ny, nx)).copy()
-        return _solve_once(t_h_field, initial_T_k)
-
     rad_2d = np.hypot(grid.x_centers[None, :], grid.z_centers[:, None])
     hot_zone_mask = (
         (np.abs(grid.y_centers)[None, :, None] <= 0.25 * grid.height)
@@ -630,15 +625,28 @@ def _solve_thermal_3d_danckwerts_pid(
     if not np.any(hot_zone_mask):
         hot_zone_mask = (grid.region == POROUS) | (grid.region == GAS)
 
+    if len(config.zoneTemperatures) == 3:
+        z_prof = _zone_heater_temperature_k(config, ny)
+        t_target_k = float(np.mean(z_prof)) - 18.0
+        z_delta = (z_prof - 18.0) - t_target_k
+    else:
+        t_target_k = t_set_k
+        z_delta = None
+
+    def _heater_field(off: float) -> np.ndarray:
+        if z_delta is not None:
+            return np.broadcast_to((t_target_k + z_delta + off)[None, :, None], (nz, ny, nx)).copy()
+        return np.full((nz, ny, nx), t_target_k + off, dtype=np.float64)
+
     offset = 105.0 if surface_radiation is None else 18.0
-    res = _solve_once(np.full((nz, ny, nx), t_set_k + offset, dtype=np.float64), initial_T_k)
+    res = _solve_once(_heater_field(offset), initial_T_k)
     for _ in range(2):
         t_meas = float(np.mean(res.temperature_k[hot_zone_mask]))
-        err = t_set_k - t_meas
+        err = t_target_k - t_meas
         if abs(err) < 0.15:
             break
         offset = float(np.clip(offset + err * 1.10, -200.0, 600.0))
-        res = _solve_once(np.full((nz, ny, nx), t_set_k + offset, dtype=np.float64), res.temperature_k)
+        res = _solve_once(_heater_field(offset), res.temperature_k)
     return res
 
 

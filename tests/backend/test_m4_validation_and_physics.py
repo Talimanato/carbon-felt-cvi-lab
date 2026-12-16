@@ -449,6 +449,52 @@ def test_m4a_2d_danckwerts_thermal_inlet_smoke():
     assert res["diagnostics"]["numericalAudit"]["maxFlowImbalancePct"] < 1.0
 
 
+def test_m4a_3d_danckwerts_pid_three_zone_temperatures_tracks_mean():
+    # Regression guard: 3-zone zoneTemperatures must keep relative axial profile AND run 2-pass PID
+    # targeting t_zone_mean rather than collapsing by ~-90 C under kx_base / heater_scale.
+    cfg_up = Config(
+        layout="rack",
+        gridResolution="standard",
+        macroSteps=2,
+        hours=8.0,
+        temperature=1050.0,
+        zoneTemperatures=[990.0, 1020.0, 1050.0],
+        thermalBoundaryMode="danckwerts-pid",
+    )
+    cfg_dn = Config(
+        layout="rack",
+        gridResolution="standard",
+        macroSteps=2,
+        hours=8.0,
+        temperature=1050.0,
+        zoneTemperatures=[1050.0, 1020.0, 990.0],
+        thermalBoundaryMode="danckwerts-pid",
+    )
+    res_up = run_simulation(cfg_up)
+    res_dn = run_simulation(cfg_dn)
+    assert res_up["solverModeUsed"] == "3d"
+    felt_mean_up = float(res_up["diagnostics"]["feltMeanTempC"])
+    felt_mean_dn = float(res_dn["diagnostics"]["feltMeanTempC"])
+    # Tracks t_zone_mean = 1020 C (not collapsed ~930 C, and distinct from config.temperature = 1050 C)
+    assert 1005.0 <= felt_mean_up <= 1035.0, f"3-zone danckwerts-pid feltMeanTempC={felt_mean_up:.2f} C"
+    assert 1005.0 <= felt_mean_dn <= 1035.0, f"3-zone danckwerts-pid feltMeanTempC={felt_mean_dn:.2f} C"
+
+    def _top_minus_bot(res: dict) -> float:
+        vox = res["voxel"]
+        shape = (vox["nz"], vox["ny"], vox["nx"])
+        temp_3d = np.frombuffer(base64.b64decode(vox["temperatureStagesB64"][-1]), dtype=np.float32).reshape(shape)
+        rho_3d = np.frombuffer(base64.b64decode(vox["densityStagesB64"][-1]), dtype=np.float32).reshape(shape)
+        porous = rho_3d > 0.0
+        y_norm = np.linspace(-0.5, 0.5, vox["ny"], dtype=np.float64)
+        y_bot = np.broadcast_to((y_norm < -0.1)[None, :, None], shape) & porous
+        y_top = np.broadcast_to((y_norm > 0.1)[None, :, None], shape) & porous
+        assert np.any(y_bot) and np.any(y_top)
+        return float(np.mean(temp_3d[y_top]) - np.mean(temp_3d[y_bot]))
+
+    # Preserves relative axial profile sign: upward ramp has warmer top-minus-bottom than downward ramp
+    assert _top_minus_bot(res_up) > _top_minus_bot(res_dn) + 1.0
+
+
 def test_m4a_4step_3d_tube_rikvold_substep_conservation():
     base_kw = dict(
         layout="tube",

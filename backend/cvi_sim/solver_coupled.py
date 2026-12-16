@@ -1383,8 +1383,9 @@ def run_simulation(
             base_dep_g = spec_res.total_c_rate * rate_factor * dt_sub
             if not two_scale and substep_mode == "pfr-damped":
                 cell_vol_arr = grid.vol if use_rz else grid.cell_vol
+                base_rc_g = float(np.sum(r_c_base * cell_vol_arr) * rate_factor * dt_sub)
                 raw_pot_mass_g = float(np.sum(r_c_sub * cell_vol_arr) * rate_factor * dt_sub)
-                gamma = raw_pot_mass_g / max(base_dep_g, 1.0e-18)
+                gamma = raw_pot_mass_g / max(base_rc_g, 1.0e-18)
                 eta0 = float(np.clip(spec_res.carbon_efficiency, 0.0, 0.9999))
                 if gamma > 1.0e-9 and eta0 > 1.0e-9:
                     r_c_sub = r_c_sub * ((1.0 - (1.0 - eta0) ** gamma) / (gamma * eta0))

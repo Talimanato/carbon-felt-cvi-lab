@@ -905,7 +905,7 @@ def solve_flow_3d(
     m_out = float(np.sum(-div_int[grid.outlet_mask]))
 
     if s_exp_3d is not None:
-        sum_s_exp = float(np.sum(s_exp_3d))
+        sum_s_exp = float(np.sum(np.where(~p_fix_it, s_exp_3d, 0.0)))
         mass_imbalance = abs((m_dot_in_actual + sum_s_exp) - m_out) / max(m_dot_in_actual, 1.0e-15)
         expansion_ratio = m_out / max(m_dot_in_actual, 1.0e-15)
     else:

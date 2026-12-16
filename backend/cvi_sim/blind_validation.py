@@ -302,7 +302,7 @@ BLIND_DATASETS: dict[str, dict[str, Any]] = {
         "substrate": "sintered-al2o3-domain-boundary",
         "fixture": "Vertical microbalance-suspended cylinder in 22 mm tubular reactor (suspension wire omitted)",
         "gasBasis": "Constant tau=1.0 s at 1100 C (0.01554-0.31085 SLM); Part II: P_tot=20 kPa CH4/Ar (p_CH4=2.5, 5, 10, 20 kPa); Part III: pure CH4 at P_tot=5, 10, 30, 50, 100 kPa + Akhare P_tot=100 kPa check",
-        "tpHistory": "Isothermal 1100 C (1373.15 K), isobaric per curve, 8–80 h continuous thermobalance curves (64 digitized points)",
+        "tpHistory": "Isothermal 1100 C (1373.15 K), isobaric per curve, 8–80 h continuous thermobalance curves (69 digitized points)",
         "measurementMethod": "In-situ continuous thermobalance relative mass gain dm/m0 [-] (Akhare et al. 2024 digitized CSVs)",
         "uncertainty": "Figure digitization uncertainty (~1-2% rel); experimental ceramic asymptote saturates at dm/m0 ~ 0.145-0.155 (eps_res ~ 12.7%)",
         "digitizedFlag": True,
