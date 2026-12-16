@@ -43,6 +43,7 @@ from backend.cvi_sim.solver_flow import solve_flow_2d, solve_flow_3d
 from backend.cvi_sim.solver_species import (
     _directional_diffusion_3d,
     _reaction_rates,
+    _species_iterations,
     _surface_terms,
     solve_species_2d,
 )
@@ -726,3 +727,34 @@ def test_3d_rack_and_tube_convergence_with_m3(layout, kinetics_model):
     assert report["checks"]["flowBalanced"] is True
     assert report["checks"]["carbonBalanced"] is True
     assert report["checks"]["speciesConvergenceOk"] is True
+
+
+def test_fixed_mode_species_iterations_floor_for_m3_kinetics():
+    assert _species_iterations(Config(), None, 4) == 4
+    assert _species_iterations(Config(), None, 3) == 3
+    assert _species_iterations(Config(kineticsModel="m3-lh-saturated"), None, 4) == 8
+    assert _species_iterations(Config(kineticsModel="m3-lh-pathway"), None, 3) == 8
+    assert _species_iterations(Config(kineticsModel="m3-lh-pathway"), None, 12) == 12
+
+
+def test_3d_m3_lh_pathway_zero_byproduct_conservation():
+    cfg = Config(
+        diameter=100.0, height=160.0, layout="single", layers=1, thickness=25.0,
+        hours=6.0, temperature=1080.0, pressure=20.0, gas="methane", carrier="nitrogen",
+        fraction=60.0, flow=2.0, gridResolution="fast", solverMode="3d", macroSteps=2,
+        microstructureModel="ts-bosanquet",
+        kineticsModel="m3-lh-pathway",
+        fiberOrientation="cylindrical-radial",
+        speciesConvergenceMode="adaptive",
+        speciesRtol=1.0e-3,
+        speciesMaxIterations=40,
+        speciesRelaxation=0.7,
+    )
+    res = run_simulation(cfg)
+    assert res["solverModeUsed"] == "3d"
+    audit = res["diagnostics"]["numericalAudit"]
+    assert audit["speciesConvergence"]["failedSteps"] == 0
+    assert audit["byproductFormedG"] == 0.0
+    assert audit["byproductOutletG"] == 0.0
+    assert audit["carbonImbalancePct"] is not None and audit["carbonImbalancePct"] < 1.0
+    assert audit["maxInstantaneousCarbonImbalancePct"] is not None and audit["maxInstantaneousCarbonImbalancePct"] < 0.1

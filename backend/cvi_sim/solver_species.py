@@ -472,7 +472,12 @@ def _saturating_site_fraction(config: Config) -> float:
 
 
 def _species_iterations(config: Config, mechanism: GasMechanism | None, requested: int) -> int:
-    if mechanism is not None or config.hydrogenSiteSaturation == "local" or _saturating_site_fraction(config):
+    if (
+        mechanism is not None
+        or config.hydrogenSiteSaturation == "local"
+        or _saturating_site_fraction(config)
+        or config.kineticsModel != "legacy"
+    ):
         return max(requested, 8)
     return requested
 
