@@ -1,6 +1,14 @@
 import type { ArrangementObject } from '../arrangement';
 import { meshStudyTable, type MeshStudy } from "./mesh-study.ts";
-import type { Simulation, SpeciesConvergenceMode, SpeciesConvergenceSummary } from '../model';
+import type {
+  FiberOrientation,
+  KineticsModel,
+  MicrostructureModel,
+  Simulation,
+  SiteSaturation,
+  SpeciesConvergenceMode,
+  SpeciesConvergenceSummary,
+} from '../model';
 import { calculateBackgroundStudy, requestStudy } from '../simulation-client';
 import { downloadJson, escapeHtml } from './dom';
 import { ProductionPanels } from './production-panels';
@@ -8,9 +16,15 @@ import { runHistory } from './run-history';
 import {
   auditSummary,
   boundaryAuditSummary,
+  fiberOrientationOptions,
   isSpeciesConvergenceFailed,
   isSpeciesStepFailed,
+  kineticsModelOptions,
   liBoundaries,
+  microstructureModelOptions,
+  parseFiberOrientation,
+  parseKineticsModel,
+  parseMicrostructureModel,
   parseSiteModel,
   siteModelOptions,
   speciesConvergenceStepTable,
@@ -191,6 +205,10 @@ export class StudiesPanel {
   private catalog?: Matrix;
   private validation?: Matrix;
   private validationGrid?: string;
+  private validationSites: SiteSaturation = false;
+  private validationMicrostructure: MicrostructureModel = 'legacy';
+  private validationKinetics: KineticsModel = 'legacy';
+  private validationFiberOrientation: FiberOrientation = 'isotropic';
   private validationSpeciesMode: SpeciesConvergenceMode = 'fixed';
   private validationSpeciesRtol = 1e-3;
   private validationSpeciesMaxIter = 40;
@@ -231,7 +249,22 @@ export class StudiesPanel {
       <section class="benchmark-panel"><h3>文献基准 · 固定指标</h3>
         <label class="toolbar-select">表面反应
           <select id="matrix-sites" ${this.validationRunning ? 'disabled' : ''}>
-            ${siteModelOptions(this.validation?.hydrogenSiteSaturation)}
+            ${siteModelOptions(this.validationSites)}
+          </select>
+        </label>
+        <label class="toolbar-select">微结构模型（M3）
+          <select id="matrix-microstructure" ${this.validationRunning ? 'disabled' : ''}>
+            ${microstructureModelOptions(this.validationMicrostructure)}
+          </select>
+        </label>
+        <label class="toolbar-select">动力学模型（M3）
+          <select id="matrix-kinetics" ${this.validationRunning ? 'disabled' : ''}>
+            ${kineticsModelOptions(this.validationKinetics)}
+          </select>
+        </label>
+        <label class="toolbar-select">纤维取向张量
+          <select id="matrix-fiber-orientation" ${this.validationRunning ? 'disabled' : ''}>
+            ${fiberOrientationOptions(this.validationFiberOrientation)}
           </select>
         </label>
         <label class="toolbar-select">组分收敛
@@ -251,7 +284,7 @@ export class StudiesPanel {
             <input id="matrix-species-relaxation" type="number" min="0.2" max="1" step="any" value="${speciesRelaxation}" ${this.validationRunning || !isAdaptive ? 'disabled' : ''}>
           </label>
         </div>
-        <p class="field-hint">仅名义模型与固定迭代的标准网格结果计入固定验收。</p>
+        <p class="field-hint">仅名义表面反应、legacy 微结构/动力学、各向同性取向与固定迭代的标准网格结果计入固定验收；M3 动力学与表面反应试算互斥。</p>
         <label><input id="matrix-transfer" type="checkbox" ${this.validation?.li2008Transfer ? 'checked' : ''}
           ${this.validationRunning ? 'disabled' : ''}> 加跑 Li 2008 跨工况复核（另算 2 组，不计分）</label>
         <div id="matrix-settings" ${this.validation?.li2008Transfer ? '' : 'hidden'}>
@@ -377,8 +410,35 @@ export class StudiesPanel {
       if (!this.validation) return;
       const data = { gridResolution: this.validationGrid, macroSteps: 4, ...this.validation };
       const variant = data.hydrogenSiteSaturation === 'local' ? 'local-' : data.hydrogenSiteSaturation ? 'feed-' : '';
+      const microTag = data.microstructureModel && data.microstructureModel !== 'legacy' ? `${data.microstructureModel}-` : '';
+      const kineticsTag = data.kineticsModel && data.kineticsModel !== 'legacy' ? `${data.kineticsModel}-` : '';
+      const orientTag = data.fiberOrientation && data.fiberOrientation !== 'isotropic' ? `${data.fiberOrientation}-` : '';
       const modeTag = data.speciesConvergenceMode === 'adaptive' ? 'adaptive-' : '';
-      downloadJson(`cvi-benchmark-${variant}${modeTag}${this.validationGrid}-${new Date().toISOString().slice(0, 10)}.json`, data);
+      downloadJson(`cvi-benchmark-${variant}${microTag}${kineticsTag}${orientTag}${modeTag}${this.validationGrid}-${new Date().toISOString().slice(0, 10)}.json`, data);
+    });
+    currentHost('#matrix-sites')?.addEventListener('change', event => {
+      const value = parseSiteModel((event.currentTarget as HTMLSelectElement).value);
+      this.validationSites = value;
+      if (value) {
+        this.validationKinetics = 'legacy';
+        const kineticsEl = host.querySelector<HTMLSelectElement>('#matrix-kinetics');
+        if (kineticsEl) kineticsEl.value = 'legacy';
+      }
+    });
+    currentHost('#matrix-microstructure')?.addEventListener('change', event => {
+      this.validationMicrostructure = parseMicrostructureModel((event.currentTarget as HTMLSelectElement).value);
+    });
+    currentHost('#matrix-kinetics')?.addEventListener('change', event => {
+      const value = parseKineticsModel((event.currentTarget as HTMLSelectElement).value);
+      this.validationKinetics = value;
+      if (value !== 'legacy') {
+        this.validationSites = false;
+        const sitesEl = host.querySelector<HTMLSelectElement>('#matrix-sites');
+        if (sitesEl) sitesEl.value = 'false';
+      }
+    });
+    currentHost('#matrix-fiber-orientation')?.addEventListener('change', event => {
+      this.validationFiberOrientation = parseFiberOrientation((event.currentTarget as HTMLSelectElement).value);
     });
     currentHost('#matrix-transfer')?.addEventListener('change', event => {
       currentHost('#matrix-settings')?.toggleAttribute('hidden', !(event.currentTarget as HTMLInputElement).checked);
@@ -429,6 +489,17 @@ export class StudiesPanel {
       if (this.validationRunning) return;
       const grid = host.querySelector<HTMLSelectElement>('#validation-grid')!.value;
       const hydrogenSiteSaturation = parseSiteModel(host.querySelector<HTMLSelectElement>('#matrix-sites')!.value);
+      const microstructureModel = parseMicrostructureModel(host.querySelector<HTMLSelectElement>('#matrix-microstructure')!.value);
+      const kineticsModel = parseKineticsModel(host.querySelector<HTMLSelectElement>('#matrix-kinetics')!.value);
+      const fiberOrientation = parseFiberOrientation(host.querySelector<HTMLSelectElement>('#matrix-fiber-orientation')!.value);
+      if (kineticsModel !== 'legacy' && hydrogenSiteSaturation) {
+        showMessage('M3 动力学试算与旧版表面反应（氢气双位点）试算互斥，请仅启用其中一项。');
+        return;
+      }
+      this.validationSites = hydrogenSiteSaturation;
+      this.validationMicrostructure = microstructureModel;
+      this.validationKinetics = kineticsModel;
+      this.validationFiberOrientation = fiberOrientation;
       const speciesConvergenceMode: SpeciesConvergenceMode =
         host.querySelector<HTMLSelectElement>('#matrix-species-mode')!.value === 'adaptive' ? 'adaptive' : 'fixed';
       const speciesRtol = speciesConvergenceMode === 'adaptive'
@@ -468,6 +539,9 @@ export class StudiesPanel {
       currentHost('#matrix-iterations')?.setAttribute('disabled', '');
       currentHost('#matrix-transfer')?.setAttribute('disabled', '');
       currentHost('#matrix-sites')?.setAttribute('disabled', '');
+      currentHost('#matrix-microstructure')?.setAttribute('disabled', '');
+      currentHost('#matrix-kinetics')?.setAttribute('disabled', '');
+      currentHost('#matrix-fiber-orientation')?.setAttribute('disabled', '');
       currentHost('#matrix-species-mode')?.setAttribute('disabled', '');
       currentHost('#matrix-species-rtol')?.setAttribute('disabled', '');
       currentHost('#matrix-species-max-iter')?.setAttribute('disabled', '');
@@ -475,12 +549,15 @@ export class StudiesPanel {
       currentHost('#validation-grid')?.setAttribute('disabled', '');
       const output = currentHost('#matrix-output');
       if (output) output.setAttribute('aria-busy', 'true');
+      const isM3Trial = microstructureModel !== 'legacy' || kineticsModel !== 'legacy' || fiberOrientation !== 'isotropic';
       showMessage(
-        speciesConvergenceMode === 'adaptive'
-          ? '正在试算非线性自适应组分收敛，不计入固定验收。'
-          : hydrogenSiteSaturation
-            ? '正在试算表面反应模型，不计入固定验收。'
-            : '正在计算文献基准，系数固定为名义值。',
+        isM3Trial
+          ? '正在试算 M3 微结构/动力学模型，不计入固定验收。'
+          : speciesConvergenceMode === 'adaptive'
+            ? '正在试算非线性自适应组分收敛，不计入固定验收。'
+            : hydrogenSiteSaturation
+              ? '正在试算表面反应模型，不计入固定验收。'
+              : '正在计算文献基准，系数固定为名义值。',
       );
       try {
         const catalog = this.catalog ?? await this.loadCatalog();
@@ -490,6 +567,9 @@ export class StudiesPanel {
           macroSteps: 4,
           includeFlowSensitivity: false,
           hydrogenSiteSaturation,
+          microstructureModel,
+          kineticsModel,
+          fiberOrientation,
           includeLi2008,
           li2008Boundary,
           li2008MinIterations,
@@ -499,6 +579,9 @@ export class StudiesPanel {
           speciesRelaxation,
         });
         if (hydrogenSiteSaturation !== (result.hydrogenSiteSaturation ?? false)) throw new Error('后端模型不匹配，请更新 Python FVM 服务。');
+        if (microstructureModel !== (result.microstructureModel ?? 'legacy')) throw new Error('后端微结构模型不匹配，请更新 Python FVM 服务。');
+        if (kineticsModel !== (result.kineticsModel ?? 'legacy')) throw new Error('后端动力学模型不匹配，请更新 Python FVM 服务。');
+        if (fiberOrientation !== (result.fiberOrientation ?? 'isotropic')) throw new Error('后端纤维取向不匹配，请更新 Python FVM 服务。');
         if (speciesConvergenceMode !== (result.speciesConvergenceMode ?? 'fixed')) throw new Error('后端组分收敛模式不匹配，请更新 Python FVM 服务。');
         if (speciesConvergenceMode === 'adaptive' && result.speciesRelaxation != null
           && Math.abs(result.speciesRelaxation - speciesRelaxation) > 1e-9) {
@@ -512,12 +595,23 @@ export class StudiesPanel {
         if (includeLi2008 && (result.li2008Transfer?.speciesConvergenceMode ?? 'fixed') !== speciesConvergenceMode) {
           throw new Error('Li 2008 组分收敛模式不匹配，请更新 Python FVM 服务。');
         }
+        if (includeLi2008 && (result.li2008Transfer?.microstructureModel ?? result.microstructureModel ?? 'legacy') !== microstructureModel) {
+          throw new Error('Li 2008 微结构模型不匹配，请更新 Python FVM 服务。');
+        }
+        if (includeLi2008 && (result.li2008Transfer?.kineticsModel ?? result.kineticsModel ?? 'legacy') !== kineticsModel) {
+          throw new Error('Li 2008 动力学模型不匹配，请更新 Python FVM 服务。');
+        }
+        if (includeLi2008 && (result.li2008Transfer?.fiberOrientation ?? result.fiberOrientation ?? 'isotropic') !== fiberOrientation) {
+          throw new Error('Li 2008 纤维取向不匹配，请更新 Python FVM 服务。');
+        }
         this.validation = result;
         this.validationGrid = grid;
         const liveOutput = currentHost('#matrix-output');
         if (liveOutput) liveOutput.innerHTML = validationTable(catalog, this.validation, grid);
         currentHost('#matrix-export')?.removeAttribute('hidden');
-        showMessage(result.scorecard ? '固定基准已计算。' : '文献试算完成，不计入固定验收。');
+        const isFixedRun = Boolean(result.scorecard) && !isM3Trial && !hydrogenSiteSaturation
+          && speciesConvergenceMode !== 'adaptive' && result.inletControlMode !== 'velocity';
+        showMessage(isFixedRun ? '固定基准已计算。' : '文献试算完成，不计入固定验收。');
       } catch (err) {
         showMessage((err as Error).message);
       } finally {
@@ -525,6 +619,9 @@ export class StudiesPanel {
         button.disabled = false;
         currentHost('#matrix-run')?.removeAttribute('disabled');
         currentHost('#matrix-sites')?.removeAttribute('disabled');
+        currentHost('#matrix-microstructure')?.removeAttribute('disabled');
+        currentHost('#matrix-kinetics')?.removeAttribute('disabled');
+        currentHost('#matrix-fiber-orientation')?.removeAttribute('disabled');
         currentHost('#matrix-species-mode')?.removeAttribute('disabled');
         currentHost('#matrix-transfer')?.removeAttribute('disabled');
         currentHost('#matrix-boundary')?.removeAttribute('disabled');

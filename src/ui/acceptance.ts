@@ -1,8 +1,11 @@
 import type {
   BoundaryAudit,
+  FiberOrientation,
   InletAreaBasis,
   InletControlMode,
   InletVelocityTemperatureBasis,
+  KineticsModel,
+  MicrostructureModel,
   NumericalAudit,
   SiteSaturation,
   SpeciesConvergenceMode,
@@ -98,6 +101,25 @@ export const INLET_VELOCITY_TEMP_BASIS_LABELS: Record<InletVelocityTemperatureBa
 export const INLET_AREA_BASIS_LABELS: Record<InletAreaBasis, string> = {
   'open-grid': '网格自由开口面积',
   nominal: '名义几何面积',
+};
+
+export const MICROSTRUCTURE_MODEL_LABELS: Record<MicrostructureModel, string> = {
+  legacy: 'legacy（默认 / CVI-7/1 固定基线）',
+  'ts-bosanquet': 'ts-bosanquet（M3-A1 试算：TS 双扭曲度 + 纤维取向张量）',
+  'rikvold-stell-ts': 'rikvold-stell-ts（M3-A3 实验：Rikvold–Stell Sv + TS 传输）',
+};
+
+export const KINETICS_MODEL_LABELS: Record<KineticsModel, string> = {
+  legacy: 'legacy（默认 / CVI-7/1 固定基线）',
+  'm3-lh-saturated': 'm3-lh-saturated（M3 试算：单活性位 LH + 壁面自由基饱和）',
+  'm3-lh-pathway': 'm3-lh-pathway（M3 试算：竞争 LH + GRI 1% C₂H₄ 全路径）',
+};
+
+export const FIBER_ORIENTATION_LABELS: Record<FiberOrientation, string> = {
+  isotropic: '各向同性',
+  'planar-xy': '平面铺层 (XZ/针刺)',
+  'axial-y': '轴向纤维 (Y)',
+  'cylindrical-radial': '缠绕圆筒 (R/θ/Y)',
 };
 
 const blockageStatusLabels: Record<string, string> = {
@@ -290,6 +312,9 @@ export type Matrix = {
     speciesRtol?: number;
     speciesMaxIterations?: number;
     speciesRelaxation?: number;
+    microstructureModel?: MicrostructureModel;
+    kineticsModel?: KineticsModel;
+    fiberOrientation?: FiberOrientation;
     cases: {
       fiberVolumeFractionPct: number;
       flowSLM?: number;
@@ -313,6 +338,9 @@ export type Matrix = {
   }[];
   hydrogenSiteSaturation?: SiteSaturation;
   inletControlMode?: InletControlMode;
+  microstructureModel?: MicrostructureModel;
+  kineticsModel?: KineticsModel;
+  fiberOrientation?: FiberOrientation;
   speciesConvergenceMode?: SpeciesConvergenceMode;
   speciesRtol?: number;
   speciesMaxIterations?: number;
@@ -337,6 +365,39 @@ export function parseSiteModel(value: string): SiteSaturation {
   const model = siteModels.find(([mode]) => String(mode) === value);
   if (!model) throw new Error('未知表面反应模型');
   return model[0];
+}
+
+export function microstructureModelOptions(selected: MicrostructureModel = 'legacy'): string {
+  return (Object.entries(MICROSTRUCTURE_MODEL_LABELS) as [MicrostructureModel, string][])
+    .map(([value, label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${escapeHtml(label)}</option>`)
+    .join('');
+}
+
+export function parseMicrostructureModel(value: string): MicrostructureModel {
+  if (Object.hasOwn(MICROSTRUCTURE_MODEL_LABELS, value)) return value as MicrostructureModel;
+  throw new Error('未知微结构传输模型');
+}
+
+export function kineticsModelOptions(selected: KineticsModel = 'legacy'): string {
+  return (Object.entries(KINETICS_MODEL_LABELS) as [KineticsModel, string][])
+    .map(([value, label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${escapeHtml(label)}</option>`)
+    .join('');
+}
+
+export function parseKineticsModel(value: string): KineticsModel {
+  if (Object.hasOwn(KINETICS_MODEL_LABELS, value)) return value as KineticsModel;
+  throw new Error('未知反应动力学模型');
+}
+
+export function fiberOrientationOptions(selected: FiberOrientation = 'isotropic'): string {
+  return (Object.entries(FIBER_ORIENTATION_LABELS) as [FiberOrientation, string][])
+    .map(([value, label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${escapeHtml(label)}</option>`)
+    .join('');
+}
+
+export function parseFiberOrientation(value: string): FiberOrientation {
+  if (Object.hasOwn(FIBER_ORIENTATION_LABELS, value)) return value as FiberOrientation;
+  throw new Error('未知纤维取向模型');
 }
 
 function radialTable(points?: RadialPoint[]): string {
@@ -440,6 +501,15 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
   const signed = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(4)}`;
   const transferAdaptive = result?.speciesConvergenceMode === 'adaptive'
     || Boolean(result?.cases.some(row => row.speciesConvergence?.mode === 'adaptive' || row.audit?.speciesConvergence?.mode === 'adaptive'));
+  const transferMicro = result?.microstructureModel ?? run?.microstructureModel;
+  const transferKinetics = result?.kineticsModel ?? run?.kineticsModel;
+  const transferOrientation = result?.fiberOrientation ?? run?.fiberOrientation;
+  const m3TransferParts = [
+    transferMicro && transferMicro !== 'legacy' && `微结构 ${MICROSTRUCTURE_MODEL_LABELS[transferMicro] ?? transferMicro}`,
+    transferKinetics && transferKinetics !== 'legacy' && `动力学 ${KINETICS_MODEL_LABELS[transferKinetics] ?? transferKinetics}`,
+    transferOrientation && transferOrientation !== 'isotropic'
+      && `纤维取向 ${FIBER_ORIENTATION_LABELS[transferOrientation] ?? transferOrientation} (${transferOrientation})`,
+  ].filter(Boolean) as string[];
   const iterSummary = (() => {
     if (!result) return '';
     if (!transferAdaptive) {
@@ -470,7 +540,8 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
       ${port?.flowSLM != null && port.inletAreaMm2 != null && port.hotEquivalentVelocityMS != null
         ? `<br>${port.flowSLM.toFixed(4)} SLM（273.15 K / 101.325 kPa） · 网格入口 ${port.inletAreaMm2.toFixed(1)} mm² · 折算至 1368 K 为 ${port.hotEquivalentVelocityMS.toFixed(3)} m/s` : ''}
       ${transferAdaptive && (result.speciesRtol != null || result.speciesMaxIterations != null || result.speciesRelaxation != null)
-        ? `<br>自适应组分收敛试算 · rtol ${formatCompact(result.speciesRtol ?? 1e-3)} · 上限 ${result.speciesMaxIterations ?? 40} 次 · ω=${formatCompact(result.speciesRelaxation ?? 1)}` : ''}</p>
+        ? `<br>自适应组分收敛试算 · rtol ${formatCompact(result.speciesRtol ?? 1e-3)} · 上限 ${result.speciesMaxIterations ?? 40} 次 · ω=${formatCompact(result.speciesRelaxation ?? 1)}` : ''}
+      ${m3TransferParts.length ? `<br>M3 试算配置：${escapeHtml(m3TransferParts.join(' · '))}` : ''}</p>
       <div class="score-header"><span>${result.macroSteps} 宏步${iterSummary} · 实验符号读图</span><span>RMSE (g/cm³)</span></div>
       ${result.cases.map(row => {
         const pct = row.audit?.carbonImbalancePct, limit = row.audit?.carbonLimitPct;
@@ -506,11 +577,17 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
   const isSiteTrial = Boolean(run?.hydrogenSiteSaturation);
   const isAdaptive = run?.speciesConvergenceMode === 'adaptive';
   const isVelocityTrial = run?.inletControlMode === 'velocity';
-  const isTrial = isSiteTrial || isAdaptive || isVelocityTrial;
+  const isMicroTrial = Boolean(run?.microstructureModel && run.microstructureModel !== 'legacy');
+  const isKineticsTrial = Boolean(run?.kineticsModel && run.kineticsModel !== 'legacy');
+  const isOrientationTrial = Boolean(run?.fiberOrientation && run.fiberOrientation !== 'isotropic');
+  const isTrial = isSiteTrial || isAdaptive || isVelocityTrial || isMicroTrial || isKineticsTrial || isOrientationTrial;
   const trialParts = [
     isSiteTrial && '样本内',
     isAdaptive && '自适应',
     isVelocityTrial && '定速入口',
+    isMicroTrial && `M3 微结构(${run!.microstructureModel})`,
+    isKineticsTrial && `M3 动力学(${run!.kineticsModel})`,
+    isOrientationTrial && `纤维取向(${run!.fiberOrientation})`,
   ].filter(Boolean) as string[];
   const trialProtocol = trialParts.length ? `${trialParts.join(' + ')}试算` : '';
   const score = isTrial
@@ -521,6 +598,9 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
   const trial = run?.hydrogenSiteSaturation === 'local'
     ? '局部温氢饱和 · Li、Tang 等数据参与模型开发' : '入口氢双位点 · Li 数据参与模型开发';
   return `${isSiteTrial ? `<p class="audit-warn">${trial}，不计入固定验收，不是独立验证。</p>` : ''}
+    ${isMicroTrial ? `<p class="audit-warn">M3 微结构试算（${escapeHtml(MICROSTRUCTURE_MODEL_LABELS[run!.microstructureModel!] ?? run!.microstructureModel!)}），不计入固定验收，不生成固定协议通过标记。</p>` : ''}
+    ${isKineticsTrial ? `<p class="audit-warn">M3 动力学试算（${escapeHtml(KINETICS_MODEL_LABELS[run!.kineticsModel!] ?? run!.kineticsModel!)}），不计入固定验收，不生成固定协议通过标记。</p>` : ''}
+    ${isOrientationTrial ? `<p class="audit-warn">非各向同性纤维取向试算（${escapeHtml(FIBER_ORIENTATION_LABELS[run!.fiberOrientation!] ?? run!.fiberOrientation!)} / ${escapeHtml(run!.fiberOrientation!)}），不计入固定验收，不生成固定协议通过标记。</p>` : ''}
     ${isAdaptive ? `<p class="audit-warn">非线性自适应组分收敛试算（rtol ${formatCompact(run?.speciesRtol ?? 1e-3)}，上限 ${run?.speciesMaxIterations ?? 40} 次，ω=${formatCompact(run?.speciesRelaxation ?? 1)}），不计入固定验收，不生成固定协议通过标记。</p>` : ''}
     ${isVelocityTrial ? '<p class="audit-warn">给定入口速度控制试算（inletControlMode=velocity），不计入固定验收，不生成固定协议通过标记。</p>' : ''}
     ${failedCaseCount > 0 ? `<p class="audit-warn">存在 ${failedCaseCount} 个基准案例组分未收敛，以下误差指标不可作为有效数值结果。</p>` : ''}

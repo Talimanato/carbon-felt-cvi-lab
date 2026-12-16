@@ -83,6 +83,8 @@ import {
   carbonStatus,
   inletVelocityOnModeSwitch,
   isSpeciesConvergenceFailed,
+  parseKineticsModel,
+  parseMicrostructureModel,
   parseSiteModel,
   speciesConvergenceShortStatus,
   speciesRelaxationOnModeSwitch,
@@ -355,8 +357,19 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
   const form = element<HTMLFormElement>('#config-form');
   const data = new FormData(form);
   const config = { ...storedConfig, ...Object.fromEntries(data) } as Config;
-  if (data.has('hydrogenSiteSaturation')) {
+  const siteSel = form.elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
+  if (siteSel?.value) {
+    config.hydrogenSiteSaturation = parseSiteModel(siteSel.value);
+  } else if (data.has('hydrogenSiteSaturation')) {
     config.hydrogenSiteSaturation = parseSiteModel(String(data.get('hydrogenSiteSaturation')));
+  }
+  const microSel = form.elements.namedItem('microstructureModel') as HTMLSelectElement | null;
+  if (microSel?.value) {
+    config.microstructureModel = parseMicrostructureModel(microSel.value);
+  }
+  const kineticsSel = form.elements.namedItem('kineticsModel') as HTMLSelectElement | null;
+  if (kineticsSel?.value) {
+    config.kineticsModel = parseKineticsModel(kineticsSel.value);
   }
   config.schedule = readSchedule(element('#process-segments'));
   config.feltMesh = storedConfig.feltMesh;
@@ -505,6 +518,18 @@ function updateFieldAvailability(config: Config): void {
   setFieldEnabled(form, 'speciesRtol', isAdaptiveSpecies, true);
   setFieldEnabled(form, 'speciesMaxIterations', isAdaptiveSpecies, true);
   setFieldEnabled(form, 'speciesRelaxation', isAdaptiveSpecies, true);
+  const hasM3Kinetics = config.kineticsModel !== 'legacy';
+  if (hasM3Kinetics) {
+    const siteSel = form.elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
+    if (siteSel && siteSel.value !== 'false') siteSel.value = 'false';
+  }
+  setFieldEnabled(form, 'hydrogenSiteSaturation', !hasM3Kinetics);
+  const fiberHint = document.querySelector<HTMLElement>('#fiber-orientation-hint');
+  if (fiberHint) {
+    fiberHint.textContent = config.microstructureModel !== 'legacy'
+      ? '当前 M3 微结构试算已激活：纤维取向张量在 Python FVM 中实时驱动方向性扩散/渗透张量（亦用于 OpenFOAM 导出）。'
+      : '纤维取向张量在 OpenFOAM 导出中生效；在 Python FVM 中当微结构模型选择非 legacy（M3 试算）时驱动方向性扩散/渗透张量（legacy 模式下保持各向同性）。';
+  }
   document.querySelectorAll<HTMLButtonElement>('[data-route-choice]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.routeChoice === config.route);
   });
@@ -677,6 +702,7 @@ function updateLabels(config: Config): void {
     || config.couplingMode === 'two-scale' || config.poreDiameterLogStd > 0
     || config.hydrogenSiteSaturation || config.textureDensityCoupling
     || config.inletControlMode === 'velocity'
+    || config.microstructureModel !== 'legacy' || config.kineticsModel !== 'legacy'
     || [config.diffusivityAxial, config.diffusivityRadial, config.permeabilityRadial, config.permeabilityAxial].some(factor => factor !== 1);
   const inWindow = config.schedule.length === 0 && !customPhysics && config.gas === 'methane' && config.heatingMode === 'resistance'
     && config.temperature >= 1070 && config.temperature <= 1100 && config.pressure >= 20 && config.pressure <= 30
@@ -1264,9 +1290,21 @@ function onFormChanged(ev?: Event): void {
       }
     }
   }
+  if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'kineticsModel') {
+    if (ev.target.value !== 'legacy') {
+      const siteSel = element<HTMLFormElement>('#config-form').elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
+      if (siteSel) siteSel.value = 'false';
+    }
+  }
+  if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'hydrogenSiteSaturation') {
+    if (ev.target.value !== 'false') {
+      const kineticsSel = element<HTMLFormElement>('#config-form').elements.namedItem('kineticsModel') as HTMLSelectElement | null;
+      if (kineticsSel) kineticsSel.value = 'legacy';
+    }
+  }
   if ((ev?.target instanceof HTMLInputElement || ev?.target instanceof HTMLSelectElement) && ['kineticScale', 'surfaceActivationScale',
     'hydrogenInhibitionScale', 'diffusivityAxial', 'poreDiameterLogStd', 'pyrocarbonDensity',
-    'textureDensityCoupling', 'hydrogenSiteSaturation'].includes(ev.target.name)) {
+    'textureDensityCoupling', 'hydrogenSiteSaturation', 'microstructureModel', 'kineticsModel', 'fiberOrientation'].includes(ev.target.name)) {
     const provenance = element<HTMLFormElement>('#config-form').elements.namedItem('kineticScaleSource') as HTMLInputElement | null;
     if (provenance) {
       provenance.value = 'manual';

@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { resolve } from 'node:path';
 import {
+  CURRENT_KINETIC_MODEL_VERSION,
   DEFAULT,
   R_GAS,
   STP_MOLAR_VOLUME_L,
@@ -13,6 +15,8 @@ import {
   simulate,
   validateConfig,
   velocityToSlm,
+  type KineticsModel,
+  type MicrostructureModel,
 } from '../src/model.ts';
 import { voxelizeFurnace } from '../src/physics/voxelize.ts';
 import { densifyVoxels } from '../src/physics/densification.ts';
@@ -347,4 +351,193 @@ test('M2 model and offline helpers handle flow === null safely in velocity mode'
   assert.ok(Number.isFinite(scaling.targetMeanSpeed) && scaling.targetMeanSpeed > 0);
   assert.ok(Number.isFinite(scaling.diffusivity) && scaling.diffusivity > 0);
   assert.ok(Number.isFinite(scaling.reaction) && scaling.reaction >= 0);
+});
+
+test('M3 opt-in defaults, frozen pruned enums, V1–V5 validation parity, and kineticScaleSource downgrade', () => {
+  assert.equal(DEFAULT.microstructureModel, 'legacy');
+  assert.equal(DEFAULT.kineticsModel, 'legacy');
+  assert.equal(CURRENT_KINETIC_MODEL_VERSION, 'methane-li2008-split-v3');
+
+  // Legacy saved JSON lacking M3 fields defaults cleanly to legacy without breaking import
+  const legacy = validateConfig({ temperature: 1080, pressure: 15, flow: 10, hours: 80 });
+  assert.equal(legacy.microstructureModel, 'legacy');
+  assert.equal(legacy.kineticsModel, 'legacy');
+
+  // All frozen pruned enum literals validate cleanly
+  for (const micro of ['legacy', 'ts-bosanquet', 'rikvold-stell-ts'] as const) {
+    assert.equal(validateConfig({ ...DEFAULT, microstructureModel: micro }).microstructureModel, micro);
+  }
+  for (const kin of ['legacy', 'm3-lh-saturated', 'm3-lh-pathway'] as const) {
+    assert.equal(validateConfig({ ...DEFAULT, kineticsModel: kin }).kineticsModel, kin);
+  }
+
+  // Joint opt-in + V6 explicit textureDensityCoupling + V7 poreDiameterLogStd validate cleanly
+  const joint = validateConfig({
+    ...DEFAULT,
+    microstructureModel: 'ts-bosanquet',
+    kineticsModel: 'm3-lh-pathway',
+    fiberOrientation: 'cylindrical-radial',
+    textureDensityCoupling: true,
+    poreDiameterLogStd: 0.35,
+  });
+  assert.equal(joint.microstructureModel, 'ts-bosanquet');
+  assert.equal(joint.kineticsModel, 'm3-lh-pathway');
+  assert.equal(joint.fiberOrientation, 'cylindrical-radial');
+  assert.equal(joint.textureDensityCoupling, true);
+  assert.equal(joint.poreDiameterLogStd, 0.35);
+
+  // Pruned / unknown enum values are strictly rejected
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, microstructureModel: 'unknown' as unknown as MicrostructureModel }),
+    /不支持的选项/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-autocatalytic' as unknown as KineticsModel }),
+    /不支持的选项/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-surface' as unknown as KineticsModel }),
+    /不支持的选项/,
+  );
+
+  // V1: microstructureModel !== 'legacy' requires python-fvm + coupled
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, microstructureModel: 'ts-bosanquet', solverEngine: 'openfoam-cantera' }),
+    /Python FVM/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, microstructureModel: 'rikvold-stell-ts', couplingMode: 'two-scale' }),
+    /双向耦合/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, microstructureModel: 'ts-bosanquet', couplingMode: 'two-scale', layout: 'stack' }),
+    /双向耦合/,
+  );
+
+  // V2: kineticsModel !== 'legacy' requires python-fvm + coupled + methane + no mechanismYaml
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-saturated', solverEngine: 'openfoam-cantera' }),
+    /Python FVM/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-pathway', couplingMode: 'two-scale', layout: 'stack' }),
+    /双向耦合/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-saturated', gas: 'propane' }),
+    /甲烷/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-pathway', gas: 'argon' }),
+    /甲烷/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-saturated', mechanismYaml: 'description: custom' }),
+    /甲烷/,
+  );
+
+  // V3: kineticsModel !== 'legacy' is mutually exclusive with hydrogenSiteSaturation
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-saturated', hydrogenSiteSaturation: true }),
+    /互斥/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-pathway', hydrogenSiteSaturation: 'local' }),
+    /互斥/,
+  );
+
+  // V4: legacy microstructureModel preserves existing fiberOrientation compatibility across engines
+  assert.equal(
+    validateConfig({ ...DEFAULT, microstructureModel: 'legacy', fiberOrientation: 'planar-xy' }).fiberOrientation,
+    'planar-xy',
+  );
+  assert.equal(
+    validateConfig({
+      ...DEFAULT,
+      microstructureModel: 'legacy',
+      solverEngine: 'openfoam-cantera',
+      fiberOrientation: 'axial-y',
+    }).fiberOrientation,
+    'axial-y',
+  );
+
+  // V5: non-legacy microstructureModel or kineticsModel downgrades calibrated/multi-calibrated to manual
+  const calibratedBase = {
+    ...DEFAULT,
+    kineticScale: 1.25,
+    kineticScaleSource: 'calibrated' as const,
+    kineticScaleModelVersion: CURRENT_KINETIC_MODEL_VERSION,
+  };
+  assert.equal(validateConfig(calibratedBase).kineticScaleSource, 'calibrated');
+  assert.equal(
+    validateConfig({ ...calibratedBase, microstructureModel: 'ts-bosanquet' }).kineticScaleSource,
+    'manual',
+  );
+  assert.equal(
+    validateConfig({ ...calibratedBase, microstructureModel: 'rikvold-stell-ts' }).kineticScaleSource,
+    'manual',
+  );
+  assert.equal(
+    validateConfig({ ...calibratedBase, kineticsModel: 'm3-lh-saturated' }).kineticScaleSource,
+    'manual',
+  );
+  assert.equal(
+    validateConfig({ ...calibratedBase, kineticsModel: 'm3-lh-pathway' }).kineticScaleSource,
+    'manual',
+  );
+  assert.equal(
+    validateConfig({
+      ...calibratedBase,
+      kineticScaleSource: 'multi-calibrated',
+      microstructureModel: 'ts-bosanquet',
+    }).kineticScaleSource,
+    'manual',
+  );
+  assert.equal(
+    validateConfig({
+      ...calibratedBase,
+      kineticScaleSource: 'multi-calibrated',
+      kineticsModel: 'm3-lh-pathway',
+    }).kineticScaleSource,
+    'manual',
+  );
+  assert.equal(
+    validateConfig({ ...DEFAULT, kineticScaleSource: 'nominal', microstructureModel: 'ts-bosanquet' }).kineticScaleSource,
+    'nominal',
+  );
+});
+
+test('M3 offline worker refusal rejects non-legacy microstructure and kinetics in both calculateWorker and calculate', async () => {
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker { postMessage() { throw new Error("worker should not be invoked"); } }',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const client = await import('../src/simulation-client.ts');
+    const cases = [
+      validateConfig({ ...DEFAULT, microstructureModel: 'ts-bosanquet' }),
+      validateConfig({ ...DEFAULT, microstructureModel: 'rikvold-stell-ts' }),
+      validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-saturated' }),
+      validateConfig({ ...DEFAULT, kineticsModel: 'm3-lh-pathway' }),
+    ];
+    for (const cfg of cases) {
+      await assert.rejects(
+        () => client.calculateWorker(cfg),
+        /M3 微结构或动力学试算模型需要连接 Python FVM 后端，不支持离线浏览器精简核/,
+      );
+      await assert.rejects(
+        () => client.calculate(cfg),
+        /M3 微结构或动力学试算模型需要连接 Python FVM 后端，不支持离线浏览器精简核/,
+      );
+    }
+  } finally {
+    hooks.deregister();
+  }
 });

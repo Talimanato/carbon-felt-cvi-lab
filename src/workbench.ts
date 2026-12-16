@@ -1,6 +1,10 @@
 import { LAYOUT_NAMES, PROCESS_RECIPES, type Config, type Layout } from './model';
 import { element, escapeHtml, icon } from './ui/dom';
-import { siteModelOptions } from './ui/acceptance';
+import {
+  kineticsModelOptions,
+  microstructureModelOptions,
+  siteModelOptions,
+} from './ui/acceptance';
 
 function numeric(
   config: Config,
@@ -334,6 +338,7 @@ function solverControls(config: Config): string {
       ${select(config, '辐射模型', 'radiationModel', [['auto', '随引擎自动'], ['p1', 'P1 扩散辐射'], ['surface', '3D 漫灰面辐射'], ['fvDOM', 'fvDOM 离散坐标 (OpenFOAM)']])}
       ${numeric(config, 'Forchheimer 阻力', 'forchheimerBeta', '1/m', 0, 10000, 'any')}
     </div>
+    <p class="field-hint" id="fiber-orientation-hint">纤维取向张量在 OpenFOAM 导出中生效；在 Python FVM 中当微结构模型选择非 legacy（M3 试算）时驱动方向性扩散/渗透张量（legacy 模式下保持各向同性）。</p>
     <div class="study-actions">
       <label class="checkbox-inline"><input type="checkbox" name="em3dEnabled" ${config.em3dEnabled ? 'checked' : ''} /> 启用 3D 电磁/Elmer 耦合</label>
       <label class="checkbox-inline"><input type="checkbox" name="computeMechanics" ${config.computeMechanics ? 'checked' : ''} /> 附带残余应力与翘曲分析</label>
@@ -351,14 +356,21 @@ function solverControls(config: Config): string {
     <div class="study-actions">
       <label class="checkbox-inline"><input type="checkbox" name="textureDensityCoupling" ${config.textureDensityCoupling ? 'checked' : ''} /> 热解碳织构-密度耦合</label>
     </div>
+    <label class="field"><span>微结构传输模型（M3 试算）</span>
+      <select id="microstructure-model" name="microstructureModel">${microstructureModelOptions(config.microstructureModel)}</select>
+    </label>
+    <label class="field"><span>反应动力学模型（M3 试算）</span>
+      <select id="kinetics-model" name="kineticsModel">${kineticsModelOptions(config.kineticsModel)}</select>
+    </label>
+    <p class="field-hint" id="m3-physics-hint">M3 微结构与动力学试算仅支持 Python FVM 双向耦合，不计入 CVI-7/1 固定验收；其中动力学试算仅支持内置甲烷机理，并与下方旧版「乙烯表面反应（氢气双位点）」互斥（切换时自动复位）。微结构非 legacy 时，「纤维取向张量」在 Python FVM 中驱动方向性扩散与渗透张量。</p>
     <label class="field"><span>乙烯表面反应</span>
       <select name="hydrogenSiteSaturation">${siteModelOptions(config.hydrogenSiteSaturation)}</select>
     </label>
-    <p class="field-hint">两种试算仅支持内置甲烷机理，不叠加织构耦合。局部模型也计入反应生成的氢气。文献数据参与开发，未经独立验证。</p>
+    <p class="field-hint">两种试算仅支持内置甲烷机理，不叠加织构耦合，且与 M3 动力学试算互斥。局部模型也计入反应生成的氢气。文献数据参与开发，未经独立验证。</p>
     ${select(config, 'FVM 辐射模式', 'radiationMode', [['default', '随求解维度自动'], ['surface', '面对面辐射 (3D)']])}
     <input type="hidden" name="kineticScaleSource" value="${config.kineticScaleSource}"/><input type="hidden" name="kineticScaleModelVersion" value="${config.kineticScaleModelVersion}"/>`;
 
-  return `${core}${speciesConvergence}${advancedBlock('生产级 3D / OpenFOAM 参数', production, 'MPI / DOM / 张量 / 力学')}${advancedBlock('动力学标定、浮力与辐射', physics, '标定系数 / 3D 辐射')}`;
+  return `${core}${speciesConvergence}${advancedBlock('生产级 3D / OpenFOAM 参数', production, 'MPI / DOM / 张量 / 力学')}${advancedBlock('动力学标定、浮力与辐射', physics, '标定系数 / M3 试算 / 3D 辐射')}`;
 }
 
 // Follow main.ts's selection even when a shortcut or a change in field

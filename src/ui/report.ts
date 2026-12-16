@@ -2,8 +2,11 @@ import { LAYOUT_NAMES, layerCount, type Simulation } from '../model.ts';
 import { escapeHtml } from './dom.ts';
 import { meshStudyTable, type MeshStudy } from './mesh-study.ts';
 import {
+  FIBER_ORIENTATION_LABELS,
   INLET_AREA_BASIS_LABELS,
   INLET_VELOCITY_TEMP_BASIS_LABELS,
+  KINETICS_MODEL_LABELS,
+  MICROSTRUCTURE_MODEL_LABELS,
   auditSummary,
   boundaryAuditSummary,
   isSpeciesConvergenceFailed,
@@ -163,6 +166,12 @@ export function generateEngineeringReportHtml(
       </section>`
     : '';
   const provenance = result.provenance;
+  const microModel = cfg.microstructureModel ?? provenance?.microstructureModel ?? 'legacy';
+  const kineticsModel = cfg.kineticsModel ?? provenance?.kineticsModel ?? 'legacy';
+  const fiberOrientation = cfg.fiberOrientation ?? provenance?.fiberOrientation ?? 'isotropic';
+  const microLabel = MICROSTRUCTURE_MODEL_LABELS[microModel] ?? microModel;
+  const kineticsLabel = KINETICS_MODEL_LABELS[kineticsModel] ?? kineticsModel;
+  const fiberLabel = FIBER_ORIENTATION_LABELS[fiberOrientation] ?? fiberOrientation;
   const tempBasisLabel = INLET_VELOCITY_TEMP_BASIS_LABELS[cfg.inletVelocityTemperatureBasis] ?? cfg.inletVelocityTemperatureBasis;
   const areaBasisLabel = INLET_AREA_BASIS_LABELS[cfg.inletAreaBasis] ?? cfg.inletAreaBasis;
   const isVelocityControl = cfg.inletControlMode === 'velocity' || cfg.flow == null;
@@ -181,6 +190,18 @@ export function generateEngineeringReportHtml(
     ${cfg.hydrogenSiteSaturation === 'local'
       ? '<li>局部温氢饱和试算：含反应生成氢，使用 Li、Tang 等文献数据开发，未独立验证。</li>'
       : cfg.hydrogenSiteSaturation ? '<li>入口氢双位点试算：使用 Li 径向数据开发，未独立验证。入口 H₂/CH₄ 超过 0.5 时位点比例不再增加。</li>' : ''}
+    ${microModel !== 'legacy'
+      ? `<li>M3 微结构传输试算：${escapeHtml(microLabel)}（纤维取向张量：${escapeHtml(fiberLabel)} / ${escapeHtml(fiberOrientation)}），采用 Tomadakis–Sotirchos 双扭曲度与 Tomadakis–Robertson 渗透率；试算结果不计入固定验收。</li>`
+      : ''}
+    ${kineticsModel !== 'legacy'
+      ? `<li>M3 反应动力学试算：${escapeHtml(kineticsLabel)}（与旧版氢气双位点模型互斥，标定来源自动降级为手动/名义）；试算结果不计入固定验收。</li>`
+      : ''}
+    ${microModel === 'legacy' && fiberOrientation !== 'isotropic'
+      ? `<li>纤维取向设置为 ${escapeHtml(fiberLabel)}（${escapeHtml(fiberOrientation)}）；在 legacy 微结构模式下 Python FVM 保持既有各向同性传输，仅在 OpenFOAM 或非 legacy M3 微结构模式下驱动方向性张量。</li>`
+      : ''}
+    ${kineticsModel !== 'legacy' && cfg.textureDensityCoupling
+      ? '<li>已显式在 M3 动力学试算基础上叠加织构-密度耦合（非默认组合），结果仅供织构敏感性探索参考。</li>'
+      : ''}
     ${cfg.textureDensityCoupling ? '<li>局部织构决定新增热解碳的体积，历史沉积按各步织构累积。</li>' : ''}
     ${cfg.mechanismYaml ? '<li>气相反应由导入的 Cantera YAML 计算，表面沉积沿用内置模型。</li>' : ''}
     ${cfg.radiationMode === 'surface' ? '<li>面对面辐射采用透明气体、漫灰表面与恒温炉壁。</li>' : ''}
@@ -191,6 +212,9 @@ export function generateEngineeringReportHtml(
     <div class="cfg-row"><span>网格档位 / 求解器版本</span><strong>${escapeHtml(cfg.gridResolution)} / ${escapeHtml(provenance?.solverVersion ?? '—')}</strong></div>
     <div class="cfg-row"><span>入口控制模式</span><strong>${escapeHtml(isVelocityControl ? `给定入口速度 (${cfg.inletVelocityMs ?? '—'} m/s)` : '给定标准流量 SLM（273.15 K / 101.325 kPa）')}</strong></div>
     <div class="cfg-row"><span>组分收敛模式</span><strong>${escapeHtml(cfg.speciesConvergenceMode === 'adaptive' ? `自适应 (rtol=${cfg.speciesRtol}, max=${cfg.speciesMaxIterations}, ω=${cfg.speciesRelaxation})` : '固定迭代')}</strong></div>
+    <div class="cfg-row"><span>微结构模型</span><strong>${escapeHtml(microLabel)}</strong></div>
+    <div class="cfg-row"><span>动力学模型</span><strong>${escapeHtml(kineticsLabel)}</strong></div>
+    <div class="cfg-row"><span>纤维取向张量</span><strong>${escapeHtml(fiberLabel)} (${escapeHtml(fiberOrientation)})</strong></div>
     <div class="cfg-row"><span>动力学版本 / 来源</span><strong>${escapeHtml(cfg.kineticScaleModelVersion)} / ${escapeHtml(cfg.kineticScaleSource)}</strong></div>
     <div class="cfg-row"><span>Git 提交</span><strong>${escapeHtml(provenance?.gitCommit || '—')}</strong></div>
     </div>

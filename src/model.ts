@@ -25,6 +25,8 @@ export interface SensorPoint {
 export type SolverMode = 'auto' | 'axisymmetric' | '3d';
 export type SolverEngine = 'python-fvm' | 'openfoam-cantera';
 export type FiberOrientation = 'isotropic' | 'planar-xy' | 'axial-y' | 'cylindrical-radial';
+export type MicrostructureModel = 'legacy' | 'ts-bosanquet' | 'rikvold-stell-ts';
+export type KineticsModel = 'legacy' | 'm3-lh-saturated' | 'm3-lh-pathway';
 export type RadiationModel = 'auto' | 'p1' | 'surface' | 'fvDOM';
 export type TurbulenceModel = 'laminar' | 'kOmegaSST';
 export type GridResolution = 'fast' | 'standard' | 'fine';
@@ -259,6 +261,8 @@ export interface Config {
   includeReactionEnthalpy: boolean;
   textureDensityCoupling: boolean;
   hydrogenSiteSaturation: SiteSaturation;
+  microstructureModel: MicrostructureModel;
+  kineticsModel: KineticsModel;
   adaptiveTimeStepping: boolean;
   macroSteps: number;
   gridResolution: GridResolution;
@@ -609,6 +613,9 @@ export interface Simulation {
     kineticScaleModelVersion: string;
     speciesConvergenceMode?: SpeciesConvergenceMode;
     inletControlMode?: InletControlMode;
+    microstructureModel?: MicrostructureModel;
+    kineticsModel?: KineticsModel;
+    fiberOrientation?: FiberOrientation;
   };
 }
 
@@ -715,6 +722,7 @@ export const DEFAULT: Config & { flow: number; inletControlMode: 'flow'; inletVe
   openfoamTurbulence: 'laminar', forchheimerBeta: 0, em3dEnabled: false, computeMechanics: false,
   zoneTemperatures: [], wallInsulationU: 5.5, includeReactionEnthalpy: true,
   textureDensityCoupling: false, hydrogenSiteSaturation: false, adaptiveTimeStepping: false,
+  microstructureModel: 'legacy', kineticsModel: 'legacy',
   couplingMode: 'coupled', macroSteps: 8, gridResolution: 'standard',
   speciesConvergenceMode: 'fixed', speciesRtol: 1e-3, speciesMaxIterations: 40, speciesRelaxation: 1,
   permeabilityRadial: 1, permeabilityAxial: 1, diffusivityRadial: 1, diffusivityAxial: 1, poreDiameterLogStd: 0,
@@ -909,6 +917,22 @@ export function validateConfig(value: unknown): Config {
   if (config.hydrogenSiteSaturation && (config.textureDensityCoupling || config.gas !== 'methane' || config.mechanismYaml)) {
     throw new Error('氢气双位点模型仅支持内置甲烷机理，不能叠加原织构模型');
   }
+  if (!['legacy', 'ts-bosanquet', 'rikvold-stell-ts'].includes(config.microstructureModel)
+    || !['legacy', 'm3-lh-saturated', 'm3-lh-pathway'].includes(config.kineticsModel)) {
+    throw new Error('工况中含有不支持的选项');
+  }
+  if (config.microstructureModel !== 'legacy'
+    && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled')) {
+    throw new Error('M3 微结构模型仅支持 Python FVM 双向耦合求解器');
+  }
+  if (config.kineticsModel !== 'legacy'
+    && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled'
+      || config.gas !== 'methane' || Boolean(config.mechanismYaml))) {
+    throw new Error('M3 动力学模型仅支持 Python FVM 双向耦合内置甲烷机理');
+  }
+  if (config.kineticsModel !== 'legacy' && Boolean(config.hydrogenSiteSaturation)) {
+    throw new Error('M3 动力学模型与旧版氢气双位点模型 (hydrogenSiteSaturation) 互斥，不可同时启用');
+  }
   if (config.couplingMode === 'two-scale' && (!['stack', 'single'].includes(config.layout) || config.schedule.length || config.feltMesh.length)) {
     throw new Error('两尺度求解适用于恒定工况下的平板单层或堆叠装填');
   }
@@ -1010,7 +1034,10 @@ export function validateConfig(value: unknown): Config {
   if (config.gas === 'methane' && fitted && config.kineticScaleModelVersion !== CURRENT_KINETIC_MODEL_VERSION) {
     config.kineticScaleSource = 'manual';
   }
-  if ((config.mechanismYaml || config.hydrogenSiteSaturation) && fitted) config.kineticScaleSource = 'manual';
+  if ((config.mechanismYaml || config.hydrogenSiteSaturation
+    || config.microstructureModel !== 'legacy' || config.kineticsModel !== 'legacy') && fitted) {
+    config.kineticScaleSource = 'manual';
+  }
   if (!config.feltMesh.length && loadingHeight(config) * 100 > config.height * 82) {
     throw new Error('装填高度超出炉膛有效区域，请减少层数、厚度或层间距');
   }

@@ -15,7 +15,13 @@ import {
   RECOMMENDED_INLET_VELOCITY_MS,
   auditSummary,
   boundaryAuditSummary,
+  fiberOrientationOptions,
   inletVelocityOnModeSwitch,
+  kineticsModelOptions,
+  microstructureModelOptions,
+  parseFiberOrientation,
+  parseKineticsModel,
+  parseMicrostructureModel,
   parseSiteModel,
   siteModelOptions,
   speciesConvergenceStepTable,
@@ -858,4 +864,233 @@ test('validationTable treats inletControlMode=velocity runs as trials using deve
   }, 'standard');
   assert.match(combined, /样本内 \+ 自适应 \+ 定速入口试算/);
   assert.doesNotMatch(combined, /CVI-7/);
+});
+
+test('M3 option builders and parsers round-trip frozen pruned literals and reject unknown values', () => {
+  for (const model of ['legacy', 'ts-bosanquet', 'rikvold-stell-ts'] as const) {
+    const selected = microstructureModelOptions(model).match(/value="([^"]+)" selected/g);
+    assert.deepEqual(selected, [`value="${model}" selected`]);
+    assert.equal(parseMicrostructureModel(model), model);
+  }
+  assert.throws(() => parseMicrostructureModel('unknown'));
+
+  for (const model of ['legacy', 'm3-lh-saturated', 'm3-lh-pathway'] as const) {
+    const selected = kineticsModelOptions(model).match(/value="([^"]+)" selected/g);
+    assert.deepEqual(selected, [`value="${model}" selected`]);
+    assert.equal(parseKineticsModel(model), model);
+  }
+  assert.throws(() => parseKineticsModel('m3-lh-autocatalytic'));
+  assert.throws(() => parseKineticsModel('m3-lh-surface'));
+
+  for (const orient of ['isotropic', 'planar-xy', 'axial-y', 'cylindrical-radial'] as const) {
+    const selected = fiberOrientationOptions(orient).match(/value="([^"]+)" selected/g);
+    assert.deepEqual(selected, [`value="${orient}" selected`]);
+    assert.equal(parseFiberOrientation(orient), orient);
+  }
+  assert.throws(() => parseFiberOrientation('diagonal'));
+});
+
+test('validationTable renders trial banners and never shows CVI-7/1 fixed pass badge for M3 trials', () => {
+  const metric = { value: 3.1, limit: 10, stretch: 5, passed: true };
+  const catalog: Matrix = {
+    quantitativeCases: [{
+      id: 'Li-2006',
+      knownGap: '单件代理',
+      target: { finalTotalPorosityPct: 25 },
+      prediction: { finalPorosityPct: 24.5 },
+      error: { densityGainRelativePct: 1.5, transientMeanAbsDensityGainRelativePct: null, radialRmsDensityErrorGcm3: null },
+    }],
+  };
+  const fakeFixedScorecard = {
+    protocol: 'CVI-7/1',
+    metrics: { meanGainPct: metric, worstEndpointPct: metric, worstRadialRMSE: metric, worstCarbonPct: metric },
+  };
+  const devMetrics = {
+    meanGainPct: metric,
+    worstEndpointPct: metric,
+    worstRadialRMSE: { value: 0.05, limit: 0.1, stretch: 0.05, passed: true },
+    worstCarbonPct: { value: 0.15, limit: 1, stretch: 0.1, passed: true },
+  };
+
+  // Explicit legacy + isotropic baseline still renders CVI-7/1 fixed acceptance normally
+  const legacyHtml = validationTable(catalog, {
+    ...catalog,
+    microstructureModel: 'legacy',
+    kineticsModel: 'legacy',
+    fiberOrientation: 'isotropic',
+    scorecard: fakeFixedScorecard,
+    developmentMetrics: null,
+  }, 'standard');
+  assert.match(legacyHtml, /CVI-7\/1 · 标准网格/);
+  assert.match(legacyHtml, /4 \/ 4 达标/);
+  assert.doesNotMatch(legacyHtml, /class="audit-warn"/);
+
+  // M3 microstructure trials (ts-bosanquet and rikvold-stell-ts)
+  for (const micro of ['ts-bosanquet', 'rikvold-stell-ts'] as const) {
+    const html = validationTable(catalog, {
+      ...catalog,
+      microstructureModel: micro,
+      scorecard: fakeFixedScorecard,
+      developmentMetrics: devMetrics,
+    }, 'standard');
+    assert.match(html, /class="audit-warn"[\s\S]*M3 微结构试算[\s\S]*不计入固定验收，不生成固定协议通过标记/);
+    assert.ok(html.includes(micro));
+    assert.ok(html.includes(`M3 微结构(${micro})试算 · 标准网格`));
+    assert.doesNotMatch(html, /CVI-7/);
+  }
+
+  // M3 kinetics trials (m3-lh-saturated and m3-lh-pathway)
+  for (const kin of ['m3-lh-saturated', 'm3-lh-pathway'] as const) {
+    const html = validationTable(catalog, {
+      ...catalog,
+      kineticsModel: kin,
+      scorecard: fakeFixedScorecard,
+      developmentMetrics: devMetrics,
+    }, 'standard');
+    assert.match(html, /class="audit-warn"[\s\S]*M3 动力学试算[\s\S]*不计入固定验收，不生成固定协议通过标记/);
+    assert.ok(html.includes(kin));
+    assert.ok(html.includes(`M3 动力学(${kin})试算 · 标准网格`));
+    assert.doesNotMatch(html, /CVI-7/);
+  }
+
+  // Non-isotropic fiberOrientation trial
+  const orientHtml = validationTable(catalog, {
+    ...catalog,
+    fiberOrientation: 'cylindrical-radial',
+    scorecard: fakeFixedScorecard,
+    developmentMetrics: devMetrics,
+  }, 'standard');
+  assert.match(orientHtml, /class="audit-warn"[\s\S]*非各向同性纤维取向试算[\s\S]*cylindrical-radial[\s\S]*不计入固定验收，不生成固定协议通过标记/);
+  assert.match(orientHtml, /纤维取向\(cylindrical-radial\)试算 · 标准网格/);
+  assert.doesNotMatch(orientHtml, /CVI-7/);
+
+  // Combined M3 + adaptive trial
+  const combinedHtml = validationTable(catalog, {
+    ...catalog,
+    microstructureModel: 'ts-bosanquet',
+    kineticsModel: 'm3-lh-pathway',
+    fiberOrientation: 'planar-xy',
+    speciesConvergenceMode: 'adaptive',
+    speciesRelaxation: 0.7,
+    scorecard: fakeFixedScorecard,
+    developmentMetrics: devMetrics,
+  }, 'standard');
+  assert.match(combinedHtml, /自适应 \+ M3 微结构\(ts-bosanquet\) \+ M3 动力学\(m3-lh-pathway\) \+ 纤维取向\(planar-xy\)试算/);
+  assert.doesNotMatch(combinedHtml, /CVI-7/);
+});
+
+test('transferTable displays active M3 microstructure, kinetics, and fiberOrientation header hint when non-legacy', () => {
+  const source = { paper: 'Li 2008', doi: '10.1016/j.compscitech.2007.07.007', knownGap: '单件切片' };
+  const catalog: Matrix = { quantitativeCases: [], li2008Source: source };
+  const stats = { rmseGcm3: 0.045, maxAbsErrorGcm3: 0.088 };
+  const point = { targetDensityGcm3: 1.0, predictedDensityGcm3: 1.02 };
+  const baseTransfer: NonNullable<Matrix['li2008Transfer']> = {
+    source,
+    macroSteps: 8,
+    boundary: 'proxy',
+    cases: [{
+      fiberVolumeFractionPct: 14.2,
+      speciesIterations: 12,
+      audit: { carbonImbalancePct: 0.21, carbonLimitPct: 1 },
+      curve: { ...stats, points: [{ ...point, timeHours: 30 }] },
+      profiles: [],
+    }],
+  };
+
+  // Legacy/isotropic transfer omits M3 header hint
+  const legacyHtml = validationTable(catalog, {
+    ...catalog,
+    microstructureModel: 'legacy',
+    kineticsModel: 'legacy',
+    fiberOrientation: 'isotropic',
+    li2008Transfer: {
+      ...baseTransfer,
+      microstructureModel: 'legacy',
+      kineticsModel: 'legacy',
+      fiberOrientation: 'isotropic',
+    },
+  });
+  assert.doesNotMatch(legacyHtml, /M3 试算配置/);
+
+  // Active M3 fields on li2008Transfer render in header hint
+  const m3TransferHtml = validationTable(catalog, {
+    ...catalog,
+    microstructureModel: 'ts-bosanquet',
+    kineticsModel: 'm3-lh-pathway',
+    fiberOrientation: 'cylindrical-radial',
+    li2008Transfer: {
+      ...baseTransfer,
+      microstructureModel: 'ts-bosanquet',
+      kineticsModel: 'm3-lh-pathway',
+      fiberOrientation: 'cylindrical-radial',
+    },
+  });
+  assert.match(m3TransferHtml, /M3 试算配置：/);
+  assert.match(m3TransferHtml, /微结构 ts-bosanquet/);
+  assert.match(m3TransferHtml, /动力学 m3-lh-pathway/);
+  assert.match(m3TransferHtml, /纤维取向 缠绕圆筒 \(R\/θ\/Y\) \(cylindrical-radial\)/);
+
+  // Fallback to top-level run fields when li2008Transfer omits them
+  const fallbackHtml = validationTable(catalog, {
+    ...catalog,
+    microstructureModel: 'rikvold-stell-ts',
+    kineticsModel: 'm3-lh-saturated',
+    fiberOrientation: 'axial-y',
+    li2008Transfer: baseTransfer,
+  });
+  assert.match(fallbackHtml, /M3 试算配置：[\s\S]*rikvold-stell-ts[\s\S]*m3-lh-saturated[\s\S]*axial-y/);
+});
+
+test('engineering report renders M3 config rows and explicit trial provenance bullets', () => {
+  const legacySim = simulate(validateConfig({ ...DEFAULT, hours: 10 }));
+  const legacyHtml = generateEngineeringReportHtml(legacySim, 0);
+  assert.match(legacyHtml, /<span>微结构模型<\/span><strong>legacy（默认 \/ CVI-7\/1 固定基线）<\/strong>/);
+  assert.match(legacyHtml, /<span>动力学模型<\/span><strong>legacy（默认 \/ CVI-7\/1 固定基线）<\/strong>/);
+  assert.match(legacyHtml, /<span>纤维取向张量<\/span><strong>各向同性 \(isotropic\)<\/strong>/);
+  assert.doesNotMatch(legacyHtml, /M3 微结构传输试算|M3 反应动力学试算/);
+
+  const m3Sim = simulate(validateConfig({
+    ...DEFAULT,
+    microstructureModel: 'ts-bosanquet',
+    kineticsModel: 'm3-lh-pathway',
+    fiberOrientation: 'planar-xy',
+    textureDensityCoupling: true,
+    hours: 10,
+  }));
+  const m3Html = generateEngineeringReportHtml(m3Sim, 0);
+  assert.match(m3Html, /<span>微结构模型<\/span><strong>ts-bosanquet（M3-A1 试算：TS 双扭曲度 \+ 纤维取向张量）<\/strong>/);
+  assert.match(m3Html, /<span>动力学模型<\/span><strong>m3-lh-pathway（M3 试算：竞争 LH \+ GRI 1% C₂H₄ 全路径）<\/strong>/);
+  assert.match(m3Html, /<span>纤维取向张量<\/span><strong>平面铺层 \(XZ\/针刺\) \(planar-xy\)<\/strong>/);
+  assert.match(m3Html, /M3 微结构传输试算：ts-bosanquet[\s\S]*不计入固定验收/);
+  assert.match(m3Html, /M3 反应动力学试算：m3-lh-pathway[\s\S]*不计入固定验收/);
+  assert.match(m3Html, /已显式在 M3 动力学试算基础上叠加织构-密度耦合/);
+});
+
+test('M3 UI controls, mutual exclusivity, benchmark API wiring, and offline refusal guards are wired cleanly', () => {
+  const root = resolve(import.meta.dirname, '..');
+  const workbench = readFileSync(resolve(root, 'src/workbench.ts'), 'utf8');
+  const main = readFileSync(resolve(root, 'src/main.ts'), 'utf8');
+  const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
+  const client = readFileSync(resolve(root, 'src/simulation-client.ts'), 'utf8');
+
+  assert.ok(workbench.includes('id="microstructure-model"'));
+  assert.ok(workbench.includes('id="kinetics-model"'));
+  assert.ok(workbench.includes('id="fiber-orientation-hint"'));
+  assert.ok(workbench.includes('id="m3-physics-hint"'));
+
+  assert.ok(main.includes("config.microstructureModel !== 'legacy' || config.kineticsModel !== 'legacy'"));
+  assert.ok(main.includes("'microstructureModel', 'kineticsModel', 'fiberOrientation'"));
+  assert.ok(main.includes("setFieldEnabled(form, 'hydrogenSiteSaturation', !hasM3Kinetics)"));
+
+  assert.ok(studies.includes('id="matrix-microstructure"'));
+  assert.ok(studies.includes('id="matrix-kinetics"'));
+  assert.ok(studies.includes('id="matrix-fiber-orientation"'));
+  assert.ok(studies.includes('microstructureModel,'));
+  assert.ok(studies.includes('kineticsModel,'));
+  assert.ok(studies.includes('fiberOrientation,'));
+  assert.ok(studies.includes('后端微结构模型不匹配'));
+  assert.ok(studies.includes('后端动力学模型不匹配'));
+  assert.ok(studies.includes('后端纤维取向不匹配'));
+
+  assert.ok(client.includes("config.microstructureModel !== 'legacy' || config.kineticsModel !== 'legacy'"));
 });
