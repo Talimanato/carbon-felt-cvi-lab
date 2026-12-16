@@ -9,13 +9,17 @@ import { zhCN } from '../src/locales/zh-CN.ts';
 import {
   CURRENT_KINETIC_MODEL_VERSION,
   DEFAULT,
+  HIGH_T_METHANE_KINETICS_MODELS,
+  isHighTempMethaneKinetics,
   isKineticsModelCompatibleWithGas,
   pressureBoundsForKinetics,
   simulate,
   temperatureBoundsForKinetics,
   validateConfig,
   type BoundaryAudit,
+  type DualScaleDiagnostics,
   type KineticsModel,
+  type MicrostructureModel,
   type SpeciesConvergenceStep,
   type SpeciesConvergenceSummary,
   type WallReactionMode,
@@ -36,6 +40,8 @@ import {
   formatValidationAccuracy,
   formatValidationIssues,
   inletVelocityOnModeSwitch,
+  isM7KineticsModel,
+  isM7MicrostructureModel,
   isPresetMethaneCompatible,
   isPresetPropaneCompatible,
   kineticsModelOptions,
@@ -52,6 +58,7 @@ import {
   parseWallReactionMode,
   siteModelOptions,
   speciesConvergenceStepTable,
+  speciesMetricLabel,
   speciesRelaxationOnModeSwitch,
   substepConservationModeOptions,
   textureDensityModelOptions,
@@ -61,6 +68,7 @@ import {
   type BlindCatalogDataset,
   type Matrix,
 } from '../src/ui/acceptance.ts';
+import { sweepBoundsForParameter, sweepPanel } from '../src/ui/results.ts';
 import { generateEngineeringReportHtml } from '../src/ui/report.ts';
 import {
   auditCampaignDraft,
@@ -2366,4 +2374,660 @@ test('M6 offline refusal guards, hydrateBackendSimulation soot/wall passthrough,
   assert.ok(studies.includes('blind-gas-c3h8-only'));
   assert.match(css, /\.blind-result-card th:first-child[\s\S]*white-space:\s*nowrap/);
   assert.match(css, /\.blind-result-card td:first-child[\s\S]*min-width:\s*112px/);
+});
+
+test('M7 option builders, parsers, two-scale/OpenFOAM rejection, conditional 1450C/0.25kPa bounds (Setup/Schedule/Zones/Sweep), and provenance demotion', () => {
+  // Round-trip all 4 microstructureModel literals including m7-dual-scale-tow
+  for (const model of ['legacy', 'ts-bosanquet', 'rikvold-stell-ts', 'm7-dual-scale-tow'] as const) {
+    const selected = microstructureModelOptions(model).match(/value="([^"]+)" selected/g);
+    assert.deepEqual(selected, [`value="${model}" selected`]);
+    assert.equal(parseMicrostructureModel(model), model);
+  }
+  assert.throws(() => parseMicrostructureModel('m7-unknown'));
+  assert.equal(isM7MicrostructureModel('m7-dual-scale-tow'), true);
+  assert.equal(isM7MicrostructureModel('ts-bosanquet'), false);
+
+  // Round-trip all 6 kineticsModel literals including m7-high-t-pah-soot
+  for (const model of ['legacy', 'm3-lh-saturated', 'm3-lh-pathway', 'm6-propane-pathway', 'm6-high-t-soot', 'm7-high-t-pah-soot'] as const) {
+    const selected = kineticsModelOptions(model).match(/value="([^"]+)" selected/g);
+    assert.deepEqual(selected, [`value="${model}" selected`]);
+    assert.equal(parseKineticsModel(model), model);
+  }
+  assert.throws(() => parseKineticsModel('m7-unknown'));
+  assert.equal(isM7KineticsModel('m7-high-t-pah-soot'), true);
+  assert.equal(isM7KineticsModel('m6-high-t-soot'), false);
+
+  // HIGH_T_METHANE_KINETICS_MODELS & conditional 1450 C / 0.25 kPa bounds
+  assert.equal(HIGH_T_METHANE_KINETICS_MODELS.has('m6-high-t-soot'), true);
+  assert.equal(HIGH_T_METHANE_KINETICS_MODELS.has('m7-high-t-pah-soot'), true);
+  assert.equal(HIGH_T_METHANE_KINETICS_MODELS.size, 2);
+  assert.equal(isHighTempMethaneKinetics('m6-high-t-soot'), true);
+  assert.equal(isHighTempMethaneKinetics('m7-high-t-pah-soot'), true);
+  assert.equal(isHighTempMethaneKinetics('m3-lh-pathway'), false);
+  assert.equal(isHighTempMethaneKinetics('m6-propane-pathway'), false);
+
+  assert.equal(isKineticsModelCompatibleWithGas('m7-high-t-pah-soot', 'methane'), true);
+  assert.equal(isKineticsModelCompatibleWithGas('m7-high-t-pah-soot', 'propane'), false);
+  assert.equal(isKineticsModelCompatibleWithGas('m7-high-t-pah-soot', 'argon'), false);
+  assert.deepEqual(temperatureBoundsForKinetics('m7-high-t-pah-soot'), [800, 1450]);
+  assert.deepEqual(pressureBoundsForKinetics('m7-high-t-pah-soot'), [0.25, 100]);
+  assert.deepEqual(sweepBoundsForParameter('temperature', 'm7-high-t-pah-soot'), [800, 1450]);
+  assert.deepEqual(sweepBoundsForParameter('pressure', 'm7-high-t-pah-soot'), [0.25, 100]);
+  assert.deepEqual(sweepBoundsForParameter('temperature', 'legacy'), [800, 1300]);
+  assert.deepEqual(sweepBoundsForParameter('pressure', 'legacy'), [1, 100]);
+
+  // Gas auto-guard disables m7-high-t-pah-soot for propane and includes it for methaneOnly CVI-7/1 trials
+  const propaneOpts = kineticsModelOptions('m6-propane-pathway', { gas: 'propane' });
+  assert.match(propaneOpts, /value="m7-high-t-pah-soot"  disabled>/);
+  const methaneOpts = kineticsModelOptions('m7-high-t-pah-soot', { gas: 'methane' });
+  assert.match(methaneOpts, /value="m7-high-t-pah-soot" selected>/);
+  const cviMethaneOpts = kineticsModelOptions('legacy', { methaneOnly: true });
+  assert.equal(cviMethaneOpts.includes('m7-high-t-pah-soot'), true);
+  assert.equal(cviMethaneOpts.includes('m6-propane-pathway'), false);
+
+  // Sweep panel emits 1450 C and 0.25 kPa min/max attributes for m7-high-t-pah-soot
+  const sweepTempHtml = withLocale('en', () => sweepPanel(null, {
+    parameter: 'temperature', minValue: 1100, maxValue: 1400, steps: 6, running: false,
+  }, 'm7-high-t-pah-soot'));
+  assert.match(sweepTempHtml, /id="sweep-max"[^>]*min="800" max="1450"/);
+  const sweepPressHtml = withLocale('en', () => sweepPanel(null, {
+    parameter: 'pressure', minValue: 0.5, maxValue: 10, steps: 6, running: false,
+  }, 'm7-high-t-pah-soot'));
+  assert.match(sweepPressHtml, /id="sweep-min"[^>]*min="0\.25" max="100"/);
+
+  // M7-A m7-dual-scale-tow validation: compatible with methane/propane and all kinetics; rejects two-scale & OpenFOAM
+  for (const [gas, kin] of [
+    ['methane', 'legacy'],
+    ['methane', 'm3-lh-pathway'],
+    ['methane', 'm6-high-t-soot'],
+    ['methane', 'm7-high-t-pah-soot'],
+    ['propane', 'legacy'],
+    ['propane', 'm6-propane-pathway'],
+  ] as const) {
+    const cfg = validateConfig({ ...DEFAULT, gas, microstructureModel: 'm7-dual-scale-tow', kineticsModel: kin });
+    assert.equal(cfg.microstructureModel, 'm7-dual-scale-tow');
+    assert.equal(cfg.kineticsModel, kin);
+  }
+  assert.throws(() => validateConfig({ ...DEFAULT, microstructureModel: 'm7-dual-scale-tow', couplingMode: 'two-scale', layout: 'stack' }), /two-scale|双向耦合/);
+  assert.throws(() => validateConfig({ ...DEFAULT, microstructureModel: 'm7-dual-scale-tow', solverEngine: 'openfoam-cantera' }), /Python FVM/);
+
+  // M7-B m7-high-t-pah-soot validation: unlocks 1450 C & 0.25 kPa across root, zones, and schedule
+  const m7HighT = validateConfig({
+    ...DEFAULT,
+    gas: 'methane',
+    microstructureModel: 'm7-dual-scale-tow',
+    kineticsModel: 'm7-high-t-pah-soot',
+    wallReactionMode: 'graphite-wall',
+    temperature: 1450,
+    pressure: 0.25,
+    zoneTemperatures: [1350, 1400, 1450],
+    schedule: [{ hours: 12, temperature: 1420, pressure: 0.27, flow: 2, ramp: false, flip: false, stripDepthMm: 0 }],
+  });
+  assert.equal(m7HighT.temperature, 1450);
+  assert.equal(m7HighT.pressure, 0.25);
+  assert.equal(m7HighT.microstructureModel, 'm7-dual-scale-tow');
+  assert.equal(m7HighT.kineticsModel, 'm7-high-t-pah-soot');
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm7-high-t-pah-soot', temperature: 1451 }), /1450/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm7-high-t-pah-soot', pressure: 0.2 }), /0\.25/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm7-high-t-pah-soot' }), /甲烷/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'argon', kineticsModel: 'm7-high-t-pah-soot' }), /甲烷/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm7-high-t-pah-soot', solverEngine: 'openfoam-cantera' }), /Python FVM/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm7-high-t-pah-soot', couplingMode: 'two-scale', layout: 'stack' }), /双向耦合/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm7-high-t-pah-soot', mechanismYaml: 'description: custom' }), /Cantera/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm7-high-t-pah-soot', hydrogenSiteSaturation: true }), /互斥/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm7-high-t-pah-soot', hydrogenSiteSaturation: 'local' }), /互斥/);
+
+  // Calibrated provenance demotes to manual on M7 microstructure or kinetics
+  const calBase = {
+    ...DEFAULT,
+    kineticScale: 1.15,
+    kineticScaleSource: 'calibrated' as const,
+    kineticScaleModelVersion: CURRENT_KINETIC_MODEL_VERSION,
+  };
+  assert.equal(validateConfig({ ...calBase, microstructureModel: 'm7-dual-scale-tow' }).kineticScaleSource, 'manual');
+  assert.equal(validateConfig({ ...calBase, kineticsModel: 'm7-high-t-pah-soot' }).kineticScaleSource, 'manual');
+  assert.equal(validateConfig({ ...calBase, kineticScaleSource: 'multi-calibrated', microstructureModel: 'm7-dual-scale-tow' }).kineticScaleSource, 'manual');
+});
+
+test('M7 validationTable trial banners (zero CVI-7/1), transferTable M7 header, heavyPah species label, and WINDOW_M7_* codes in en (0 CJK) and zh-CN', () => {
+  const metric = { value: 2.8, limit: 10, stretch: 5, passed: true };
+  const catalog: Matrix = {
+    quantitativeCases: [{
+      id: 'Li-2006',
+      knownGap: 'Single-preform proxy',
+      target: { finalTotalPorosityPct: 25 },
+      prediction: { finalPorosityPct: 24.4 },
+      error: { densityGainRelativePct: 1.4, transientMeanAbsDensityGainRelativePct: null, radialRmsDensityErrorGcm3: null },
+    }],
+    li2008Source: { paper: 'Li 2008', doi: '10.1016/j.compscitech.2007.07.007', knownGap: 'Single slice' },
+  };
+  const fakeScorecard = {
+    protocol: 'CVI-7/1',
+    metrics: { meanGainPct: metric, worstEndpointPct: metric, worstRadialRMSE: metric, worstCarbonPct: metric },
+  };
+  const devMetrics = {
+    meanGainPct: metric,
+    worstEndpointPct: metric,
+    worstRadialRMSE: { value: 0.04, limit: 0.1, stretch: 0.05, passed: true },
+    worstCarbonPct: { value: 0.1, limit: 1, stretch: 0.1, passed: true },
+  };
+
+  for (const patch of [
+    { microstructureModel: 'm7-dual-scale-tow' as MicrostructureModel },
+    { kineticsModel: 'm7-high-t-pah-soot' as KineticsModel },
+    { microstructureModel: 'm7-dual-scale-tow' as MicrostructureModel, kineticsModel: 'm7-high-t-pah-soot' as KineticsModel },
+  ]) {
+    const run: Matrix = { ...catalog, ...patch, scorecard: fakeScorecard, developmentMetrics: devMetrics };
+    const zhHtml = withLocale('zh-CN', () => validationTable(catalog, run, 'standard'));
+    assert.match(zhHtml, /class="audit-warn"/);
+    assert.doesNotMatch(zhHtml, /CVI-7/);
+    const enHtml = withLocale('en', () => validationTable(catalog, run, 'standard'));
+    assert.match(enHtml, /class="audit-warn"/);
+    assert.doesNotMatch(enHtml, /CVI-7/);
+    assert.equal(/[\u4e00-\u9fff]/.test(enHtml), false, 'English M7 validationTable must contain zero CJK');
+  }
+
+  // transferTable displays M7 trial setup cleanly
+  const m7TransferRun: Matrix = {
+    ...catalog,
+    microstructureModel: 'm7-dual-scale-tow',
+    kineticsModel: 'm7-high-t-pah-soot',
+    li2008Transfer: {
+      source: catalog.li2008Source!,
+      macroSteps: 4,
+      boundary: 'proxy',
+      microstructureModel: 'm7-dual-scale-tow',
+      kineticsModel: 'm7-high-t-pah-soot',
+      cases: [{
+        fiberVolumeFractionPct: 7.1,
+        speciesIterations: 12,
+        curve: { rmseGcm3: 0.035, maxAbsErrorGcm3: 0.06, points: [{ timeHours: 30, targetDensityGcm3: 1.0, predictedDensityGcm3: 1.01 }] },
+        profiles: [],
+      }],
+    },
+  };
+  const m7TransferEn = withLocale('en', () => validationTable(catalog, m7TransferRun));
+  assert.match(m7TransferEn, /M7 trial setup:[\s\S]*m7-dual-scale-tow[\s\S]*m7-high-t-pah-soot/);
+  assert.equal(/[\u4e00-\u9fff]/.test(m7TransferEn), false);
+  const m7TransferZh = withLocale('zh-CN', () => validationTable(catalog, m7TransferRun));
+  assert.match(m7TransferZh, /M7 试算配置：[\s\S]*m7-dual-scale-tow[\s\S]*m7-high-t-pah-soot/);
+
+  // Species metric label for 6th species heavyPah
+  const enPahSpecies = withLocale('en', () => speciesMetricLabel('heavyPah'));
+  assert.equal(/[\u4e00-\u9fff]/.test(enPahSpecies), false);
+  assert.match(enPahSpecies, /Heavy PAH/i);
+  assert.match(withLocale('zh-CN', () => speciesMetricLabel('heavyPah')), /重质芳烃/);
+
+  // Both new M7 WINDOW_* codes localize cleanly in en (0 CJK) and zh-CN
+  const m7Codes = ['WINDOW_M7_DUAL_SCALE_TOW', 'WINDOW_M7_HIGH_T_PAH_SOOT'];
+  const m7Validation = {
+    quantitativeStatus: 'uncalibrated-nominal-model',
+    kineticScale: 1,
+    accuracyStatement: 'stale',
+    windowIssues: ['旧中文1', '旧中文2'],
+    windowIssueCodes: m7Codes,
+    windowIssueEntries: m7Codes.map(code => ({ code, params: {} })),
+    requiredForPaperReproduction: [],
+  };
+  const enIssues = withLocale('en', () => formatValidationIssues(m7Validation));
+  assert.equal(enIssues.length, 2);
+  for (const line of enIssues) assert.equal(/[\u4e00-\u9fff]/.test(line), false, `CJK in en window issue: ${line}`);
+  assert.match(enIssues[0], /m7-dual-scale-tow/i);
+  assert.match(enIssues[1], /m7-high-t-pah-soot/i);
+
+  const zhIssues = withLocale('zh-CN', () => formatValidationIssues(m7Validation));
+  assert.equal(zhIssues.length, 2);
+  assert.match(zhIssues[0], /m7-dual-scale-tow/);
+  assert.match(zhIssues[1], /m7-high-t-pah-soot/);
+});
+
+test('M7 diagnostics.dualScale and heavy-PAH outletPahPpm / peakPahMolM3 render cleanly in auditSummary, report.ts, and ProductionPanels', async () => {
+  const dualScale: DualScaleDiagnostics = {
+    meanEpsMicro: 0.013,
+    meanEpsMacro: 0.133,
+    meanMacroCoatingUm: 20.13,
+    meanMicroCoatingUm: 1.82,
+    meanTowEffectiveness: 0.561,
+    closedMicroFraction: 1.0,
+    closedMacroFraction: 0.0,
+    initialPartition: { vTow: 0.3103, epsMicro0: 0.1303, epsMacro0: 0.6897 },
+  };
+  const audit = {
+    carbonLimitPct: 1,
+    carbonImbalancePct: 0.00003,
+    maxInstantaneousCarbonImbalancePct: 0.000004,
+    carbonImbalanceG: 2e-7,
+    maxFlowImbalancePct: 0.008,
+    solidInventoryDefectG: 8.88e-15,
+    maxAbsEnergyEquationDefectW: null,
+    sootCarbonLossPct: 36.72,
+    sootYieldPct: 48.2,
+    sootFluxMolS: 0.0011,
+    sootAerosolG: 1.28,
+    peakSootAreaMInv: 21.4,
+    wallDepositionPct: 5.34,
+    wallFluxMolS: 0.00016,
+    wallDepositedG: 0.186,
+    outletPahPpm: 42.93,
+    peakPahMolM3: 1.85e-4,
+    pahFluxMolS: 3.1e-7,
+    pahCarbonFluxMolS: 4.96e-6,
+  };
+
+  const auditEn = withLocale('en', () => auditSummary(audit, {
+    m6Active: true,
+    m7PahActive: true,
+    wallActive: true,
+    dualScale,
+  }));
+  assert.equal(/[\u4e00-\u9fff]/.test(auditEn), false);
+  assert.match(auditEn, /Outlet Heavy PAH \(C₁₆H₁₀\)[\s\S]*42\.93 ppm/);
+  assert.match(auditEn, /Peak Heavy PAH Conc\.[\s\S]*1\.85e-4 mol\/m³/);
+  assert.match(auditEn, /Mean ε_micro \/ ε_macro[\s\S]*0\.013 \/ 0\.133/);
+  assert.match(auditEn, /Inter-Tow Coating δ_macro \(µm\)[\s\S]*20\.13 µm/);
+  assert.match(auditEn, /Intra-Tow η_tow[\s\S]*0\.561/);
+  assert.match(auditEn, /Micro-Sealed %[\s\S]*100\.0%/);
+
+  const auditZh = withLocale('zh-CN', () => auditSummary(audit, {
+    m6Active: true,
+    m7PahActive: true,
+    wallActive: true,
+    dualScale,
+  }));
+  assert.match(auditZh, /出口重质芳烃 \(C₁₆H₁₀\)[\s\S]*42\.93 ppm/);
+  assert.match(auditZh, /峰值重质芳烃浓度[\s\S]*1\.85e-4 mol\/m³/);
+  assert.match(auditZh, /平均微孔 \/ 大孔孔隙率 ε_micro \/ ε_macro[\s\S]*0\.013 \/ 0\.133/);
+  assert.match(auditZh, /束间涂层厚度 δ_macro \(µm\)[\s\S]*20\.13 µm/);
+  assert.match(auditZh, /束内有效因子 η_tow[\s\S]*0\.561/);
+  assert.match(auditZh, /微孔封闭比例[\s\S]*100\.0%/);
+
+  const sim = simulate(validateConfig({
+    ...DEFAULT,
+    microstructureModel: 'm7-dual-scale-tow',
+    kineticsModel: 'm7-high-t-pah-soot',
+    wallReactionMode: 'graphite-wall',
+    temperature: 1300,
+    pressure: 2.67,
+    hours: 18,
+  }));
+  sim.sootRisk = {
+    riskIndex: 0.86,
+    level: 'high',
+    peakLocationMm: [0, 70, 0],
+    recommendation: 'High soot risk',
+    sootCarbonLossPct: 36.72,
+    sootYieldPct: 48.2,
+    peakSootAreaMInv: 21.4,
+    wallDepositionPct: 5.34,
+    outletPahPpm: 42.93,
+    peakPahMolM3: 1.85e-4,
+    pahFluxMolS: 3.1e-7,
+    pahCarbonFluxMolS: 4.96e-6,
+  };
+  sim.diagnostics = {
+    pressureDropPa: 0.14,
+    massImbalancePct: 0.008,
+    reynolds: 3.0,
+    carbonEfficiencyPct: 16.2,
+    meanThiele: 0.72,
+    maxThiele: 1.28,
+    crustingRatio: 1.18,
+    feltMeanTempC: 1300,
+    feltDeltaTempC: 9,
+    thermalPowerKw: 4.8,
+    emPowerKw: 0,
+    ecviVoltageV: 0,
+    ecviResistanceOhm: 0,
+    emApplicable: false,
+    finalMeanDensity: 0.871,
+    finalUniformity: 91,
+    finalGainG: 16.5,
+    finalPorosityPct: 42,
+    converged: true,
+    numericalAudit: audit,
+    dualScale,
+    sootCarbonLossPct: 36.72,
+    sootYieldPct: 48.2,
+    wallDepositionPct: 5.34,
+    outletPahPpm: 42.93,
+    peakPahMolM3: 1.85e-4,
+    pahFluxMolS: 3.1e-7,
+    pahCarbonFluxMolS: 4.96e-6,
+  };
+
+  const reportEn = withLocale('en', () => generateEngineeringReportHtml(sim, 0));
+  assert.equal(/[\u4e00-\u9fff]/.test(reportEn), false);
+  assert.match(reportEn, /M7 dual-scale tow microstructure trial/);
+  assert.match(reportEn, /M7 heavy-PAH high-T \/ low-P methane kinetics trial/);
+  assert.match(reportEn, /Outlet Heavy PAH \(C₁₆H₁₀\)[\s\S]*42\.93 ppm/);
+  assert.match(reportEn, /peak 1\.85e-4 mol\/m³/);
+  assert.match(reportEn, /0\.013 \/ 0\.133[\s\S]*micro-sealed 100\.0%/);
+  assert.match(reportEn, /20\.13 µm · η=0\.561/);
+
+  const reportZh = withLocale('zh-CN', () => generateEngineeringReportHtml(sim, 0));
+  assert.match(reportZh, /M7 双尺度纤维束微结构试算/);
+  assert.match(reportZh, /M7 重质芳烃高温低压甲烷动力学试算/);
+  assert.match(reportZh, /出口重质芳烃 \(C₁₆H₁₀\)[\s\S]*42\.93 ppm/);
+  assert.match(reportZh, /峰值 1\.85e-4 mol\/m³/);
+  assert.match(reportZh, /0\.013 \/ 0\.133[\s\S]*微孔封闭 100\.0%/);
+  assert.match(reportZh, /20\.13 µm · η=0\.561/);
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker {}',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { ProductionPanels } = await import('../src/ui/production-panels.ts');
+    const prodPanel = new ProductionPanels();
+    const prodEn = withLocale('en', () => prodPanel.renderMarkup(sim));
+    assert.equal(/[\u4e00-\u9fff]/.test(prodEn), false);
+    assert.match(prodEn, /Outlet PAH 42\.93 ppm/);
+    assert.match(prodEn, /Peak PAH 1\.85e-4 mol\/m³/);
+    assert.match(prodEn, /Dual-Scale Tow: Mean ε_micro \/ ε_macro 0\.013 \/ 0\.133 · Inter-Tow Coating δ_macro 20\.13 µm · Intra-Tow η_tow 0\.561 · Micro-Sealed 100\.0%/);
+
+    const prodZh = withLocale('zh-CN', () => prodPanel.renderMarkup(sim));
+    assert.match(prodZh, /出口重质 PAH 42\.93 ppm/);
+    assert.match(prodZh, /峰值 PAH 1\.85e-4 mol\/m³/);
+    assert.match(prodZh, /双尺度纤维束：平均微孔\/大孔 ε 0\.013 \/ 0\.133 · 束间涂层 δ_macro 20\.13 µm · 束内有效因子 η_tow 0\.561 · 微孔封闭 100\.0%/);
+  } finally {
+    hooks.deregister();
+  }
+});
+
+test('M7 12-preset blind union table renders maxPahPpm, borderMapeMacro, symmetric CH4/C3H8 compatibility & skip rows, and zero score-cell', () => {
+  const all12Presets = [
+    { id: 'legacy', label: 'Legacy', microstructureModel: 'legacy' as const, kineticsModel: 'legacy' as const, supportedGases: ['methane' as const, 'propane' as const] },
+    { id: 'ts-bosanquet', label: 'M3 TS', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'legacy' as const, supportedGases: ['methane' as const, 'propane' as const] },
+    { id: 'rikvold-stell-ts', label: 'M3 RS-TS', microstructureModel: 'rikvold-stell-ts' as const, kineticsModel: 'legacy' as const, supportedGases: ['methane' as const, 'propane' as const] },
+    { id: 'm3-lh-saturated', label: 'M3 LH Sat', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm3-lh-saturated' as const, supportedGases: ['methane' as const] },
+    { id: 'm3-lh-pathway', label: 'M3 LH Path', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm3-lh-pathway' as const, supportedGases: ['methane' as const] },
+    { id: 'm6-propane-pathway', label: 'M6 Propane', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-propane-pathway' as const, supportedGases: ['propane' as const] },
+    { id: 'm6-high-t-soot', label: 'M6 High-T Soot', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-high-t-soot' as const, wallReactionMode: 'off' as const, supportedGases: ['methane' as const] },
+    { id: 'm6-high-t-soot-wall', label: 'M6 High-T Soot + Wall', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-high-t-soot' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['methane' as const] },
+    { id: 'm7-dual-scale-propane', label: 'M7 Dual-Scale Propane', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm6-propane-pathway' as const, supportedGases: ['propane' as const] },
+    { id: 'm7-dual-scale-methane', label: 'M7 Dual-Scale Methane', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm3-lh-pathway' as const, supportedGases: ['methane' as const] },
+    { id: 'm7-high-t-pah-soot', label: 'M7 Heavy-PAH Soot', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm7-high-t-pah-soot' as const, wallReactionMode: 'off' as const, supportedGases: ['methane' as const] },
+    { id: 'm7-high-t-pah-soot-wall', label: 'M7 Heavy-PAH Soot + Wall', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm7-high-t-pah-soot' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['methane' as const] },
+  ];
+  assert.equal(all12Presets.length, 12);
+
+  // Verify gas compatibility both with supportedGases and fallback via kineticsModel
+  const byId = Object.fromEntries(all12Presets.map(p => [p.id, p]));
+  assert.equal(isPresetPropaneCompatible(byId['m7-dual-scale-propane']), true);
+  assert.equal(isPresetMethaneCompatible(byId['m7-dual-scale-propane']), false);
+  assert.equal(isPresetPropaneCompatible({ kineticsModel: 'm6-propane-pathway' }), true);
+  assert.equal(isPresetMethaneCompatible({ kineticsModel: 'm6-propane-pathway' }), false);
+
+  for (const id of ['m7-dual-scale-methane', 'm7-high-t-pah-soot', 'm7-high-t-pah-soot-wall']) {
+    assert.equal(isPresetPropaneCompatible(byId[id]), false, `${id} must be CH4-only`);
+    assert.equal(isPresetMethaneCompatible(byId[id]), true, `${id} must support CH4`);
+    assert.equal(isPresetPropaneCompatible({ kineticsModel: byId[id].kineticsModel }), false);
+    assert.equal(isPresetMethaneCompatible({ kineticsModel: byId[id].kineticsModel }), true);
+  }
+
+  const m7BlindPayload = {
+    protocol: 'Phase-M7-Independent-Blind-Validation-Frozen-Models',
+    split: 'blind',
+    scored: false,
+    scorecard: null as null,
+    frozenParameters: true,
+    zeroFitting: true,
+    gridResolution: 'standard',
+    elapsedSec: 12.4,
+    results: {
+      'sohda1997-tanso-methane': {
+        sourceId: 'sohda1997-tanso-methane',
+        split: 'blind',
+        presets: [
+          {
+            modelPreset: 'm6-high-t-soot-wall',
+            wallReactionMode: 'graphite-wall',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'axial45Rmse', label: 'Axial 45-pt RMSE', value: 2.431, unit: 'µm/h' },
+                { key: 'maxSootLoss', label: 'Max Soot Loss', value: 78.95, unit: '%' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 0.0001,
+              elapsedSec: 2.3,
+            },
+          },
+          {
+            modelPreset: 'm7-high-t-pah-soot-wall',
+            wallReactionMode: 'graphite-wall',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'axial45Rmse', label: 'Axial 45-pt RMSE', value: 2.013, unit: 'µm/h' },
+                { key: 'maxSootLoss', label: 'Max Soot Loss', value: 77.63, unit: '%' },
+                { key: 'maxPahPpm', label: 'Max Heavy PAH', value: 59.77, unit: 'ppm' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 0.00001,
+              elapsedSec: 2.8,
+            },
+          },
+          {
+            modelPreset: 'm7-dual-scale-propane',
+            skipped: true,
+            skipCode: 'PRESET_PROPANE_ONLY',
+            skipReason: 'Propane only',
+          },
+        ],
+      },
+      'vignoles2012-lcts-propane': {
+        sourceId: 'vignoles2012-lcts-propane',
+        split: 'blind',
+        presets: [
+          {
+            modelPreset: 'm6-propane-pathway',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'borderMape', label: 'Border MAPE', value: 39.45, unit: '%' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 0.0002,
+              elapsedSec: 1.9,
+            },
+          },
+          {
+            modelPreset: 'm7-dual-scale-propane',
+            microstructureModel: 'm7-dual-scale-tow',
+            kineticsModel: 'm6-propane-pathway',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'borderMape', label: 'Border MAPE', value: 45.67, unit: '%' },
+                { key: 'borderMapeMacro', label: 'Border Macro MAPE', value: 130.08, unit: '%' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 0.0001,
+              elapsedSec: 2.1,
+            },
+          },
+          {
+            modelPreset: 'm7-dual-scale-methane',
+            skipped: true,
+            skipCode: 'PRESET_METHANE_ONLY',
+            skipReason: 'Methane only',
+          },
+          {
+            modelPreset: 'm7-high-t-pah-soot',
+            skipped: true,
+            skipCode: 'PRESET_METHANE_ONLY',
+            skipReason: 'Methane only',
+          },
+        ],
+      },
+    },
+  };
+
+  const enHtml = withLocale('en', () => blindValidationResultsHtml(m7BlindPayload));
+  assert.equal(/[\u4e00-\u9fff]/.test(enHtml), false, 'English M7 blind union table must contain zero CJK');
+  assert.doesNotMatch(enHtml, /score-cell|\bPass\b|达标/);
+  // Sohda union table includes maxPahPpm column with '—' for M6 and 59.77 for M7, plus colspan=6 for skipped M7 propane preset
+  assert.match(enHtml, /<th>Axial 45-pt RMSE \(µm\/h\)<\/th><th>Max Soot Loss \(%\)<\/th><th>Max Heavy PAH \(ppm\)<\/th>/);
+  assert.match(enHtml, /<th scope="row">m6-high-t-soot-wall<\/th>\s*<td>2\.431<\/td><td>78\.95<\/td><td>—<\/td>/);
+  assert.match(enHtml, /<th scope="row">m7-high-t-pah-soot-wall<\/th>\s*<td>2\.013<\/td><td>77\.63<\/td><td>59\.77<\/td>/);
+  assert.match(enHtml, /<th scope="row">m7-dual-scale-propane<\/th><td colspan="6" class="blind-skipped-cell">Skipped — Propane-only M7 dual-scale propane preset \(methane dataset\)<\/td>/);
+  // Vignoles union table includes borderMapeMacro column with '—' for M6 and 130.1 for M7 (abs>=100 -> 1 decimal), plus colspan=5 for skipped M7 CH4 presets
+  assert.match(enHtml, /<th>Border MAPE \(%\)<\/th><th>Border Macro MAPE \(%\)<\/th>/);
+  assert.match(enHtml, /<th scope="row">m6-propane-pathway<\/th>\s*<td>39\.45<\/td><td>—<\/td>/);
+  assert.match(enHtml, /<th scope="row">m7-dual-scale-propane<\/th>\s*<td>45\.67<\/td><td>130\.1<\/td>/);
+  assert.match(enHtml, /<th scope="row">m7-dual-scale-methane<\/th><td colspan="5" class="blind-skipped-cell">Skipped — Methane-only M7 kinetics preset \(propane dataset\)<\/td>/);
+  assert.match(enHtml, /<th scope="row">m7-high-t-pah-soot<\/th><td colspan="5" class="blind-skipped-cell">Skipped — Methane-only M7 kinetics preset \(propane dataset\)<\/td>/);
+
+  const zhHtml = withLocale('zh-CN', () => blindValidationResultsHtml(m7BlindPayload));
+  assert.doesNotMatch(zhHtml, /score-cell|\bPass\b|达标/);
+  assert.match(zhHtml, /已跳过 — M7 双尺度丙烷预设仅支持丙烷（甲烷数据集）/);
+  assert.match(zhHtml, /已跳过 — M7 动力学预设仅支持甲烷（丙烷数据集）/);
+});
+
+test('M7 offline refusal guards, hydrateBackendSimulation dualScale & heavy-PAH passthrough, and UI wiring', async () => {
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker { postMessage(msg) { this.onmessage?.({ data: { id: msg.id, error: "MOCK_WORKER_REACHED" } }); } }',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const client = await import('../src/simulation-client.ts');
+    const m7Cases = [
+      validateConfig({ ...DEFAULT, microstructureModel: 'm7-dual-scale-tow' }),
+      validateConfig({ ...DEFAULT, gas: 'propane', microstructureModel: 'm7-dual-scale-tow', kineticsModel: 'm6-propane-pathway' }),
+      validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm7-high-t-pah-soot', temperature: 1400, pressure: 0.5 }),
+      validateConfig({ ...DEFAULT, gas: 'methane', microstructureModel: 'm7-dual-scale-tow', kineticsModel: 'm7-high-t-pah-soot' }),
+    ];
+    for (const cfg of m7Cases) {
+      setLocale('en');
+      await assert.rejects(() => client.calculateWorker(cfg), err => {
+        assert.ok(err instanceof Error);
+        assert.equal(/[\u4e00-\u9fff]/.test(err.message), false);
+        return /M7.*Python FVM/i.test(err.message);
+      });
+      await assert.rejects(() => client.calculate(cfg), /M7.*Python FVM/i);
+
+      setLocale('zh-CN');
+      await assert.rejects(() => client.calculateWorker(cfg), /M7 可选物理试算选项.*Python FVM/);
+      await assert.rejects(() => client.calculate(cfg), /M7 可选物理试算选项.*Python FVM/);
+    }
+
+    // Verify hydrateBackendSimulation preserves additive M7 dualScale & heavy-PAH fields
+    const hydrated = client.hydrateBackendSimulation({
+      config: m7Cases[3],
+      cells: [],
+      frames: [],
+      volume: 10,
+      initialMass: 2,
+      sootRisk: {
+        riskIndex: 0.88,
+        level: 'high',
+        peakLocationMm: [0, 60, 0],
+        recommendation: 'High soot',
+        sootCarbonLossPct: 38.37,
+        sootYieldPct: 49.1,
+        outletPahPpm: 40.06,
+        peakPahMolM3: 1.42e-4,
+        pahFluxMolS: 2.8e-7,
+        pahCarbonFluxMolS: 4.48e-6,
+      },
+      diagnostics: {
+        pressureDropPa: 0.12,
+        massImbalancePct: 0.005,
+        reynolds: 2.5,
+        carbonEfficiencyPct: 19,
+        meanThiele: 0.55,
+        maxThiele: 1.02,
+        crustingRatio: 1.12,
+        feltMeanTempC: 1300,
+        feltDeltaTempC: 8,
+        thermalPowerKw: 4.1,
+        emPowerKw: 0,
+        ecviVoltageV: 0,
+        ecviResistanceOhm: 0,
+        emApplicable: false,
+        finalMeanDensity: 0.87,
+        finalUniformity: 91,
+        finalGainG: 14,
+        finalPorosityPct: 48,
+        dualScale: {
+          meanEpsMicro: 0.013,
+          meanEpsMacro: 0.284,
+          meanMacroCoatingUm: 12.76,
+          meanMicroCoatingUm: 1.45,
+          meanTowEffectiveness: 0.368,
+          closedMicroFraction: 1.0,
+          closedMacroFraction: 0.0,
+          initialPartition: { vTow: 0.3103, epsMicro0: 0.1303, epsMacro0: 0.6897 },
+        },
+        outletPahPpm: 40.06,
+        peakPahMolM3: 1.42e-4,
+        pahFluxMolS: 2.8e-7,
+        pahCarbonFluxMolS: 4.48e-6,
+        numericalAudit: {
+          carbonImbalancePct: 0.00001,
+          carbonImbalanceG: 1e-7,
+          maxFlowImbalancePct: 0.005,
+          solidInventoryDefectG: 7.1e-15,
+          maxAbsEnergyEquationDefectW: null,
+          outletPahPpm: 40.06,
+          peakPahMolM3: 1.42e-4,
+          pahFluxMolS: 2.8e-7,
+          pahCarbonFluxMolS: 4.48e-6,
+        },
+      },
+      provenance: {
+        parameterHash: 'm7hash',
+        hashFormat: 'sha256',
+        solverVersion: '2.0.0',
+        gridResolution: 'standard',
+        kineticScaleSource: 'nominal',
+        kineticScaleModelVersion: 'legacy',
+        microstructureModel: 'm7-dual-scale-tow',
+        kineticsModel: 'm7-high-t-pah-soot',
+      },
+    });
+    assert.equal(hydrated.diagnostics?.dualScale?.meanEpsMicro, 0.013);
+    assert.equal(hydrated.diagnostics?.dualScale?.meanEpsMacro, 0.284);
+    assert.equal(hydrated.diagnostics?.dualScale?.meanMacroCoatingUm, 12.76);
+    assert.equal(hydrated.diagnostics?.dualScale?.meanTowEffectiveness, 0.368);
+    assert.equal(hydrated.diagnostics?.dualScale?.closedMicroFraction, 1.0);
+    assert.equal(hydrated.diagnostics?.dualScale?.initialPartition?.epsMacro0, 0.6897);
+    assert.equal(hydrated.diagnostics?.outletPahPpm, 40.06);
+    assert.equal(hydrated.diagnostics?.numericalAudit?.outletPahPpm, 40.06);
+    assert.equal(hydrated.diagnostics?.numericalAudit?.peakPahMolM3, 1.42e-4);
+    assert.equal(hydrated.diagnostics?.numericalAudit?.pahCarbonFluxMolS, 4.48e-6);
+    assert.equal(hydrated.sootRisk?.outletPahPpm, 40.06);
+    assert.equal(hydrated.provenance?.microstructureModel, 'm7-dual-scale-tow');
+    assert.equal(hydrated.provenance?.kineticsModel, 'm7-high-t-pah-soot');
+  } finally {
+    setLocale('zh-CN');
+    hooks.deregister();
+  }
+
+  // Verify M7 UI controls, hints, and bounds helpers are wired across workbench, main, studies, and results
+  const root = resolve(import.meta.dirname, '..');
+  const workbench = readFileSync(resolve(root, 'src/workbench.ts'), 'utf8');
+  const main = readFileSync(resolve(root, 'src/main.ts'), 'utf8');
+  const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
+  const results = readFileSync(resolve(root, 'src/ui/results.ts'), 'utf8');
+
+  assert.ok(workbench.includes('id="m7-physics-hint"'));
+  assert.ok(main.includes('isHighTempMethaneKinetics('));
+  assert.ok(main.includes('sweepBoundsForParameter('));
+  assert.ok(main.includes("form.elements.namedItem('microstructureModel')"));
+  assert.ok(studies.includes('isM7MicrostructureModel('));
+  assert.ok(studies.includes('isM7KineticsModel('));
+  assert.ok(studies.includes('dualScale: sim?.diagnostics?.dualScale'));
+  assert.ok(results.includes('sweepBoundsForParameter('));
 });

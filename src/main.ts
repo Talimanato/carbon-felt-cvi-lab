@@ -10,6 +10,7 @@ import {
   PROCESS_RECIPES,
   STP_MOLAR_VOLUME_L,
   STP_P_KPA,
+  isHighTempMethaneKinetics,
   isKineticsModelCompatibleWithGas,
   pressureBoundsForKinetics,
   temperatureBoundsForKinetics,
@@ -141,6 +142,7 @@ import {
   layerTable,
   profileChart,
   sensorTable,
+  sweepBoundsForParameter,
   sweepPanel,
   type CalibrationFormState,
   type SweepFormState,
@@ -433,7 +435,7 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
     config.textureDensityModel = parseTextureDensityModel(texModelSel.value);
   }
   config.schedule = readSchedule(element('#process-segments'));
-  if (storedConfig.kineticsModel === 'm6-high-t-soot' && config.kineticsModel !== 'm6-high-t-soot' && config.zoneTemperatures.length) {
+  if (isHighTempMethaneKinetics(storedConfig.kineticsModel) && !isHighTempMethaneKinetics(config.kineticsModel) && config.zoneTemperatures.length) {
     const [minTemp, maxTemp] = temperatureBoundsForKinetics(config.kineticsModel);
     config.zoneTemperatures = config.zoneTemperatures.map(val => Math.min(maxTemp, Math.max(minTemp, val)));
   }
@@ -547,6 +549,19 @@ function syncBoundsForKinetics(form: HTMLFormElement, kineticsModel: KineticsMod
       }
     });
   }
+  const sweepBounds = sweepBoundsForParameter(sweepState.parameter, kineticsModel);
+  if (sweepBounds) {
+    const sweepMinEl = document.querySelector<HTMLInputElement>('#sweep-min');
+    const sweepMaxEl = document.querySelector<HTMLInputElement>('#sweep-max');
+    if (sweepMinEl) {
+      sweepMinEl.min = String(sweepBounds[0]);
+      sweepMinEl.max = String(sweepBounds[1]);
+    }
+    if (sweepMaxEl) {
+      sweepMaxEl.min = String(sweepBounds[0]);
+      sweepMaxEl.max = String(sweepBounds[1]);
+    }
+  }
 }
 
 function setForm(config: Config): void {
@@ -628,7 +643,14 @@ function updateFieldAvailability(config: Config): void {
   setFieldEnabled(form, 'speciesMaxIterations', isAdaptiveSpecies, true);
   setFieldEnabled(form, 'speciesRelaxation', isAdaptiveSpecies, true);
   syncBoundsForKinetics(form, config.kineticsModel, false);
-  const coupledFvmBuiltin = config.solverEngine === 'python-fvm' && config.couplingMode === 'coupled' && !config.mechanismYaml;
+  const coupledFvm = config.solverEngine === 'python-fvm' && config.couplingMode === 'coupled';
+  const coupledFvmBuiltin = coupledFvm && !config.mechanismYaml;
+  const microSel = form.elements.namedItem('microstructureModel') as HTMLSelectElement | null;
+  if (microSel) {
+    for (const opt of Array.from(microSel.options)) {
+      opt.disabled = opt.value !== 'legacy' && !coupledFvm;
+    }
+  }
   const kineticsSel = form.elements.namedItem('kineticsModel') as HTMLSelectElement | null;
   if (kineticsSel) {
     for (const opt of Array.from(kineticsSel.options)) {
@@ -1068,7 +1090,7 @@ function renderResults(opts?: { rebuildCompareFields?: boolean; preserveStudiesI
     return;
   }
   if (view === 'sweep') {
-    host.innerHTML = sweepPanel(sweepSnapshot?.result ?? null, sweepState);
+    host.innerHTML = sweepPanel(sweepSnapshot?.result ?? null, sweepState, storedConfig.kineticsModel);
     bindSweepEvents();
     return;
   }
@@ -1279,11 +1301,19 @@ function bindSweepEvents(): void {
   paramSel?.addEventListener('change', () => {
     sweepState.parameter = paramSel.value;
     const def = SWEEP_PARAMS.find(p => p.value === sweepState.parameter);
+    const bounds = sweepBoundsForParameter(sweepState.parameter, storedConfig.kineticsModel);
     if (def) {
       sweepState.minValue = def.defMin;
       sweepState.maxValue = def.defMax;
       if (minInput) minInput.value = String(def.defMin);
       if (maxInput) maxInput.value = String(def.defMax);
+    }
+    if (bounds) {
+      if (minInput) { minInput.min = String(bounds[0]); minInput.max = String(bounds[1]); }
+      if (maxInput) { maxInput.min = String(bounds[0]); maxInput.max = String(bounds[1]); }
+    } else {
+      minInput?.removeAttribute('min'); minInput?.removeAttribute('max');
+      maxInput?.removeAttribute('min'); maxInput?.removeAttribute('max');
     }
   });
   minInput?.addEventListener('change', () => { sweepState.minValue = Number(minInput.value); });
@@ -1634,7 +1664,12 @@ function onFormChanged(ev?: Event): void {
     const nextGas = ((form.elements.namedItem('gas') as HTMLSelectElement | null)?.value ?? storedConfig.gas) as Config['gas'];
     const nextEngine = (form.elements.namedItem('solverEngine') as HTMLSelectElement | null)?.value ?? storedConfig.solverEngine;
     const nextCoupling = (form.elements.namedItem('couplingMode') as HTMLSelectElement | null)?.value ?? storedConfig.couplingMode;
-    const coupledFvmBuiltin = nextEngine === 'python-fvm' && nextCoupling === 'coupled' && !storedConfig.mechanismYaml;
+    const coupledFvm = nextEngine === 'python-fvm' && nextCoupling === 'coupled';
+    const coupledFvmBuiltin = coupledFvm && !storedConfig.mechanismYaml;
+    const microSel = form.elements.namedItem('microstructureModel') as HTMLSelectElement | null;
+    if (microSel && microSel.value !== 'legacy' && !coupledFvm) {
+      microSel.value = 'legacy';
+    }
     const kineticsSel = form.elements.namedItem('kineticsModel') as HTMLSelectElement | null;
     if (kineticsSel) {
       const activeKin = parseKineticsModel(kineticsSel.value);
@@ -1655,7 +1690,7 @@ function onFormChanged(ev?: Event): void {
       const siteSel = form.elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
       if (siteSel) siteSel.value = 'false';
     }
-    syncBoundsForKinetics(form, nextKin, nextKin !== 'm6-high-t-soot');
+    syncBoundsForKinetics(form, nextKin, !isHighTempMethaneKinetics(nextKin));
   }
   if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'hydrogenSiteSaturation') {
     if (ev.target.value !== 'false') {

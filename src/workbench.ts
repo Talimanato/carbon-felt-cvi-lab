@@ -422,6 +422,7 @@ function solverControls(config: Config): string {
       <select id="wall-reaction-mode" name="wallReactionMode">${wallReactionModeOptions(config.wallReactionMode)}</select>
     </label>
     <p class="field-hint" id="m6-physics-hint" data-i18n="solver.m6Hint">${escapeHtml(t('solver.m6Hint'))}</p>
+    <p class="field-hint" id="m7-physics-hint" data-i18n="solver.m7Hint">${escapeHtml(t('solver.m7Hint'))}</p>
     <label class="field"><span data-i18n="solver.thermalBoundaryLabel">${escapeHtml(t('solver.thermalBoundaryLabel'))}</span>
       <select id="thermal-boundary-mode" name="thermalBoundaryMode">${thermalBoundaryModeOptions(config.thermalBoundaryMode)}</select>
     </label>

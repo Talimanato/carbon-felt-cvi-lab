@@ -1,10 +1,13 @@
 import {
   LAYOUT_NAMES,
   layerCount,
+  pressureBoundsForKinetics,
+  temperatureBoundsForKinetics,
   type CalibrationMetric,
   type CalibrationResult,
   type Config,
   type Frame,
+  type KineticsModel,
   type Simulation,
   type SweepResult,
 } from '../model.ts';
@@ -33,6 +36,20 @@ export const SWEEP_PARAMS: { value: string; label: string; unit: string; defMin:
   { value: 'electrodeCurrent', get label() { return t('sweep.param.electrodeCurrent'); }, unit: 'A', defMin: 40, defMax: 220 },
   { value: 'humidityPpm', get label() { return t('sweep.param.humidityPpm'); }, unit: 'ppm', defMin: 0, defMax: 500 },
 ];
+
+export function sweepBoundsForParameter(parameter: string, kineticsModel?: KineticsModel): [number, number] | null {
+  switch (parameter) {
+    case 'temperature': return temperatureBoundsForKinetics(kineticsModel);
+    case 'pressure': return pressureBoundsForKinetics(kineticsModel);
+    case 'fraction': return [0, 100];
+    case 'flow': return [0.1, 20];
+    case 'hours': return [0, 200];
+    case 'coilCurrent': return [0, 1200];
+    case 'electrodeCurrent': return [0, 500];
+    case 'humidityPpm': return [0, 5000];
+    default: return null;
+  }
+}
 
 function frameAt(result: Simulation, frameIndex: number): Frame {
   return result.frames[Math.min(frameIndex, result.frames.length - 1)] ?? result.frames[0];
@@ -223,10 +240,12 @@ export function sensorTable(result: Simulation): string {
   </table></div>`;
 }
 
-export function sweepPanel(sweep: SweepResult | null, state: SweepFormState): string {
+export function sweepPanel(sweep: SweepResult | null, state: SweepFormState, kineticsModel?: KineticsModel): string {
   const options = SWEEP_PARAMS.map(
     p => `<option value="${escapeHtml(p.value)}" ${state.parameter === p.value ? 'selected' : ''}>${escapeHtml(p.label)} (${escapeHtml(p.unit)})</option>`,
   ).join('');
+  const paramBounds = sweepBoundsForParameter(state.parameter, kineticsModel);
+  const boundsAttr = paramBounds ? ` min="${paramBounds[0]}" max="${paramBounds[1]}"` : '';
 
   let bodyHtml = '';
 
@@ -309,8 +328,8 @@ export function sweepPanel(sweep: SweepResult | null, state: SweepFormState): st
         <label class="field"><span>${escapeHtml(t('sweep.labelSteps'))}</span><input id="sweep-steps" type="number" min="3" max="11" step="1" value="${state.steps}"></label>
       </div>
       <div class="field-grid">
-        <label class="field"><span>${escapeHtml(t('sweep.labelMin'))}</span><input id="sweep-min" type="number" step="any" value="${state.minValue}"></label>
-        <label class="field"><span>${escapeHtml(t('sweep.labelMax'))}</span><input id="sweep-max" type="number" step="any" value="${state.maxValue}"></label>
+        <label class="field"><span>${escapeHtml(t('sweep.labelMin'))}</span><input id="sweep-min" type="number" step="any"${boundsAttr} value="${state.minValue}"></label>
+        <label class="field"><span>${escapeHtml(t('sweep.labelMax'))}</span><input id="sweep-max" type="number" step="any"${boundsAttr} value="${state.maxValue}"></label>
       </div>
       ${progressBar}
       <div class="run-actions">

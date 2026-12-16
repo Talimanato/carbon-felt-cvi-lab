@@ -420,6 +420,11 @@ function hasNonDefaultM6Options(config: Config): boolean {
     || (config.wallReactionMode ?? 'off') !== 'off';
 }
 
+function hasNonDefaultM7Options(config: Config): boolean {
+  return config.microstructureModel === 'm7-dual-scale-tow'
+    || config.kineticsModel === 'm7-high-t-pah-soot';
+}
+
 export function calculateWorker(
   config: Config,
   arrangement?: ArrangementObject[],
@@ -430,6 +435,9 @@ export function calculateWorker(
   }
   if (config.speciesConvergenceMode === 'adaptive') {
     return Promise.reject(new Error(t('client.offline.adaptive')));
+  }
+  if (hasNonDefaultM7Options(config)) {
+    return Promise.reject(new Error(t('client.offline.m7')));
   }
   if (hasNonDefaultM6Options(config)) {
     return Promise.reject(new Error(t('client.offline.m6')));
@@ -624,6 +632,9 @@ export async function calculate(
   }
   if (config.speciesConvergenceMode === 'adaptive') {
     throw new Error(t('client.offline.adaptive'));
+  }
+  if (hasNonDefaultM7Options(config)) {
+    throw new Error(t('client.offline.m7'));
   }
   if (hasNonDefaultM6Options(config)) {
     throw new Error(t('client.offline.m6'));

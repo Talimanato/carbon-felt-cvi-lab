@@ -1,5 +1,12 @@
 import type { ArrangementObject } from '../arrangement.ts';
-import type { Config, MechanicsReport, OptimizationResult, Simulation, TwinReplayResult } from '../model.ts';
+import {
+  isHighTempMethaneKinetics,
+  type Config,
+  type MechanicsReport,
+  type OptimizationResult,
+  type Simulation,
+  type TwinReplayResult,
+} from '../model.ts';
 import {
   deleteTwinRun,
   listTwinRuns,
@@ -148,13 +155,16 @@ export class ProductionPanels {
     const sootYieldPct = sim?.sootRisk?.sootYieldPct ?? sim?.diagnostics?.sootYieldPct ?? sim?.diagnostics?.numericalAudit?.sootYieldPct;
     const wallDepPct = sim?.sootRisk?.wallDepositionPct ?? sim?.diagnostics?.wallDepositionPct ?? sim?.diagnostics?.numericalAudit?.wallDepositionPct;
     const peakSootArea = sim?.sootRisk?.peakSootAreaMInv ?? sim?.diagnostics?.peakSootAreaMInv ?? sim?.diagnostics?.numericalAudit?.peakSootAreaMInv;
-    const m6HighTActive = sim?.config.kineticsModel === 'm6-high-t-soot';
+    const outletPahPpm = sim?.sootRisk?.outletPahPpm ?? sim?.diagnostics?.outletPahPpm ?? sim?.diagnostics?.numericalAudit?.outletPahPpm;
+    const peakPahMolM3 = sim?.sootRisk?.peakPahMolM3 ?? sim?.diagnostics?.peakPahMolM3 ?? sim?.diagnostics?.numericalAudit?.peakPahMolM3;
+    const highTMethaneActive = isHighTempMethaneKinetics(sim?.config.kineticsModel);
+    const m7PahActive = sim?.config.kineticsModel === 'm7-high-t-pah-soot';
     const m6WallActive = sim?.config.wallReactionMode === 'graphite-wall';
     const quantParts: string[] = [];
-    if (sootLossPct != null && Number.isFinite(sootLossPct) && (sootLossPct > 0 || m6HighTActive)) {
+    if (sootLossPct != null && Number.isFinite(sootLossPct) && (sootLossPct > 0 || highTMethaneActive)) {
       quantParts.push(t('prod.sootQuantLoss', { pct: sootLossPct.toFixed(2) }));
     }
-    if (sootYieldPct != null && Number.isFinite(sootYieldPct) && (sootYieldPct > 0 || m6HighTActive)) {
+    if (sootYieldPct != null && Number.isFinite(sootYieldPct) && (sootYieldPct > 0 || highTMethaneActive)) {
       quantParts.push(t('prod.sootQuantYield', { pct: sootYieldPct.toFixed(2) }));
     }
     if (peakSootArea != null && Number.isFinite(peakSootArea) && peakSootArea > 0) {
@@ -162,6 +172,18 @@ export class ProductionPanels {
     }
     if (wallDepPct != null && Number.isFinite(wallDepPct) && (wallDepPct > 0 || m6WallActive)) {
       quantParts.push(t('prod.sootQuantWall', { pct: wallDepPct.toFixed(2) }));
+    }
+    if (outletPahPpm != null && Number.isFinite(outletPahPpm) && (outletPahPpm > 0 || m7PahActive)) {
+      const ppmText = outletPahPpm !== 0 && Math.abs(outletPahPpm) < 0.01 ? outletPahPpm.toPrecision(2) : outletPahPpm.toFixed(2);
+      quantParts.push(t('prod.sootQuantPah', { ppm: ppmText }));
+    }
+    if (peakPahMolM3 != null && Number.isFinite(peakPahMolM3) && (peakPahMolM3 > 0 || m7PahActive)) {
+      const peakVal = peakPahMolM3 === 0
+        ? '0'
+        : Math.abs(peakPahMolM3) < 1e-3 || Math.abs(peakPahMolM3) >= 1e4
+          ? peakPahMolM3.toExponential(2)
+          : peakPahMolM3.toPrecision(3);
+      quantParts.push(t('prod.sootQuantPeakPah', { val: peakVal }));
     }
     const sootQuantHtml = quantParts.length
       ? `<span class="prod-soot-quant"> · ${escapeHtml(quantParts.join(' · '))}</span>`
@@ -171,6 +193,16 @@ export class ProductionPanels {
       : quantParts.length
         ? `<p class="field-hint">${escapeHtml(quantParts.join(' · '))}</p>`
         : '';
+    const ds = sim?.diagnostics?.dualScale;
+    const dualScaleBadge = ds
+      ? `<p class="field-hint prod-dual-scale-quant">${escapeHtml(t('prod.dualScaleSummary', {
+        epsMicro: ds.meanEpsMicro.toFixed(3),
+        epsMacro: ds.meanEpsMacro.toFixed(3),
+        coatUm: ds.meanMacroCoatingUm.toFixed(2),
+        etaTow: ds.meanTowEffectiveness.toFixed(3),
+        sealedPct: (ds.closedMicroFraction * 100).toFixed(1),
+      }))}</p>`
+      : '';
     const vtuBtn = sim?.artifactId
       ? `<a class="text-button" href="/api/artifacts/${encodeURIComponent(sim.artifactId)}/vtu" download>${escapeHtml(t('prod.vtuDownload'))}</a>`
       : '';
@@ -187,6 +219,7 @@ export class ProductionPanels {
 
     return `
       ${sootBadge}
+      ${dualScaleBadge}
       ${vtuBtn ? `<div class="study-actions">${vtuBtn}</div>` : ''}
       <details class="prod-panel">
         <summary>${escapeHtml(t('prod.opt.summary'))}</summary>
