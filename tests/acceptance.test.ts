@@ -2160,6 +2160,83 @@ test('M6 symmetric blindValidationResultsHtml renders PRESET_PROPANE_ONLY, PRESE
   assert.match(zhHtml, /已跳过 — M6 动力学预设仅支持丙烷（甲烷数据集）/);
   assert.match(zhHtml, /已跳过 — M6 动力学预设仅支持甲烷（丙烷数据集）/);
   assert.match(zhHtml, /已跳过 — M3 动力学预设仅支持甲烷（丙烷数据集）/);
+
+  // Mixed M3-first + M6-second on Sohda must union all 6 primaryMetrics columns in order,
+  // rendering '—' for absent M6 columns on the M3 row and numeric values on the M6 row.
+  const mixedSohdaPayload = {
+    protocol: 'Phase-M6-Independent-Blind-Validation-Frozen-Models',
+    split: 'blind',
+    scored: false,
+    scorecard: null as null,
+    frozenParameters: true,
+    zeroFitting: true,
+    gridResolution: 'fast',
+    elapsedSec: 5.2,
+    results: {
+      'sohda1997-tanso-methane': {
+        sourceId: 'sohda1997-tanso-methane',
+        split: 'blind',
+        presets: [
+          {
+            modelPreset: 'm3-lh-pathway',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'felt1300C', label: 'Felt 1300 °C', value: 0.912, unit: 'g/cm³' },
+                { key: 'feltInScopeRmse', label: 'Felt In-Scope RMSE', value: 0.585, unit: 'g/cm³' },
+                { key: 'axial45Rmse', label: 'Axial 45-pt RMSE', value: 3.86, unit: 'µm/h' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 0.001,
+              elapsedSec: 1.9,
+            },
+          },
+          {
+            modelPreset: 'm6-high-t-soot-wall',
+            wallReactionMode: 'graphite-wall',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'felt1300C', label: 'Felt 1300 °C', value: 0.8795, unit: 'g/cm³' },
+                { key: 'feltInScopeRmse', label: 'Felt In-Scope RMSE', value: 0.5623, unit: 'g/cm³' },
+                { key: 'axial45Rmse', label: 'Axial 45-pt RMSE', value: 2.431, unit: 'µm/h' },
+                { key: 'felt1400C', label: 'Felt 1400 °C', value: 0.7898, unit: 'g/cm³' },
+                { key: 'maxSootLoss', label: 'Max Soot Loss', value: 78.95, unit: '%' },
+                { key: 'maxWallDep', label: 'Max Wall Dep', value: 10.91, unit: '%' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 0.0001,
+              elapsedSec: 2.4,
+            },
+          },
+          {
+            modelPreset: 'm6-propane-pathway',
+            skipped: true,
+            skipCode: 'PRESET_PROPANE_ONLY',
+            skipReason: 'Propane only',
+          },
+        ],
+      },
+    },
+  };
+  const mixedEn = withLocale('en', () => blindValidationResultsHtml(mixedSohdaPayload));
+  assert.equal(/[\u4e00-\u9fff]/.test(mixedEn), false);
+  assert.doesNotMatch(mixedEn, /score-cell|\bPass\b/);
+  // All 6 primaryMetric headers must be rendered in union order
+  assert.match(
+    mixedEn,
+    /<th>Felt 1300 °C \(g\/cm³\)<\/th><th>Felt In-Scope RMSE \(g\/cm³\)<\/th><th>Axial 45-pt RMSE \(µm\/h\)<\/th><th>Felt 1400 °C \(g\/cm³\)<\/th><th>Max Soot Loss \(%\)<\/th><th>Max Wall Dep \(%\)<\/th>/,
+  );
+  // M3 row: 3 numeric cells followed by 3 '—' cells for absent M6 metrics
+  assert.match(
+    mixedEn,
+    /<th scope="row">m3-lh-pathway<\/th>\s*<td>0\.912<\/td><td>0\.585<\/td><td>3\.86<\/td><td>—<\/td><td>—<\/td><td>—<\/td>/,
+  );
+  // M6 row: all 6 numeric values present in exact column alignment
+  assert.match(
+    mixedEn,
+    /<th scope="row">m6-high-t-soot-wall<\/th>\s*<td>0\.8795<\/td><td>0\.5623<\/td><td>2\.431<\/td><td>0\.7898<\/td><td>78\.95<\/td><td>10\.91<\/td>/,
+  );
+  // Skipped row spans all non-preset columns (6 metrics + carbon + failed + elapsed = 9)
+  assert.match(mixedEn, /<th scope="row">m6-propane-pathway<\/th><td colspan="9" class="blind-skipped-cell">/);
 });
 
 test('M6 offline refusal guards, hydrateBackendSimulation soot/wall passthrough, and mobile CSS polish are wired cleanly', async () => {

@@ -1311,7 +1311,15 @@ function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
   const firstActive = activeRows[0];
   const hasDisplaySummary = activeRows.some(r => r.displaySummary?.primaryMetrics?.length);
   if (hasDisplaySummary) {
-    const metricSchema = activeRows.find(r => r.displaySummary?.primaryMetrics?.length)!.displaySummary!.primaryMetrics;
+    const metricSchemaMap = new Map<string, { key: string; label: string; unit?: string | null }>();
+    for (const row of activeRows) {
+      for (const metric of row.displaySummary?.primaryMetrics ?? []) {
+        if (!metricSchemaMap.has(metric.key)) {
+          metricSchemaMap.set(metric.key, { key: metric.key, label: metric.label, unit: metric.unit });
+        }
+      }
+    }
+    const metricSchema = [...metricSchemaMap.values()];
     const showCarbon = activeRows.some(r => r.displaySummary?.maxCarbonImbalancePct != null);
     const totalCols = 1 + metricSchema.length + (showCarbon ? 1 : 0) + 2;
     const headers = [
@@ -1330,8 +1338,8 @@ function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
         const failed = blindRowFailedSteps(row);
         const elapsed = blindRowElapsedSec(row);
         const metrics = row.displaySummary?.primaryMetrics ?? [];
-        const metricCells = metricSchema.map((col, idx) => {
-          const found = metrics.find(m => m.key === col.key) ?? metrics[idx];
+        const metricCells = metricSchema.map(col => {
+          const found = metrics.find(m => m.key === col.key);
           return `<td>${escapeHtml(found ? formatBlindSummaryValue(found.value) : '—')}</td>`;
         }).join('');
         const carbonCell = showCarbon
