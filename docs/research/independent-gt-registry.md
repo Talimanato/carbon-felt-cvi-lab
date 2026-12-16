@@ -11,8 +11,8 @@ Every dataset recorded in this registry and exposed via [blind_validation.py](..
 1. **Strict Split Isolation**: Every dataset carries `split = "blind"`, `scored = false`, `scorecard = null`, `frozenParameters = true`, and `zeroFitting = true`. Blind datasets never enter `CVI-7/1` fixed acceptance, `Li 2008` cross-condition transfer, or any calibration loop (`POST /api/calibrate`, `POST /api/calibrate/multi`).
 2. **Zero Parameter Tuning**: All frozen blind evaluations execute with `kineticScale = 1.0`, `hydrogenInhibitionScale = 1.0`, `surfaceActivationScale = 1.0`, `methaneActivationScale = 1.0`, M1 adaptive species convergence (`speciesConvergenceMode = "adaptive"`, `speciesRtol = 1e-3`, `speciesMaxIterations = 40`, `speciesRelaxation = 0.7`), and `substepConservationMode = "legacy-frozen"` unless an isolated diagnostic (such as M4 `reconcile-outlet` on Park `No. 6`) is explicitly labeled as such.
 3. **Zero Fabrication & Sanctioned Access Only**: Every ground-truth value is verified directly from primary peer-reviewed tables (`digitizedFlag = false`) or pixel-calibrated, crosshair-verified 350–600 DPI figure digitizations (`digitizedFlag = true`) obtained through open-access primary sources. Subscription-paywalled papers without open-access full text and portals protected by anti-bot proof-of-work challenges (`hal.science` Anubis) are strictly excluded rather than transcribed from memory or bypassed.
-4. **Honest Precursor Compatibility**: M3 methane kinetics presets (`m3-lh-saturated`, `m3-lh-pathway`) are defined only for built-in methane (`gas == "methane"`, enforced in [config.py](../../backend/cvi_sim/config.py)). When a mixed methane + propane blind batch runs, `POST /api/validation/blind` automatically emits a structured skipped row (`skipped = true`, `skipCode = "PRESET_METHANE_ONLY"`) for methane-only presets on propane datasets instead of failing the batch or silently substituting another model.
-5. **Non-Leakage Rule**: If any blind or holdout run is ever used to tune model parameters or select closures, that dataset permanently loses blind status and must be reclassified into a development split with fresh independent data sourced to replace it.
+4. **Honest Precursor Compatibility**: Gas-specific kinetics presets are enforced strictly by precursor in [config.py](../../backend/cvi_sim/config.py): M3 and M6 methane presets (`m3-lh-saturated`, `m3-lh-pathway`, `m6-high-t-soot`, `m6-high-t-soot-wall`) are defined only for built-in methane (`gas == "methane"`), while the M6 propane preset (`m6-propane-pathway`) is defined only for built-in propane (`gas == "propane"`). When a mixed methane + propane blind batch runs across any subset of the 8 frozen presets, `POST /api/validation/blind` automatically emits structured skipped rows (`skipped = true`, `skipCode = "PRESET_METHANE_ONLY"` for methane-only presets on propane datasets, and `skipCode = "PRESET_PROPANE_ONLY"` for propane-only presets on methane datasets) instead of failing the batch or silently substituting another model.
+5. **Non-Leakage Rule**: If any blind or holdout run is ever used to tune model parameters or select closures, that dataset permanently loses blind status and must be reclassified into a development split with fresh independent data sourced to replace it. All Phase M6 opt-in models (`m6-propane-pathway`, `m6-high-t-soot`, `wallReactionMode = "graphite-wall"`) derive exclusively from Cantera 3.1.0 integration of primary kinetic mechanisms (CRECK C1–C3 HT, GRI-Mech 3.0) and independent primary peer-reviewed literature with zero parameter fitting to any blind dataset.
 
 ---
 
@@ -287,11 +287,80 @@ Every dataset recorded in this registry and exposed via [blind_validation.py](..
 
 ---
 
-## 4. Excluded Candidates Audit Ledger (21 Phase-Audit Entries / 19 Distinct Candidate Groups: M4 5 + M5 16)
+## 4. Phase M6 Frozen Blind Re-Audit (Zero Fitting, Strictly Opt-In)
+
+Phase M6 addresses the two classes of first-principles kinetic and transport omissions diagnosed during the M5 blind audit (Section 3.4–3.6) through **strictly opt-in** physics modules — [m6_propane_kinetics.py](../../backend/cvi_sim/m6_propane_kinetics.py) and [m6_methane_kinetics.py](../../backend/cvi_sim/m6_methane_kinetics.py) — with **zero parameter fitting** to any blind dataset and **zero runtime Cantera dependency** (all mechanism rate tables are statically embedded as NumPy arrays).
+
+- **Bit-Exact Pre-M6 Invariance**: Default `CVI-7/1` (`fixed, nominal, legacy`), legacy propane (`kineticsModel = "legacy"`), `m3-lh-saturated`, and `m3-lh-pathway` remain bit-exact untouched (`MAX_ABS_DIFF = 0.0`).
+- **8 Frozen Blind Presets (`split = "blind"`, `scorecard = null`, `zeroFitting = true`)**: Phase M6 appends 3 strictly frozen opt-in presets — `m6-propane-pathway` (`supportedGases = ["propane"]`), `m6-high-t-soot` (`supportedGases = ["methane"]`, `wallReactionMode = "off"`), and `m6-high-t-soot-wall` (`supportedGases = ["methane"]`, `wallReactionMode = "graphite-wall"`) — alongside the 5 frozen M0–M5 presets (`legacy`, `ts-bosanquet`, `rikvold-stell-ts`, `m3-lh-saturated`, `m3-lh-pathway`), with symmetric `PRESET_METHANE_ONLY` / `PRESET_PROPANE_ONLY` auto-skip routing.
+- **Automated Regression Gates**: [test_m6_propane_kinetics.py](../../tests/backend/test_m6_propane_kinetics.py) and [test_m6_methane_high_t_soot.py](../../tests/backend/test_m6_methane_high_t_soot.py).
+
+### 4.1 Phase M6-A — First-Principles C- & H-Conserving Propane Pathway (`kineticsModel = "m6-propane-pathway"`)
+
+**Primary Literature Provenance & Stoichiometric Proof (Zero Blind Fitting):**
+- **Exact 5-Species Basis (`C3H8, C2H4, C6H6, H2, C2H2`)**: Restores the previously hardcoded-zero acetylene (`c5`) intermediate and eliminates all three legacy H-atom stoichiometry defects (`+3 H` in `G1`, `-2 H` in `G2`, `-2 H` in `S2`). Direct elemental matrix multiplication verifies $\max_r \|E\boldsymbol{\nu}_r\|_\infty = 0$ across all 8 homogeneous and heterogeneous steps (`G1`, `G2a`, `G2b`, `G3`, `S1`, `S2`, `S5`, `S3`).
+- **Homogeneous Rates**: Statically embedded `10 × 5` $(T, P)$ rate tables (`800–1250 °C`, `0.5–50 kPa`) extracted via Cantera 3.1.0 from **CRECK C1–C3 HT** (`C1_C3_HT_114_1999`, Serse et al., *Carbon Trends* **11** (2023) 100263, DOI [`10.1016/j.cartre.2023.100263`](https://doi.org/10.1016/j.cartre.2023.100263)), cross-checked against **GRI-Mech 3.0** (`k_g2a` agrees within `2.7–10.7%` across `1050–1200 °C`), including parallel propargyl/C4 direct aromatization (`G2b`: $\text{C}_2\text{H}_4 \to \tfrac{1}{3}\text{C}_6\text{H}_6 + \text{H}_2$ scaled by $\operatorname{clip}(x_{\text{HC}}, 10^{-4}, 1.0)^{0.38}$), serial Norinaga & Deutschmann (2007/2008) $\text{C}_2\text{H}_2 \to \tfrac{1}{3}\text{C}_6\text{H}_6$ (`G3`, low-$P$ floor extended to `0.45 kPa`), smooth Arrhenius continuation below `800 °C`, and strict cold cutoff at `T <= 550 K`.
+- **Unified M3 Surface Chemistry**: Zero unvalidated direct alkane surface deposition (`k_s1 = 0`), Li et al. (2008 Table 1) `k_s2, k_s5, k_s3`, and competitive single-site Langmuir–Hinshelwood inhibition $\theta = [1 + (3.8/h_{\text{scale}})c_4 + 2.5(c_2 + c_5)]^{-1}$ shared directly with frozen `m3-lh-pathway` (Becker & Hüttinger 1998, `10.1016/S0008-6223(97)00177-2`; Zhang, Hu & Hüttinger 2002, `10.1016/S0008-6223(02)00206-3`).
+- **Discrete Conservation, M1 Convergence & M4-P1 Stefan Closure**: Reactor H-atom imbalance drops by $>10^{10}\times$ from legacy **`6.28–23.0%`** (Vignoles) and **`0.37–23.4%`** (Park) down to **`<= 6.29e-10%`** (2D Vignoles), **`<= 1.36e-8%`** (2D Park), and **`<= 7.14e-5%`** (3D Park BiCGSTAB `rtol = 1e-7`). Every 2D and 3D case converges with **`failedSteps = 0`** (`9–15` Picard iterations), unheated 3D yields exact zero deposition (`rho = 1.3400 g/cm³`), and M4-P1 Stefan molar expansion on `F2` / `P5-3` closes to `feltCSumOverCIdeal = 0.984 / 0.968` with `H_imb <= 5.06e-10%` (`failedSteps = 0`, vs. legacy Stefan `H_imb = 21–27%`).
+
+**Frozen Blind Re-Audit — Legacy Propane vs. Opt-In `m6-propane-pathway` (`standard` grid, M1 adaptive, zero fitting):**
+
+| Blind Metric (`vignoles2012-lcts-propane` & `park1994-krict-propane`) | Legacy Propane (`ts-bosanquet`) | `m6-propane-pathway` (`ts-bosanquet`) | `m6-propane-pathway` (`rikvold-stell-ts`) | Notes / Ablation Comparison |
+|---|---:|---:|---:|---|
+| Analytical stoichiometry defect $\max\|E\nu\|_\infty$ | `+3.0 / -2.0 H` | **`0.0`** | **`0.0`** | Exact C & H balance on all 8 reactions |
+| Reactor H-atom imbalance (2D Vignoles / 2D Park / 3D Park) | `6.28–23.0%` / `0.37–23.4%` / non-cons. | **`<= 6.29e-10%`** / **`<= 1.36e-8%`** / **`<= 7.14e-5%`** | **`<= 6.71e-10%`** / **`<= 1.30e-8%`** / — | 3D limited strictly by BiCGSTAB `rtol = 1e-7` |
+| **Vignoles 2012** Fibrous-5 border MAPE ($\delta_{\text{cyl}}$) | `65.94%` | **`39.45%`** (`-26.5 pp`) | **`39.05%`** (`-26.9 pp`) | GRI-3.0 serial ablation `P-A`: `47.41%` / `45.11%` |
+| **Vignoles 2012** Fibrous-5 center MAPE ($\delta_{\text{cyl}}$) | `38.23%` | `103.36%` | `111.00%` | Single-scale felt open-core diffusivity vs. bimodal 2.5D tows |
+| **Vignoles 2012** Fibrous-5 positive border–center gradient sign | `3 / 5` (`-0.04..+0.06 um`) | **`5 / 5`** (`+0.13..+0.49 um`) | **`5 / 5`** | Gradient MAE `4.794 -> 4.484 um` (`ts`) |
+| **Vignoles 2012** `950 °C` 60-ppi foams `F1 / F2` (exp `25 / 37 um`) | `2.89 / 4.13 um` (`88.64%`) | **`7.54 / 13.75 um`** (`66.34%`, **`3.3× F2`**) | **`8.09 / 15.57 um`** (**`62.78%`**, **`3.8× F2`**) | Preserves `F2 > F1` maturation (Li ratio inverts `F2 < F1`) |
+| **Park 1994** 8-run $L_8$ Spearman rank correlation $r$ | `0.5422` | **`0.6747`** (`+0.1325`) | `0.4579` | Strong monotonic trend lift on `ts-bosanquet` |
+| **Park 1994** All-8 bulk density RMSE [$\text{g/cm}^3$] | `0.1373` (`rikvold`: `0.1378`) | `0.1454` (MAE `0.1226`) | **`0.1277`** (MAE `0.1074`) | `rikvold` beats both legacy baselines; `failedSteps = 0` |
+| **Park 1994** `No. 6` (`reconcile-outlet`) `cumC` / `H_imb` | `2.92e-10%` / H-violating | **`1.44e-10%`** / **`6.77e-9%`** | — | `rhoPred = 1.5000 g/cm³`, `failedSteps = 0` (`9.80%` under `legacy-frozen`) |
+
+**Honest Remaining Non-Kinetic Gaps (M6-A):**
+1. **Single-scale felt closure cap (`4.50 um`) vs. bimodal 2.5D inter-tow coatings (`12–13 um`)**: At $\varepsilon_0 = 0.82$, $r_f = 3.5\text{ }\mu\text{m}$, single-scale cylindrical closure caps $\delta_{\text{cyl,max}} = 4.50\text{ }\mu\text{m}$ while open-core diffusivity drives core thickness to `3.7–4.2 um` (lifting center $\delta_{\text{cyl}}$ MAPE to `103.4%`), whereas border $\delta_{S_v}$ reaches `12.05–12.78 um` (matching `P5-1: 12.0 um` and `P5-3: 13.0 um`). Resolving intra-tow choking alongside `12–13 um` outer bundle coatings requires a dual-porosity bundle-matrix microstructure model, not kinetic tuning.
+2. **Park 1994 carbonized phenolic-cloth reactive $S_v$**: The dense carbonized phenolic-resin cloth (`rho0 = 1.34 g/cm³`, $\varepsilon_{\text{open}} = 27.4\%$) has $5$–$15\times$ smaller reactive macropore/crack $S_v$ than an equivalent $r_f = 3.5\text{ }\mu\text{m}$ random fiber felt, causing bulk density and `1100 °C` surface-core contrast overshoot across all kinetics models.
+3. **Vignoles `950 °C` 60-ppi foam growth rate (`7.54 / 13.75` vs. `25 / 37 um`)**: Methane-calibrated Li 2008 `k_s3` (`Ea = 217 kJ/mol`) drops `5×` from `1050 °C` to `950 °C` and omits direct propene/heavy-PAH sticking on ultra-low-$S_v$ foams; frozen M3 `K_HC = 2.5` is intentionally retained for methane/propane unification and zero-blind-selection integrity.
+4. **5-species lumping of slow `CH4` carbon**: Full CRECK 0D pyrolysis routes `18.5–24.0%` of propane carbon into slow `CH4` at `950–1050 °C`; the 5-species basis retains 100% of propane carbon in active `C2 -> C2H2/C6H6`, introducing a known `~20%` upper-bound carbon availability bias cleanly addressable in a future 6-species extension.
+
+### 4.2 Phase M6-B — High-$T$/Low-$P$ Methane Kinetics, Carbon-Conserving Soot Aerosol Sink & Geometric Graphite Wall (`kineticsModel = "m6-high-t-soot"`, `wallReactionMode = "off" | "graphite-wall"`)
+
+**Primary Literature Provenance & Physical Closures (Zero Blind Fitting):**
+- **Isothermal Cantera GRI-Mech 3.0 2D/3D Tables (`800–1450 °C`, `0.25–100 kPa`)**: Forensic audit proved to 7 significant digits that legacy `GRI_METHANE_K30_S` and `GRI_C2H4_1PCT_K30_S` were extracted with Cantera's default **adiabatic** reactor (`energy = 'on'`), self-cooling `1523 K (1250 °C)` methane by **`158 K`** (to `1365.0 K`, suppressing `k_g1` by `3.75–4.75×`) and `1% C2H4` by `48.7 K` before clamping flat above `1250 °C` and below `6.0 kPa`. M6-B embeds static **isothermal** (`energy = 'off'`), half-life-safe molar disappearance tables (`12 T × 10 P` for `k_g1, k_g2`; `12 × 10 × 8` for feed-H₂ inhibition `r_H2 = 0..20`) directly in [m6_methane_kinetics.py](../../backend/cvi_sim/m6_methane_kinetics.py) (zero runtime Cantera dependency).
+- **Extended Norinaga Aromatization & Site/Collision Ceilings**: Extends Norinaga & Deutschmann (2007/2008, [`10.1021/ie061207p`](https://doi.org/10.1021/ie061207p), [`10.1002/kin.20302`](https://doi.org/10.1002/kin.20302)) `C2H2 -> 1/3 C6H6` along its exact Arrhenius slope to `1723.15 K (1450 °C)`, `x_C2H2 = 0.25`, and low-$P$ floor `0.15 kPa`; applies smooth CRECK active-site saturation ($\Gamma_s = 8 \times 10^{14}\text{ sites/cm}^2$, Serse et al. 2023, [`10.1016/j.cartre.2023.100263`](https://doi.org/10.1016/j.cartre.2023.100263)) and Hertz–Knudsen gas-kinetic collision ceilings ($Z_{\text{coll},i} = \sqrt{RT/(2\pi M_i)}$) to prevent exponential divergence at `>= 1400 °C`.
+- **Verbatim Leung–Lindstedt–Jones (1991) Carbon-Conserving Soot Aerosol Sink**: Transports open-gas non-infiltrating soot carbon $c_{\text{soot}}$ and particle number density $n_{\text{soot}}$ using verbatim LLJ (1991, *Combust. Flame* **87**(3–4), 289–305, DOI [`10.1016/0010-2180(91)90114-Q`](https://doi.org/10.1016/0010-2180(91)90114-Q)) nucleation (`A1 = 1e4 s^-1, Ta1 = 21100 K, Cmin = 100, rho_s = 2000 kg/m³`), implicitly linearized Brownian coagulation (`Ca = 9.0`), and surface growth (`A2 = 6000 m^(1/2)/s, Ta2 = 12100 K`) coupled with pyrolytic Langmuir–Hinshelwood H₂ site inhibition $\theta$ (Becker & Hüttinger 1998; Frenklach & Wang 1991, [`10.1016/S0082-0784(06)80426-1`](https://doi.org/10.1016/S0082-0784(06)80426-1)) plus Li/Norinaga `C6H6` condensation onto soot surface area ($\theta k_{s3}^{\text{eff}} A_s c_3$). Enforces exact **4-channel carbon conservation** ($\dot{C}_{\text{in}} = \dot{C}_{\text{out,gas}} + \dot{C}_{\text{dep,felt}} + \dot{C}_{\text{dep,wall}} + \dot{C}_{\text{soot,aerosol}}$) within **`< 3.5e-11%`** (2D-RZ) and **`< 2.9e-4%`** (3D).
+- **Opt-In Mesh-Independent Geometric Hot Graphite Wall (`wallReactionMode = "off" | "graphite-wall"`)**: Computes exact FVM non-porous hot wall area per cell volume $S_{v,\text{wall}} = (A_{\text{wall}}/V_{\text{cell}})\cdot\text{void}$ (matching Sohda's `9 mm` annulus analytic `0.089850 m²` to 6 digits in 2D-RZ; using exact $\pi/4$ smooth-cylinder Manhattan projection in 3D within `-1.60%` of 2D) and evaluates smooth-wall CH₄ initiation at the exact $S_v \to 0$ limit $v_{\text{wall,act}} = k_{\max,\text{eff}}/S_{\text{sat}}$, proving grid independence across `fast / standard / fine` (`T1300-P20Torr`: `outletXCh4 = 0.1477 / 0.1464 / 0.1464`, `wallDep = 2.95% / 2.94% / 2.94%`) and 2D/3D parity (`soot = 57.2% vs. 56.4%` at `1300 °C`; `91.2% vs. 90.3%` at `1400 °C`), while strictly isolating `r_c_wall` from porous felt density updates.
+- **Conditional High-$T$/Low-$P$ Window**: `Config` unlocks `temperature <= 1450 °C` and `pressure >= 0.25 kPa` strictly when `kineticsModel == "m6-high-t-soot"` (preserving `<= 1300 °C` and `>= 1.0 kPa` for all other models) and emits structured window codes `WINDOW_M6_HIGH_T_SOOT`, `WINDOW_M6_GRAPHITE_WALL`, and `WINDOW_HIGH_T_ABOVE_1300C`.
+
+**Frozen Blind Re-Audit & Zero-Distortion Cross-Check (`m3-lh-pathway` vs. Opt-In `m6-high-t-soot`, `failedSteps = 0` everywhere):**
+
+| Benchmark / Audit Gate | Baseline (`m3-lh-pathway`) | `m6-high-t-soot` (`wall = "off"`) | `m6-high-t-soot` (`wall = "graphite-wall"`) | Experimental GT / Diagnostic Note |
+|---|---:|---:|---:|---|
+| **Sohda 1997 3A** (45 axial wall pts) RMSE [$\mu\text{m/h}$] | `3.860` (MAE `3.032`) | `3.076` (`-20.3%`) | **`2.449`** (**`-36.6%`**, MAE `1.935`) | `T1400-P20Torr` RMSE **`4.941 -> 0.997 um/h`** (**`5.0×`** better) |
+| **Sohda 1997 3B** Rayon felt `1100 / 1300 / 1400 °C` [$\text{g/cm}^3$] | `0.1793 / 0.9889 / 1.3700` (no turnover) | `0.1708 / 0.9001 / 0.9892` (flat) | **`0.1908 / 0.8795 / 0.7898`** (**turnover YES**) | Exp `1.075 / 1.245 / 0.972`; `soot = 0.0% / 35.9% / 72.7%`; all-3 RMSE **`0.5849 -> 0.5623`** |
+| **Sohda 1997 3C** Exhaust `X_CH4` ($\tau = 0.12$–$0.43\text{ s}$) | `0.981 -> 0.928` (`2–7%` conv.) | `0.756 -> 0.398` (`24–60%`) | **`0.350 -> 0.142`** (**`65–86%` conv.**) | Exp `0.420 -> 0.096` (`58–90%` conv.) |
+| **Sohda 1997 3C** Exhaust `X_C2H2` ($\tau = 0.12$–$0.43\text{ s}$) | `0.0010 -> 0.0089` (rising) | `0.0178 -> 0.0306 -> 0.0280` | **`0.0475 -> 0.0540 -> 0.0497 -> 0.0348`** | Exp `0.170 -> 0.091 -> 0.044 -> 0.016` (captures turnover & decay) |
+| **Nam 2020** (M4 blind, 9 runs) RMSE / Open-pore $\Delta\rho$ MAPE | `0.0440` / `29.58%` | **`0.0435`** / **`25.40%`** | **`0.0431`** / `27.94%` | **Improves** both bulk RMSE and open-pore MAPE |
+| **Benzinger II/III** (M4 stress test, 10 curves) Part II / III `|endErr|` | `100.67%` / `99.34%` | `100.35%` / `98.85%` | `100.70%` / `99.25%` | Unchanged ceramic capillary closure stress test |
+| **Jeong 2019** (M4 blind, `1200 °C, 1.33 kPa`) `P100` [nm/h] | `138.35` (`4.5×` P-clamp bias) | `96.79` | `100.70` | Exp `179.7`; shift = `-18.2` (removing `< 6 kPa` clamp) + `-23.3` (`5.8%` soot) |
+| **`CVI-7/1`** `legacy` (`fixed, nominal, legacy`) | Frozen | **Bit-exact (`0.0`)** | **Bit-exact (`0.0`)** | Strictly opt-in; zero distortion to M0 fixed baseline |
+| **`CVI-7/1`** `Li 2006` (`0 / 4 / 10 kPa H2`) [$\text{g/cm}^3$] | `1.8970 / 1.7585 / 1.4356` | `1.8972 / 1.7615 / 1.4471` | `1.8991 / 1.7654 / 1.4550` | Within `0.00–0.80%` (`sootMax <= 0.13%`, drops `0.13 -> 0.11 -> 0.08%` with H₂) |
+| **`CVI-7/1`** `Benzinger I–III` & 3D `Tang 2018` [$\text{g/cm}^3$] | `1.9380` & `1.7887` | `1.9380` & `1.7535` (`-2.0%`) | `1.9380` & `1.7629` (`-1.4%`) | Zero degradation across 2D & 3D literature checks |
+| **4-Channel Carbon Conservation** (2D-RZ / 3D) | `~1e-12%` (no soot/wall) | `< 4.4e-11%` (2D) | **`< 3.5e-11%` (2D) / `< 2.9e-4%` (3D)** | Soot aerosol closure `< 4.1e-14%` (2D) / `< 2.2e-7%` (3D) |
+
+**Honest Remaining Gaps (M6-B & Overall Registry):**
+1. **Sohda 3A low-pressure (`2–10 Torr`) & 3B `1100 °C` rayon felt**: `T1300-P2Torr` (`0.045` vs. `1.48 um/h`), `T1300-P10Torr` (`0.633` vs. `3.82 um/h`), and `Felt-1100C-100h` (`0.1908` vs. `1.075 g/cm³`) remain underpredicted due to (a) unmodeled upstream preheater residence length below `y = 0 mm` (Sohda Fig. 2 already reads `1245 °C` at `y = 10 mm`), (b) disordered high-roughness rayon carbon fibers with higher reactive area than smooth PAN fibers, and (c) low-pressure direct radical ($\text{CH}_3\cdot$, $\text{C}_2\text{H}\cdot$) wall sticking absent from the 5-species molecular network.
+2. **Sohda 3C exhaust `C6H6` plateau at `tau = 0.43 s`**: While `tau = 0.12 s` matches within `26%` (`6.70e-4` vs. `5.30e-4`), at `tau = 0.43 s` predicted `C6H6` plateaus at `2.40e-3` vs. measured `3.00e-6` (`C6H6/C2H2 = 0.0689` vs. `0.00018`). This reflects a structural 5-species trade-off in which a single aromatic surrogate `c3` represents both monocyclic benzene and heavier depositing PAHs (`A2–A4`); resolving both exhaust `C6H6` decay and wall deposition simultaneously requires a 6th heavy-PAH species in a future phase.
+3. **Jeong 2019 `P5` (`95% H2`) & Benzinger II/III $\alpha\text{-Al}_2\text{O}_3$**: `P5` remains severely underpredicted (`0.72` vs. `18.0 nm/h`) under extreme vacuum H₂ dilution, and Benzinger II/III remains unchanged (`~99–100%` overshoot) due to sintered ceramic capillary closure ($\varepsilon_{\text{res}} \approx 12.7\%$ vs. felt `6.0%`).
+4. **Open industrial GT gaps unchanged (`0 / 3`, `0 / 3`, `0 / 10`)**: Phase M6 improves first-principles physics on existing lab-scale blind datasets without adding partner industrial furnace campaigns; all three industrial targets in Section 6 remain open gaps.
+
+---
+
+## 5. Excluded Candidates Audit Ledger (21 Phase-Audit Entries / 19 Distinct Candidate Groups: M4 5 + M5 16)
 
 All 21 phase-audit entries screened across Phase M4 (`5`) and Phase M5 (`16`, representing **19 distinct candidate groups**, since `M5-16` explicitly re-confirms `M4-1` Zhou 2024 and `M4-2` Lyu 2025 during the M5 large-tube/multi-layer screen) were verified against primary full texts or CrossRef/Unpaywall metadata and rejected for explicit scientific, duplication, or sanctioned-access reasons.
 
-### 4.1 Phase M4 Excluded Candidates (5 Groups — Logged in `EXCLUDED_BLIND_CANDIDATES`)
+### 5.1 Phase M4 Excluded Candidates (5 Groups — Logged in `EXCLUDED_BLIND_CANDIDATES`)
 
 | ID | Candidate Paper | Verified DOI | Rejection Category | Concrete Audit Reason |
 |---|---|---|---|---|
@@ -301,7 +370,7 @@ All 21 phase-audit entries screened across Phase M4 (`5`) and Phase M5 (`16`, re
 | **M4-4** | Camyurdu et al., *Sakarya Univ. J. Sci.* (2025) | `10.16984/saufenbilder.1492476` | Incomplete boundaries | Missing inert carrier flow rate, $p_{\text{CH}_4}$, and preform block dimensions. |
 | **M4-5** | Zhang et al., *Open Mater. Sci. J.* **5**:61 (2011) | `10.2174/1874088x01105010061` | Out-of-scope process | Cold-wall magnetic-field-assisted CVI (MFCVI) with LPG; outside hot-wall $\text{CH}_4$/$\text{C}_3\text{H}_8$ ICVI scope. |
 
-### 4.2 Phase M5 Excluded Candidate Groups (16 Groups Covering 27+ Publications)
+### 5.2 Phase M5 Excluded Candidate Groups (16 Groups Covering 27+ Publications)
 
 | ID | Candidate Paper / Group | Verified DOI / Persistent ID | Rejection Category | Concrete Audit Reason |
 |---|---|---|---|---|
@@ -324,7 +393,7 @@ All 21 phase-audit entries screened across Phase M4 (`5`) and Phase M5 (`16`, re
 
 ---
 
-## 5. Independent GT Gap Ledger (`gemini-handoff.md` §5 Long-Term Targets)
+## 6. Independent GT Gap Ledger (`gemini-handoff.md` §5 Long-Term Targets)
 
 | §5 Long-Term Target | Target | Verified Achieved | Status | Honest Assessment & Closing Path |
 |---|---:|---:|---|---|
@@ -355,14 +424,19 @@ To ingest real multi-layer, large-tube, or production furnace runs without data 
 
 ---
 
-## 6. Reproducibility & Future Physics Scope
+## 7. Reproducibility & Physics Scope
 
-To reproduce the frozen blind suite locally with deterministic single-threaded BLAS:
+To reproduce the frozen blind suite locally with deterministic single-threaded BLAS (including all 8 frozen presets across M0–M6):
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 \
   python -c "import json; from backend.cvi_sim.blind_validation import run_blind_validation; \
   print(json.dumps(run_blind_validation(grid='standard'), indent=2))"
+
+# Run Phase M6 opt-in presets only (symmetric CH4-only / C3H8-only auto-skip applies)
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 \
+  python -c "import json; from backend.cvi_sim.blind_validation import run_blind_validation; \
+  print(json.dumps(run_blind_validation(model_presets=['m6-propane-pathway', 'm6-high-t-soot', 'm6-high-t-soot-wall'], grid='standard'), indent=2))"
 ```
 
-**Physics-Change Boundary**: Phase M5 intentionally leaves the built-in propane stoichiometry ([solver_species.py](../../backend/cvi_sim/solver_species.py)) and high-$T$/low-$P$ methane tables ([m3_kinetics.py](../../backend/cvi_sim/m3_kinetics.py)) frozen so the blind baseline recorded here remains completely untuned. Correcting propane H-stoichiometry / adding the $\text{C}_2\text{H}_2$ pathway, extending methane tables above `1250 °C` / below `6 kPa`, adding non-porous hot-wall initiation, and modeling homogeneous PAH-to-soot turnover belong to separate future physics milestones evaluated honestly against untouched blind splits.
+**Physics-Change Boundary**: Phase M5 intentionally froze the legacy propane stoichiometry ([solver_species.py](../../backend/cvi_sim/solver_species.py)) and pre-M6 methane tables ([m3_kinetics.py](../../backend/cvi_sim/m3_kinetics.py)) to preserve an untuned baseline. Phase M6 adds exact C/H-conserving CRECK propane kinetics (`m6-propane-pathway`), isothermal high-$T$/low-$P$ GRI-3.0 methane kinetics with carbon-conserving LLJ+LH soot aerosol (`m6-high-t-soot`), and opt-in mesh-independent graphite-wall reactions (`wallReactionMode = "graphite-wall"`) strictly as opt-in extensions derived from primary mechanisms/literature with zero blind-split fitting, leaving all M0–M5 baselines bit-exact (`MAX_ABS_DIFF = 0.0`). Remaining non-kinetic and multi-species frontiers — dual-porosity bimodal 2.5D tow/inter-tow closure, 6th heavy-PAH / slow-`CH4` species splitting, upstream preheater and low-$P$ radical wall sticking, sintered ceramic capillary closure, and partner industrial furnace campaign intake (`0 / 3`, `0 / 3`, `0 / 10`) — remain open for future milestones.
