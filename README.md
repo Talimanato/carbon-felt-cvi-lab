@@ -1,80 +1,120 @@
-# CVI Lab · 碳毡多物理场增密实验室
+# CVI Lab · Carbon Felt Multiphysics Densification Workbench
 
-用于 C/C 复合材料碳毡化学气相渗透（CVI）的工艺研究工作台。可以建立装料与温压程序，用 Python/SciPy 有限体积法（FVM）计算增密过程，在 Three.js 中查看局部物理场，再用文献或独立炉次数据检验结果。**这是工程代理模型，不是已通过实炉精度认证的数字孪生。**
+**English** | [简体中文](README.zh-CN.md)
 
-[快速启动](#快速启动) · [精度与限制](#定量可信度边界) · [后端 API](#后端-api-端点) · [测试](#自动化测试) · [标定与验证方法](docs/research/validation-and-calibration.md)
+A process-research workbench for chemical vapor infiltration (CVI) of carbon felt preforms in C/C composites. Configure furnace loading and temperature/pressure schedules, solve densification with a Python/SciPy finite-volume (FVM) backend, inspect 3D local physical fields in Three.js, and verify results against peer-reviewed literature or independent furnace campaigns. **This is an engineering surrogate workbench, not a furnace-certified digital twin.**
 
-[后续研发任务书（Gemini 交接）](docs/research/gemini-handoff.md) · 包含冻结基线、复算命令、组分自适应收敛任务和分阶段验收标准。
+[Quick Start](#quick-start) · [Accuracy & Limits](#quantitative-credibility-boundaries) · [Backend API](#backend-api-endpoints) · [Testing](#automated-testing) · [Validation & Calibration Notes *(in Chinese)*](docs/research/validation-and-calibration.md)
 
-| 使用方式 | 适合的任务 | 限制 |
+[R&D Handoff Specification *(in Chinese)*](docs/research/gemini-handoff.md) · Frozen baselines, reproduction commands, adaptive species-convergence milestones, and staged acceptance criteria.
+
+| Execution Mode | Best Suited For | Limitations |
 |---|---|---|
-| 在线 Python FVM（默认） | 轴对称或三维求解、时间表、场探针、扫描、标定、可信度研究 | 网格、边界和反应机理影响结果；需核查守恒和收敛 |
-| 离线单文件 | 演示装料、查看三维场和探索趋势 | WebWorker 精简核，不等价于后端 FVM，不能运行固定验收或标定 |
-| OpenFOAM 扩展 | 导出算例包、对接外部求解环境 | 执行需要额外运行时；本文的精度数据不适用于该引擎 |
+| **Online Python FVM (default)** | Axisymmetric or full 3D coupled solving, multi-segment schedules, field probes, sweeps, calibration, credibility & blind-validation studies | Results depend on mesh, boundary conditions, and reaction mechanism; always inspect conservation and convergence diagnostics |
+| **Offline Single-File** | Demonstrating furnace loading, exploring 3D fields and process trends without a backend | Uses a lightweight WebWorker kernel that is not equivalent to the Python FVM solver; cannot run fixed acceptance, M2/M3/M4 trials, or calibration |
+| **OpenFOAM + Cantera Extension** | Exporting runnable OpenFOAM v2406 + Cantera case tarballs and connecting an external solver runtime | Requires an external Linux/Docker/K8s solver runtime; quantitative credibility figures below do not apply to this engine |
 
-## 核心能力
+## Core Capabilities
 
-- **分步耦合求解后端 (`backend/cvi_sim`)**：宏步更新准稳态气相、流动与温度，子步累积沉积量，孔隙结构反馈到后续求解。
-  - **流场 (`solver_flow.py`)**：2D 轴对称或全三维交错网格（MAC FVM）求解变物性 Navier–Stokes–Brinkman + Boussinesq 自然对流，结合 Kozeny–Carman 渗透率演化。
-  - **热场 (`solver_thermal.py`)**：全隐式 $2N\times 2N$ Newton 耦合求解能量方程与 P1 辐射传输方程，覆盖电阻加热管、感应耦合外热壁与 E-CVI 内热外冷反梯度。
-  - **电磁场 (`solver_em.py`)**：复矢量磁位 Helmholtz 方程求解高频感应线圈涡流与趋肤效应；三维/轴对称直流电势 $\nabla\cdot(\sigma_{\mathrm{eff}}\nabla\varphi)=0$ 求解 E-CVI 电流密度与焦耳热。
-  - **沉积与微结构 (`solver_species.py`, `materials.py`)**：内置甲烷模型分别输运 CH₄、C₂H₄、C₂H₂、PAH 和 H₂，另以被动碳示踪量核算含碳副产物。支持比表面积演化、分子与 Knudsen 扩散、可选双孔径近似和闭孔阈值 0.06。丙烷使用独立的简化路径。
-- **三维可视化与工程工具 (`src/scene.ts`, `src/workbench.ts`)**
-  - **8 个物理场视图**：密度、孔隙率、温度、压强、组分 / Thiele 模数、电磁、流场和沉积速率。沉积速率视图需要 Python FVM。
-  - **实时三维点探针**：悬停任意切片平面或碳毡表面即可读取三维坐标 $(x,y,z)$ 与多物理场局部数值；支持等轴/正视/俯视/侧视预设视角、`XY`/`ZY`/`XZ` 自由切片、剖切模式、气动羽流颗粒与热电偶探针显示。
-  - **快速预设与工艺程序**：从甲烷电阻炉、感应加热、直接通电 E-CVI、丙烷中心气道或料架侧向流等预设开始，支持分段温度、压力、气氛与流量。
-  - **流式参数扫描与 Pareto 寻优**：SSE 实时推送扫描进度与可随时中止的耦合任务，自动标出兼顾高密度、高均匀性与低结壳比的推荐工艺点。
-  - **工程报告与数据导出**：支持独立可打印 HTML 工程仿真报告（含 3D 截图、KPI、分层与探针表）、CSV 时序表、JSON 工况导入导出与高清 PNG 截图。
-- **直立圆筒工业件 3D 装填**：新增 `竖直圆筒` 布局和“直立圆筒工业炉 (全3D)”预设，可表示 Zhou 2024 类薄壁圆筒碳毡/保温筒，底部进气沿内孔上升并向径向筒壁渗透；纤维半径 `fiberRadiusUm` 会同时改变比表面积、渗透率与有效扩散。
-- **标定与盲测**：单参数反演 `kineticScale`，或联合反演动力学、活化能、热解碳密度、氢抑制和轴向扩散参数。多炉次标定按炉次划分训练与盲测，支持观测权重、分层密度误差和可辨识性检查。
-- **可信度研究**：查看碳收支、流量不平衡、固体质量差和能量方程残差；比较网格与时间步，或用拉丁超立方采样估算增重和分层密度的分位数。分位带反映输入假设，不代表实测预测区间；方程残差不是独立的整炉热量收支。
-- **服务运行与诊断 (`backend/app.py`, `backend/cvi_sim/runtime.py`)**
-  - 有界线程池并发限流、客户端断开/AbortSignal 协同取消、SHA-256 内容寻址线程安全 LRU 缓存、SSE 旁路选择性 GZip 压缩、`X-Request-ID` 链路日志与安全响应头、`/api/health` 与 `/api/metrics` 遥测接口。
+- **Segregated Coupled FVM Backend (`backend/cvi_sim`)**: Macro steps update quasi-steady gas-phase transport, flow, and temperature; sub-steps accumulate pyrocarbon deposition and feed evolving porosity back into subsequent macro steps.
+  - **Flow (`solver_flow.py`)**: 2D axisymmetric (`r-z`) or full 3D staggered-grid (MAC FVM) variable-property Navier–Stokes–Brinkman + Boussinesq natural convection with Kozeny–Carman (or Tomadakis–Robertson) permeability evolution.
+  - **Thermal (`solver_thermal.py`)**: Fully implicit $2N\times 2N$ Newton coupling of the energy equation and P1 radiative transfer across resistance heaters, RF induction hot-wall heating, and inside-out E-CVI Joule heating.
+  - **Electromagnetics (`solver_em.py`)**: Complex magnetic vector potential Helmholtz equation for high-frequency induction coil eddy currents and skin effect; 3D/axisymmetric DC electric potential $\nabla\cdot(\sigma_{\mathrm{eff}}\nabla\varphi)=0$ for E-CVI current density and Joule heating.
+  - **Deposition & Microstructure (`solver_species.py`, `materials.py`)**: Built-in methane model transports CH₄, C₂H₄, C₂H₂, PAH, and H₂ separately, plus a passive carbon tracer accounting for carbon-bearing byproducts. Supports specific surface area evolution, molecular and Knudsen diffusion, optional bimodal pore-size approximation, and a `0.06` closed-porosity threshold (with percolation-consistent closure in M4). Propane uses a separate simplified pathway.
+- **3D Visualization, Bilingual UX & Engineering Tools (`src/scene.ts`, `src/workbench.ts`, `src/i18n.ts`)**
+  - **Bilingual EN/ZH UI**: Zero-dependency `EN / ZH` top-bar language switcher, `?lang=en|zh-CN` URL override, automatic browser language detection (`localStorage` persistence with English default fallback), full mid-session in-place switching without resetting WebGL state, offline-safe single-file support (`dist-offline/index.html`), and localized HTML/Word engineering reports.
+  - **8 Physical Field Views**: Density, porosity, temperature, pressure, species / Thiele modulus, electromagnetics, flow, and deposition rate (deposition-rate view requires Python FVM).
+  - **Real-Time 3D Point Probe**: Hover any slice plane or felt surface to inspect 3D coordinates $(x,y,z)$ and local multiphysics values; supports isometric/front/top/side camera presets, free `XY`/`ZY`/`XZ` slicing, cutaway view, flow plume particles, and thermocouple probe markers.
+  - **Quick Presets & Multi-Segment Schedules**: Start from resistance methane, RF induction, direct E-CVI, propane central-channel, 3D cross-flow rack, or vertical tube presets; configure staged temperature ramps, pressure/gas steps, pulse P-CVI, felt flipping, and surface crust stripping.
+  - **Streaming Sweeps, Pareto Optimization, Mechanics & PLC Twin**: SSE real-time parameter sweeps with abortable jobs, surrogate-assisted multi-objective Pareto optimization, one-way thermo-mechanical cooling stress & warpage analysis, and factory PLC CSV digital-twin replay.
+  - **Engineering Reports & Data Export**: Standalone printable localized HTML reports (with 3D viewport capture, KPIs, layer & sensor tables, and M1–M4 provenance disclosures), editable Word (`.docx`) export, CSV time series, JSON case import/export, high-res PNG capture, and full-resolution ParaView VTU export.
+- **Vertical Cylindrical Preform 3D Loading**: Includes the `Tube` layout and `"Vertical Tube Furnace (Full 3D)"` preset representing Zhou 2024-style thin-walled cylindrical carbon felt/insulation sleeves with bottom inlet upward bore/annulus flow and radial wall infiltration; `fiberRadiusUm` simultaneously scales specific surface area, permeability, and effective diffusivity.
+- **Calibration & Independent Holdout Testing**: Single-parameter `kineticScale` inversion or regularized multi-parameter calibration (kinetics, activation energy, pyrocarbon density, H₂ inhibition, axial diffusivity) with furnace-grouped train/holdout blind splits, observation weighting, layer-density errors, and identifiability checks.
+- **Credibility Studies**: Inspect cumulative/instantaneous carbon balance, flow imbalance, solid-mass defect, boundary audits, and energy equation residuals; compare meshes and macro time steps; propagate input ranges via Latin hypercube sampling (LHS). Quantile bands reflect assumed input ranges rather than empirical prediction intervals, and equation residuals are not an independent whole-furnace heat balance.
+- **Runtime Reliability & Cloud Deployment (`backend/app.py`, `backend/cvi_sim/runtime.py`)**: Bounded thread-pool concurrency limits, client-disconnect / `AbortSignal` cooperative cancellation, SHA-256 content-addressed thread-safe LRU cache, SSE-bypass selective GZip compression, `X-Request-ID` tracing and security headers, `/api/health`, `/api/metrics`, and `/api/metrics/prometheus` telemetry, plus optional Vercel + Google OAuth + Neon Postgres + Vercel Blob + Vercel Queues deployment ([Deployment Guide *(in Chinese)*](docs/deployment/vercel-and-production.md)).
 
 ---
 
-## 定量可信度边界
+## Quantitative Credibility Boundaries
 
-在「结果 → 可信度」选择**名义模型**和标准网格，运行文献基准并导出 JSON。`CVI-7/1` 固定 7 个案例、`standard` 网格、4 个宏步、名义参数、不拟合。Benzinger 三组和 Li 三组按增密端点计分，Tang 按瞬态曲线计分，末端不重复计入平均值。
+### Fixed Acceptance Protocol `CVI-7/1` (M0 Frozen Baseline)
 
-| 指标 | 固定验收 `CVI-7/1` | 入口氢双位点试算 | 局部温氢饱和试算 | 工程目标 | 进阶目标 |
+In **Results → Studies**, select the **nominal model** and `standard` grid to run the fixed literature benchmark suite and export JSON. `CVI-7/1` freezes 7 single-preform proxy cases from 3 papers (`Benzinger 1999` ×3, `Tang 2018` ×1, `Li 2006` ×3) on the `standard` grid, 4 macro steps, fixed species iterations, `legacy` microstructure/kinetics, isotropic transport, `inletControlMode="flow"`, nominal parameters (`kineticScale=1.0`), and zero fitting. Benzinger and Li are scored at densification endpoints; Tang is scored across its transient curve without double-counting the endpoint in the mean.
+
+| Metric | Fixed Acceptance `CVI-7/1` | Feed H₂ Dual-Site Trial | Local Temp–H₂ Saturation Trial | Engineering Target | Stretch Target |
 |---|---:|---:|---:|---:|---:|
-| 七案例平均绝对增密误差 | 9.14% | 9.02% | 9.00% | ≤10% | ≤5% |
-| 最大端点绝对增密误差 | 20.36% | 20.36% | 20.36% | ≤10% | ≤5% |
-| Li 三组最大径向 RMSE（g/cm³） | 0.2852 | 0.0829 | 0.0468 | ≤0.10 | ≤0.05 |
-| 最大累计碳收支差 / 入口碳量 | 0.547% | 0.547% | 0.243% | ≤1% | ≤0.1% |
+| Seven-Case Mean Abs. Gain Error | 9.14% | 9.02% | 9.00% | ≤10% | ≤5% |
+| Max Endpoint Abs. Gain Error | 20.36% | 20.36% | 20.36% | ≤10% | ≤5% |
+| Li 2006 Max Radial RMSE (g/cm³) | 0.2852 | 0.0829 | 0.0468 | ≤0.10 | ≤0.05 |
+| Max Cumulative Carbon Imbalance / Inlet Carbon | 0.547% | 0.547% | 0.243% | ≤1% | ≤0.1% |
 
-**试算不替代固定验收。** 选择试算模型后，展开 Li 案例查看 5/15 mm 的预测偏差与内外差。两处数字化测点参与了模型开发；局部模型的最大径向 RMSE 低于 0.05，但 4 kPa 下 15 mm 单点仍低估 0.062 g/cm³，不能证明完整径向分布准确。当前工况需在「求解 → 动力学标定、浮力与辐射」单独选择。详见[模型与对照结果](docs/research/validation-and-calibration.md#局部温氢饱和试算)。
+**Trials never replace `CVI-7/1` fixed acceptance and never emit a fixed-protocol pass badge.** After selecting a trial model, expand the Li 2006 cases to inspect 5/15 mm biases and inner-to-outer differences. Those 6 digitized points participated in model development: although the local temp–H₂ trial reaches `< 0.05 g/cm³` max radial RMSE, it still underpredicts the 15 mm point at 4 kPa by `0.062 g/cm³` and cannot prove full radial accuracy. Enable trial models explicitly under **Solver → Kinetics, Buoyancy & Radiation**. See [Model & Comparison Notes *(in Chinese)*](docs/research/validation-and-calibration.md#局部温氢饱和试算).
 
-**跨工况复核。** 上表 7 个单件代理案例来自 3 篇文献，径向指标仅用 Li 2006 的 6 个测点。在「可信度」勾选「加跑 Li 2008」，另算[英文期刊实验对照](docs/research/validation-and-calibration.md#英文期刊跨工况复核)：两种初始纤维体积分数、11 个均密度读数、28 个切片读数。局部模型在标准网格 8 步下的 30 / 90 h 剖面 RMSE 为 **0.1971 / 0.0844 g/cm³**，未复现原来 0.05 的表现。结果单列，不参与拟合或固定评分，也不是独立实验室盲测。
+### Li 2008 Cross-Condition Transfer & 5-Boundary Sensitivity
 
-**轴向差诊断。** 加跑时可选择[五种边界对照](docs/research/validation-and-calibration.md#li-2008-轴向差与边界敏感性)，比较模型时建议统一组分迭代为 8 或 16 次。展开剖面查看顶段与底段的密度差。2 mm 等温封端对照中，保持流量和保持流速给出的 30 h 轴向差方向相反；不要把估读环隙当成实测工装尺寸，也不要仅凭方向正确判断精度。
+The 7 cases above cover only 3 papers and 6 radial points. In **Studies**, enable **Include Li 2008 transfer** to evaluate the [international-journal cross-condition check *(in Chinese)*](docs/research/validation-and-calibration.md#英文期刊跨工况复核): two initial fiber volume fractions (`7.1%` and `14.2%`), `11` mean-density readings, and `28` axial slice readings. On the `standard` grid with 8 macro steps, the local temp–H₂ trial yields `30 / 90 h` profile RMSEs of **`0.1971 / 0.0844 g/cm³`**, failing to replicate its `0.05 g/cm³` radial performance. Results are reported separately, excluded from fitting and `CVI-7/1` scoring, and come from the same Karlsruhe research lineage rather than an independent-lab blind test.
 
-**排布覆盖。** 七种内置排布另有[三维数值复核与补充实验来源](docs/research/validation-and-calibration.md#排布复核与外部实验记录)。运行 `python -m examples.layout_audit --grid standard --model local` 检查分层、守恒和装料体积。默认装料三档网格的最大体积偏差已降到 0.12% 以内；这不代表密度场已网格无关，单件的分段取样也不能验证多件叠放。补充记录可在「可信度」查看来源、导出 JSON。
+When running Li 2008 transfer, select among [five boundary-sensitivity configurations *(in Chinese)*](docs/research/validation-and-calibration.md#li-2008-轴向差与边界敏感性); fix species iterations to `8` or `16` (or use M1 adaptive convergence) for fair model comparisons. Under the `sealed-2mm` isothermal end-sealed control, flow-held vs. velocity-held inlet modes flip the sign of the 30 h axial density difference — estimated annulus clearances must not be treated as measured fixture dimensions, nor does matching gradient sign alone establish quantitative accuracy.
 
-使用实炉数据时，先还原装料和工况，在「标定 → 多炉次标定与独立盲测」下载[合成模板](examples/furnace-campaign.synthetic.json)，替换为实际测量值，按炉次划分训练和盲测。提交后可分别查看两组误差、下载完整结果；不会自动覆盖当前工况。仓库不含独立工业炉精度认证数据。
+### M1–M3 Numerical Convergence, STP Consistency & Opt-In Microstructure/Kinetics
 
-## 快速启动
+- **M1 — Opt-In Nonlinear Adaptive Species Convergence**: Setting `speciesConvergenceMode="adaptive"` (`speciesRtol=1e-3`, `speciesMaxIterations=40`, recommended lagged under-relaxation `ω=0.7`) solves coupled species nonlinearity to tolerance per macro step, exposing per-step residual telemetry and explicit failure callouts (`max_iterations`, `oscillating`, `diverging`, `non_finite`). Default `"fixed"` mode preserves bit-exact `CVI-7/1` invariance (`MAX_ABS_DIFF = 0.0`: `9.1440% / 20.3579% / 0.2852 / 0.5468%`).
+- **M2 — Unified STP & Inlet Boundary Consistency Audit**: Standardizes gas/flow conversions to strict STP (`273.15 K`, `101.325 kPa`, `R = 8.314462618 J/(mol·K)`, `Vm = 22.41397 L/mol`), enforces mutually exclusive `inletControlMode` (`"flow"` SLM vs. `"velocity"` m/s with explicit temperature and area bases), and attaches `boundaryAudit` telemetry reporting nominal vs. open-grid area, occlusion status, `T_in` vs. `T_set`, `u_in` vs. `u_hot`, discrete-vs.-analytical mass/carbon inflow error, and outlet tangential flow fraction.
+- **M3 — Opt-In Microstructure & Reaction Kinetics Trials** *(coupled Python FVM built-in methane only; non-scoring)*:
+  - `microstructureModel`: `ts-bosanquet` (Tomadakis–Sotirchos dual tortuosity + Tomadakis–Robertson permeability + `fiberOrientation` anisotropy tensor: `isotropic`, `planar-xy`, `axial-y`, `cylindrical-radial`) and experimental `rikvold-stell-ts`.
+  - `kineticsModel`: `m3-lh-saturated` (Tier 1 Langmuir–Hinshelwood saturation) and `m3-lh-pathway` (Tier 2 pathway kinetics, achieving `0.0000 g` passive byproduct on `A0` and 3D layouts).
+  - Verified on `sealed-2mm A0` (8 macro steps, M1 adaptive `ω=0.7`): `M3-J1-rad` (`ts-bosanquet + m3-lh-saturated + cylindrical-radial`) cuts `14.2%` RMSE from `0.1508 → 0.0558 g/cm³` and `p90` RMSE from `0.1218 → 0.0678 g/cm³`; `M3-J2-rad` (`ts-bosanquet + m3-lh-pathway + cylindrical-radial`) reaches `14.2%` RMSE `0.0414 g/cm³` (`p90` `0.0726`, byproduct `0.0000 g`).
+  - **Honest trade-offs**: Both models worsen `A0 7.1%` RMSE (`0.0822 → 0.1287 / 0.1432 g/cm³`) and sit at `10.17% / 11.52%` `CVI-7/1` mean gain error (with `Tang` `+5.9% / +8.3%`) when run without M4-P3; experimental `rikvold-stell-ts` also exhibited a `1.147%` 4-step 3D `tube` cumulative carbon drift under legacy frozen outlet bookkeeping (resolved in M4-A below).
 
-### 1. 本地开发 / 单源部署（推荐）
+### M4 Upgrades: 3D Discretization, High-Fidelity Opt-In Physics & Independent Blind Validation
 
-建议 Node.js 22.6+（测试使用内置 TypeScript 支持）和 Python 3.11，在仓库根目录执行：
+All M4 physics switches are **strictly opt-in** (excluded from `CVI-7/1` fixed acceptance; default `CVI-7/1` remains bit-exact):
+
+- **M4-A — 3D Thermal Boundary, Mirror Symmetry, Tube Subgrid & Sub-Step Conservation**:
+  - Default 7 layouts × 3 grids keep felt volume bias `≤ 0.12%` (worst case `-0.1169%`). Tie-preserving support-post snapping restores exact `x`-mirror symmetry on `rack fine` (`mirrorMaxAbsRhoX: 0.0107 → 0.0000 g/cm³`), and dominant-layer voxel ownership eliminates thin-gap (`gap < dy`) missing layers.
+  - Opt-in `thermalBoundaryMode="danckwerts-pid"` replaces the 3D Dirichlet `300 K` inlet radiative sink (which drained `4.9–8.3 kW`, `8.4–14.3×` physical convective enthalpy) with Danckwerts convective enthalpy inflow, restricts opaque-to-gas interface conduction to `k_base` with physical heater-area scaling, adds hot-zone setpoint PID (supporting both uniform and 3-zone profiles), and aligns the `tube` thin-wall subgrid threshold (`wall < dx`, reducing `tube` `fine → ultra36` jump from `+3.37–4.18%` to `+1.22–1.34%`). On 3D `rack`/`staggered`, `standard → fine` gain shift and max same-layer density difference drop from **`+2.7–5.5%` / `0.034–0.045 g/cm³`** to **`-1.12%..+0.38%` / `0.0061–0.0103 g/cm³`** (`stack`: `+0.21% / 0.0047`, `channel`: `-1.43% / 0.0069`, `tube`: `+0.24–0.58% / 0.0014–0.0023`).
+  - Opt-in `substepConservationMode` (`"reconcile-outlet"` / `"pfr-damped"`) reconciles sub-step solid carbon uptake against outlet flux while preserving the exact instantaneous species-PDE residual (`-0.0143 g`, never hiding PDE defects), slashing 4-step 3D `tube` `rikvold-stell-ts` cumulative carbon drift from **`1.147% → 0.00007%`** (and with `"pfr-damped"`, cutting 4-step vs. 16-step time-truncation error from `+2.24% → +1.57%`).
+  - **Honest Cartesian limit**: Sub-cell horizontal channels (`rack 18.8 mm`, `staggered 16.6 mm`, `annular 13.3 mm`) and `7.2 mm` support trays remain smaller than `fine` (`21.4 mm`) voxel spacing; resolving them requires OpenFOAM or body-fitted meshes.
+- **M4-P2 — Percolation-Consistent Pore Closure (`rikvold-stell-ts`)**: Harmonizes reactive $S_v$ and porous CH₄ activation closure to $\varepsilon_{\text{close}} = \max(0.06, \min \varepsilon_p)$ via a Hermite smoothstep (`band = 0.04`), eliminating disconnected-pore reaction mismatch inside `[0.06, 0.11]`. Cuts `rikvold-stell-ts` `A0 p90` RMSE by **51–54%** (`0.1395 → 0.0644` / `0.1235 → 0.0601 g/cm³`), `A0 14.2%` by **21–24%** (`0.1437 → 0.1132` / `0.1078 → 0.0824`), and `CVI-7/1` mean gain error from **`14.68% → 11.28%`** (`Li 0/4 kPa`: `0.071/0.149 → 0.027/0.057`). Scoped strictly to `rikvold-stell-ts` to avoid double-capping density when combining `ts-bosanquet` with M4-P3.
+- **M4-P3 — Opt-In Texture–Density Coupling (`textureDensityModel="zhang2002-h2-ch4"`)**: Replaces the prematurely collapsing legacy `c4/(c2+c5+c3)` ratio with a cooperative local $p_{\text{H}_2}/p_{\text{CH}_4}$ and $p_{\text{H}_2}$ chemisorption law when `textureDensityCoupling=True`. Cuts `CVI-7/1` `M3-J1-rad` `meanGain` from **`10.17% → 6.11%`** and `Li 0 kPa` radial RMSE from **`0.075 → 0.003 g/cm³`** (`Li 4 kPa`: `0.118 → 0.057`, `Li 10 kPa`: `0.268 → 0.144`); improves `legacy` `wR` (`0.297 → 0.112`) and `meanGain` (`9.26% → 7.28%`), and `M3-J2-rad` (`meanGain 11.52% → 8.96%`, `wR 0.228 → 0.126`), while preserving rough-laminar `ρ_PyC ≈ 2.06–2.09 g/cm³` in 3D `rack`/`tube`. **Explicit regime scope**: validated for methane ICVI in **`~1050–1120 °C, 15–35 kPa`**; does **not** apply to high-T/vacuum conditions (`1200 °C, 1.33 kPa`), where Jeong 2019 observed inverted HT/LT texture ordering.
+- **M4-P1 — Opt-In Experimental Molar-Expansion / Stefan Flow (`molarExpansionFlow: bool = False`)**: Injects Darcy-percolation-gated chemical molar expansion `(k_eff/(k_eff+1e-10)) * smoothstep(eps, eps_close+0.01, 0.04)` into flow continuity under a damped outer flow–species Picard loop. Relaxes `c_sum / c_ideal` from `1.24–1.26 → 0.996–1.015` (2D) and `1.09–1.15 → 1.02–1.07` (3D) with exact FVM carbon conservation (`instC ~ 1e-12%` 2D, `< 2e-4%` 3D) and improves `CVI-7/1` for M3 models (`M3-J1-rad` `meanGain 10.17% → 8.84%`, `M3-J2-rad` `wR 0.228 → 0.173`). **Honest trade-offs**: degrades `A0 7.1%` RMSE (`0.1287 → 0.1715` / `0.1432 → 0.2019`) and `legacy` `CVI-7/1` (`9.26% → 12.02%`) due to ~25% Stefan residence-time shortening, and adds ~3.5× runtime overhead.
+- **Independent International-Journal Blind Validation Suite (`split="blind"`, Read-Only, Frozen Parameters, Zero Fitting, `scorecard=None`)**: Accessible via `GET /api/validation/blind-catalog` and `POST /api/validation/blind` (and in **Results → Studies**), strictly isolated from `CVI-7/1` scoring and calibration:
+
+| Blind Dataset (`sourceId`) | Independent Source & Conditions | Frozen-Model Highlights (M1 Adaptive, Zero Fitting) | Honest Gap / Failure Mode |
+|---|---|---|---|
+| `jeong2019-kicet` | Jeong et al., *J. Korean Ceram. Soc.* 2019 (`10.4191/kcers.2019.56.3.09`, KICET South Korea) · 2.5D PAN felt, `1200 °C, 1.333 kPa`, `P5 (5% CH₄)` vs. `P100 (100% CH₄)` | `P100` (`179.7 nm/h`): `m3-lh-saturated` **`141.9 nm/h (-21.0%)`**, `m3-lh-pathway` **`138.3 nm/h (-23.0%)`** vs. `legacy` `63.5 nm/h (-64.7%)`; `P100/P5` ratio improved ~55× (`109–114×` vs. `6,346×`; GT `10.0×`) | Extreme vacuum `95% H₂` (`P5`) still underpredicted ~14× (`1.27 vs. 18.0 nm/h`, `-92.9%`); HT/LT texture inversion limits Zhang 2002 to `~1050–1120 °C, 15–35 kPa` |
+| `nam2020-vast` | Nam et al., *Chem. Eng. Trans.* 2020 (`10.3303/CET2078036`, VAST Hanoi, Vietnam) · 9 isothermal `10 h` runs (`6.6–93.3 kPa`, `1000–1150 °C`, `CH₄:H₂=1:2`) | `m3-lh-pathway` achieves lowest 9-run RMSE (**`0.0440 g/cm³`**, MAE `0.0352` vs. `legacy` `0.0462`/`0.0430`) and cuts open-pore (`6.6–30 kPa, 1100 °C`) `Δρ` MAPE **`66.8% → 29.6%`** (`RMSE 0.0461 → 0.0249 g/cm³`) | At `≥60 kPa` or `1150 °C`, experiment plateaus at `ε_open ≈ 8.2–8.8%` via inter-ply crack bridging while felt solvers continue filling toward `EPS_CLOSED = 6.0%` (`+55%..+91%` overshoot) |
+| `benzinger1998-1999-part23` | Benzinger & Hüttinger Parts II & III (*Carbon* 36/37, `10.1016/S0008-6223(97)00238-8` & `239-X`; digitized in Akhare et al., *npj Comput. Mater.* 2024, `10.1038/s41524-024-01307-5`) · 10 curves (69 digitized points), porous sintered $\alpha\text{-Al}_2\text{O}_3$ | **Ceramic substrate domain-boundary stress test** (same Karlsruhe lineage as `CVI-7/1` Part V felt, non-felt substrate) | All 4 felt models systematically overshoot (`+85.7%..+101.4%` mean `|endErr|`, transient RMSE `0.104–0.124`): alumina closes at `ε_res ≈ 12.7%` (`Δm/m0 ≈ 0.145–0.155`) vs. felt `6.0%` (`0.255`), and felt $S_v$ is ~3.4× ceramic capillary $4\varepsilon/d_p$ |
+
+### 3D Layout Audit & Industrial Furnace Calibration Workflow
+
+All seven built-in layouts are accompanied by [3D numerical verification and external experimental records *(in Chinese)*](docs/research/validation-and-calibration.md#排布复核与外部实验记录). Run `python -m examples.layout_audit --grid standard --model local` to inspect layer density, conservation, and loading volume across layouts. Keeping default volume bias within `0.12%` does not imply mesh-independent density fields, nor does single-specimen sectioning validate multi-piece stacked industrial loads.
+
+When working with real industrial furnace campaigns, first reconstruct loading and operating schedules, download the [synthetic campaign template](examples/furnace-campaign.synthetic.json) under **Calibration → Multi-Run Calibration & Blind Testing**, replace it with measured QC data split by furnace run into train and holdout sets, and submit to inspect both error sets and download full JSON results without overwriting the active case. **This repository contains no certified industrial furnace accuracy dataset.**
+
+---
+
+## Quick Start
+
+### 1. Local Development / Single-Origin Deployment (Recommended)
+
+Requires **Node.js 22+** (Node.js 22.6+ for built-in TypeScript test execution) and **Python 3.12**. From the repository root:
 
 ```bash
-# 安装依赖并构建静态前端
+# Install frontend dependencies and build static bundle
 npm ci
 npm run build
 
-# 安装后端依赖并启动单源 FastAPI 服务
+# Install backend dependencies and start single-origin FastAPI server
 python -m venv .venv
 source .venv/bin/activate  # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install -r backend/requirements.txt
 python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-打开 `http://localhost:8000/` 即可使用完整前后端多物理场工作台；开发前端热更新时可并行运行 `npm run dev`（`vite.config.ts` 已自动将 `/api` 代理至 `127.0.0.1:8000`）。
+Open `http://localhost:8000/` for the full multiphysics workbench (append `?lang=en` or `?lang=zh-CN` to force a locale per session). For frontend hot-reload during development, run `npm run dev` in parallel (`vite.config.ts` proxies `/api` to `127.0.0.1:8000`).
 
-首次使用可选择快速预设，先用快速网格求解，在「结果」检查分层密度和碳收支，再用「可信度」比较网格与时间步。若 BLAS 线程争用导致计算缓慢，启动前可设置 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1`。
+On first run, start from a quick preset on the `fast` grid, verify layer density and carbon balance under **Results**, then compare grids and time steps under **Studies**. If BLAS thread oversubscription slows solves, set `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1` before starting `uvicorn`.
 
 ### 2. Docker Compose
 
@@ -82,70 +122,109 @@ python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 docker compose up --build -d
 ```
 
-Compose 将 `8000` 端口发布到宿主机，提供 `/api/health` 健康检查。默认本地模式可匿名计算；对外部署前请限制网络访问并配置认证，勿直接公开默认服务。`openfoam-worker` 属于可选的 `production` profile，不随上述命令启动。
+Compose exposes port `8000` with a `/api/health` healthcheck. Default local mode allows anonymous compute; before any public deployment, restrict network access and enable authentication rather than exposing the default service directly. `openfoam-worker` belongs to the optional `production` profile and is not started by the command above.
 
-### 3. 离线单文件版本
+### 3. Offline Single-File Build
 
 ```bash
 npm run build:offline
 ```
 
-生成的 `dist-offline/index.html` 内嵌 Three.js、样式、字体与 WebWorker 精简核，可在无后端环境下直接用现代浏览器打开运行。
+Outputs `dist-offline/index.html` bundling Three.js, styles, fonts, the bilingual `EN / ZH` dictionaries (`?lang=en|zh-CN` and top-bar switcher work fully offline), and the WebWorker surrogate kernel for direct opening in any modern browser with zero backend required.
 
 ---
 
-## 环境变量配置
+## Environment Variables
 
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `CVI_MAX_CONCURRENT_JOBS` | `2` | 后端最大并行 FVM 求解线程数（范围 `1..8`） |
-| `CVI_MAX_PENDING_JOBS` | `4` | 允许排队等待的额外请求容量（范围 `1..16`） |
-| `CVI_CACHE_SIZE` | `24` | 仿真结果 LRU 缓存条目上限（范围 `0..128`） |
-| `CVI_LOG_LEVEL` | `INFO` | Python 日志级别 |
-| `CVI_BENCHMARK_SERIAL` | 未设置 | 置 `1` 串行执行文献基准，适合多进程受限的环境，不改变评分 |
-| `CVI_REQUIRE_AUTH` | 按认证配置判断 | 置 `1` 要求登录后提交计算；需先配置可用的认证方式 |
-| `CVI_CORS_ORIGINS` | 本地 Vite/FastAPI 源列表 | 逗号分隔的允许跨域来源（可显式配置 `*`） |
+| Variable | Default | Description |
+|---|---|---|
+| `CVI_MAX_CONCURRENT_JOBS` | `2` | Maximum concurrent backend FVM solver threads (range `1..8`) |
+| `CVI_MAX_PENDING_JOBS` | `4` | Additional queued request capacity (range `1..16`) |
+| `CVI_CACHE_SIZE` | `24` | Max simulation result LRU cache entries (range `0..128`) |
+| `CVI_LOG_LEVEL` | `INFO` | Python logging level |
+| `CVI_BENCHMARK_SERIAL` | unset | Set to `1` to run literature benchmarks serially in process-constrained environments (does not affect scores) |
+| `CVI_REQUIRE_AUTH` | Auto from auth config | Set to `1`/`true` to require sign-in before submitting compute jobs (requires configured authentication) |
+| `CVI_CORS_ORIGINS` | Local Vite/FastAPI origins | Comma-separated allowed CORS origins (may be explicitly set to `*`) |
 
-## 后端 API 端点
-
-FastAPI 在 `/docs` 提供交互文档，在 `/openapi.json` 提供接口定义。Python 客户端与 Jupyter 算例位于 `examples/`。
-
-- `GET /api/health`：返回服务版本、运行时长、活跃任务数、LRU 缓存统计及引擎能力声明。
-- `GET /api/metrics`：返回累计仿真/扫描次数、取消/失败计数、平均求解耗时及缓存命中指标。
-- `POST /api/simulate` & `POST /api/simulate/stream`：同步 JSON（带 `X-Cache: HIT|MISS`）或 SSE 流式耦合求解（支持断连协同中止）。
-- `POST /api/sweep` & `POST /api/sweep/stream`：同步或 SSE 逐点流式参数扫描与 Pareto 评分推荐。
-- `POST /api/mesh-study`：固定工况运行三档求解网格，返回终态指标与可估计时的 GCI。
-- `POST /api/uncertainty`：按输入范围执行 LHS，返回平均密度分位带及终态 Spearman 秩相关。
-- `GET /api/validation/benchmarks`、`POST /api/validation/run`：文献案例目录与回归输出。
-- **固定验收**：在「结果 → 可信度」运行标准网格基准并导出 JSON。`CVI-7/1` 将平均增密误差、最差端点、径向 RMSE 和碳收支分开判定。详见[固定指标与回归命令](docs/research/validation-and-calibration.md#固定验收协议-cvi-71)。
-- `POST /api/calibrate/multi`：联合标定与按炉次隔离的盲测。参见[合成请求示例](examples/furnace-campaign.synthetic.json)和[实炉数据工作流](docs/research/validation-and-calibration.md)。示例数据不代表实测精度。
-- `POST /api/time-study`：固定网格比较 4/8/16 步的密度、增重、结壳比及守恒诊断。研究面板还可选择不确定输入并查看终态分层密度分位数。
-- `POST /api/mechanism/check`：以 `{yaml, gas, carrier}` 验证自定义 Cantera 机理。运行时把源文本写入 `config.mechanismYaml`。
-- `POST /api/jobs`、`/api/jobs/mesh-study`、`/api/jobs/uncertainty`：提交后台仿真或研究。`GET /api/jobs/{id}?result=true` 读取结果，`DELETE /api/jobs/{id}` 请求中止。默认进程内队列与持久化作业记录不同，重启后不能依赖内存中的任务继续执行。
-
-### 扩展工况和场数据
-
-- 工艺段采用分段准稳态边界，渐变温度在耦合步取样。段前翻转支持对称装填，去积碳按网格表层深度还原初始毡密度，保留骨架和几何。
-- 渗透率和扩散率采用沿炉轴和横向的对角倍率。STL 和在线工作台的 STEP 导入采用居中的封闭三角面，在三维网格进行分数体素化。STEP 单位从文件读取，浏览器通过 [occt-import-js](https://github.com/kovacsv/occt-import-js/tree/0.0.23)（LGPL-2.1）转换成毫米。
-- VTU 导出使用重采样后的笛卡尔可视化网格，坐标单位为米。网格研究使用原始求解网格。运行记录包含参数哈希、求解器版本、网格档位及标定来源。
-- HTML 工程报告保留视口截图，PDF 使用浏览器打印，Word 导出提供可编辑的正文与数据表。
-- 在线工作台可在「气氛 → 气相反应机理」导入 Cantera YAML，示例见 [甲烷机理演示](examples/methane_mechanism_demo.yaml)。文件须为单个内联理想气体相，匹配当前前驱体、输运组分及载气。表面沉积沿用内置模型，使用自定义机理的工况需要重新验证。
-- 可选三维面对面辐射以体素边界为漫射灰体面，用 48 条余弦加权射线求视角系数，校正互易性和行和后迭代求解辐射度。气腔为透明介质，炉壁按工艺设定温度、进出口按 300 K 处理。多孔毡内部保留原有辐射导热近似。
-- 两尺度模式适用于恒定工况下的平板单层或堆叠。反应器只计算初始稳态气场，每块平板以 48 个厚度控制体更新反应、扩散和孔隙率，随后按体积守恒投影到炉体网格。局部模型采用两侧等浓度边界和等效碳源，增密对反应器气场的反馈由双向耦合模式计算。
-- 两尺度模式的出口碳通量由初始反应器出口和预制体摄碳的变化估计，保留初始反应器碳平衡差额。内置甲烷机理的被动示踪量计入出口碳量，并不辨识副产物的实际组成。
-- 两尺度回放的碳利用率按相邻帧间的实际沉积量与供碳量计算。初始帧及 API 终态汇总使用对应时刻的沉积与供碳速率之比。
+For cloud / production deployment variables (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `AUTH_SESSION_SECRET`, `DATABASE_URL`, `BLOB_READ_WRITE_TOKEN`, `CVI_USER_MAX_CONCURRENT_JOBS`, `CVI_ADMIN_EMAILS`, `CVI_OPENFOAM_WORKER_URL`, `PUBLIC_BASE_URL`), see the [Vercel & Production Deployment Guide *(in Chinese)*](docs/deployment/vercel-and-production.md).
 
 ---
 
-## 自动化测试
+## Backend API Endpoints
+
+FastAPI serves interactive docs at `/docs` and OpenAPI schema at `/openapi.json`. Python client and Jupyter examples live in `examples/`.
+
+- **Health, Telemetry & Audit**:
+  - `GET /api/health`: Service version, uptime, active job count, LRU cache stats, queue mode, and engine capabilities.
+  - `GET /api/metrics` & `GET /api/metrics/prometheus`: Cumulative simulation/sweep counts, cancellation/failure counts, mean solve latency, cache hit rate, and Prometheus exposition metrics.
+  - `GET /api/audit/logs`: RBAC audit log entries (admin role when auth is enabled).
+- **Authentication (Google OAuth 2.0)**:
+  - `GET /api/auth/me`, `GET /api/auth/google/login`, `GET /api/auth/google/callback`, `POST /api/auth/logout`: Session inspection, PKCE Google sign-in, callback, and logout.
+- **Coupled Simulation & Streaming**:
+  - `POST /api/simulate` & `POST /api/simulate/stream`: Synchronous JSON (`X-Cache: HIT|MISS`) or SSE streaming coupled FVM solve with cooperative client-disconnect cancellation.
+- **Parameter Sweeps & Multi-Objective Optimization**:
+  - `POST /api/sweep` & `POST /api/sweep/stream`: Synchronous or SSE point-by-point parameter sweep with Pareto scoring recommendations.
+  - `POST /api/optimize`: Surrogate-assisted multi-objective Pareto optimization.
+- **Verification & Uncertainty Studies**:
+  - `POST /api/mesh-study`: Runs `fast`/`standard`/`fine` meshes at fixed conditions, returning terminal metrics and GCI when estimable.
+  - `POST /api/time-study`: Compares 4/8/16 macro steps on a fixed mesh for density, gain, crusting ratio, and conservation diagnostics.
+  - `POST /api/uncertainty`: Latin hypercube sampling (LHS) over input ranges, returning mean/layer density quantile bands and terminal Spearman rank correlations.
+- **Literature Validation, Independent Blind Testing & Calibration**:
+  - `GET /api/validation/benchmarks` & `POST /api/validation/run`: Literature case catalog and fixed/trial regression output. In **Results → Studies**, run `CVI-7/1` on the `standard` grid and export JSON (`CVI-7/1` scores mean gain error, worst endpoint, radial RMSE, and carbon balance separately; see [Fixed Acceptance & Commands *(in Chinese)*](docs/research/validation-and-calibration.md#固定验收协议-cvi-71)).
+  - `GET /api/validation/blind-catalog` & `POST /api/validation/blind`: Read-only catalog and frozen-parameter runner for the 3 independent blind validation datasets (`jeong2019-kicet`, `nam2020-vast`, `benzinger1998-1999-part23`; always `scorecard=None`).
+  - `POST /api/calibrate` & `POST /api/calibrate/multi`: Single-factor `kineticScale` fit or regularized multi-parameter calibration with 95% confidence intervals and furnace-isolated blind testing. See the [synthetic request template](examples/furnace-campaign.synthetic.json) and [furnace workflow notes *(in Chinese)*](docs/research/validation-and-calibration.md). Synthetic data does not represent measured accuracy.
+- **Custom Mechanisms**:
+  - `POST /api/mechanism/check`: Validates inline Cantera YAML (`{yaml, gas, carrier}`); at runtime source text is stored in `config.mechanismYaml`.
+- **Background Jobs**:
+  - `POST /api/jobs`, `/api/jobs/mesh-study`, `/api/jobs/uncertainty`, `/api/jobs/optimize`: Submit background simulation, study, or optimization jobs.
+  - `GET /api/jobs`, `GET /api/jobs/{job_id}?result=true`, `DELETE /api/jobs/{job_id}`: List persisted jobs, poll progress/results, or request cancellation. Default in-process queue differs from persistent cloud queues (Vercel Queues + Postgres/Blob) and does not resume in-memory tasks after restart.
+- **OpenFOAM Extension**:
+  - `GET /api/openfoam/status` & `POST /api/openfoam/export-case`: Inspect OpenFOAM + Cantera runtime availability and export a runnable OpenFOAM v2406 + Cantera case tarball.
+- **Lossless Field Artifacts**:
+  - `GET /api/artifacts/{artifact_id}/meta`, `/slice`, `/line`, `/vtu`: Retrieve full-resolution artifact metadata, 2D slices, 3D line probes, and ParaView VTK XML (`.vtu`) files.
+- **Thermo-Mechanical Analysis**:
+  - `POST /api/mechanics/analyze`: One-way thermo-mechanical cooling stress and warpage analysis from densified fields.
+- **Factory Digital Twin (PLC Replay)**:
+  - `POST /api/twin/parse-plc`, `POST /api/twin/replay`, `GET /api/twin/runs`, `DELETE /api/twin/runs/{run_id}`: Parse industrial furnace PLC CSV logs into process segments, replay against QC measurements, and manage archived runs.
+
+### Extended Modeling & Field Data Notes
+
+- Process segments use piecewise quasi-steady boundary conditions with temperature ramps sampled at macro coupling steps. Pre-segment vertical flipping supports symmetric loads; surface crust stripping resets outer grid layers to initial felt density while preserving geometry and skeleton.
+- Permeability and diffusivity support diagonal multipliers along the furnace axis and transverse plane. STL and online-workbench STEP imports accept centered closed triangle meshes and perform fractional voxelization on the 3D grid. STEP units are read from the file and converted to millimeters in the browser via [occt-import-js](https://github.com/kovacsv/occt-import-js/tree/0.0.23) (LGPL-2.1).
+- VTU exports use the resampled Cartesian visualization grid with coordinates in meters; mesh studies always run on the native solver grid. Run records capture parameter hashes, solver version, mesh tier, and calibration provenance.
+- HTML engineering reports preserve viewport screenshots and active language (`en` / `zh-CN`), PDF output uses browser printing, and Word export provides editable prose and data tables in the same active language.
+- Custom Cantera YAML gas-phase mechanisms can be imported under **Process → Custom Gas-Phase Mechanism** (see [methane mechanism demo](examples/methane_mechanism_demo.yaml)). Files must define a single inline ideal-gas phase matching the active precursor, transported species, and carrier gas. Surface deposition remains on the built-in model; custom mechanisms require re-validation.
+- Optional 3D surface-to-surface radiation treats voxel boundaries as diffuse gray surfaces, computes view factors via 48 cosine-weighted rays with reciprocity and row-sum enforcement, and solves radiosity iteratively. Gas cavities are transparent, furnace walls sit at the process setpoint, and inlets/outlets sit at `300 K`; porous felt interiors retain the Rosseland radiative-conductivity approximation.
+- Two-scale mode applies to constant-condition flat single-layer or stacked preforms: the reactor solves only the initial steady gas field, each slab updates reaction, diffusion, and porosity across 48 thickness control volumes, and volume-conserving projection maps fields back to the furnace grid. Local slabs assume symmetric two-sided concentration boundaries and equivalent carbon sources; gas-field feedback from densification requires coupled mode.
+- Two-scale outlet carbon flux is estimated from initial reactor outlet flux minus the change in preform carbon uptake, preserving the initial reactor carbon balance defect. The built-in methane passive tracer is counted in outlet carbon and does not identify specific byproduct species.
+- Two-scale playback computes carbon utilization from actual frame-to-frame deposited mass over supplied carbon; the initial frame and API terminal summary report the instantaneous deposition-to-supply rate ratio.
+
+---
+
+## Automated Testing
 
 ```bash
-# 前端类型检查 + 单元测试 + 标准与离线构建
+# Frontend typecheck + unit tests (including bilingual i18n integrity) + standard & offline builds
 npx tsc --noEmit && npm test && npm run build && npm run build:offline
 
-# 后端完整测试（包含真实求解，可能需要数分钟）
-OPENBLAS_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 python -m pytest -q
+# Full backend pytest suite (runs real multiphysics solves; may take several minutes)
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 python -m pytest -q
 
-# 只复核固定指标、试验模型和守恒回归
-OPENBLAS_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 python -m pytest -q tests/backend/test_fixed_acceptance.py
+# Targeted M0–M4 acceptance, convergence, STP, M3/M4 physics, blind validation & 3D mesh regression
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 python -m pytest -q \
+  tests/backend/test_fixed_acceptance.py \
+  tests/backend/test_li2008.py \
+  tests/backend/test_species_convergence.py \
+  tests/backend/test_boundary_consistency.py \
+  tests/backend/test_m3_microstructure_kinetics.py \
+  tests/backend/test_3d_volume.py \
+  tests/backend/test_layout_audit.py \
+  tests/backend/test_m4_validation_and_physics.py
+
+# P0–P3 V&V, OpenFOAM case export & Vercel deployment unittest gate (matches CI)
+python -m unittest \
+  tests/backend/test_p0_physics_and_calibration.py \
+  tests/backend/test_p1_openfoam_and_artifacts.py \
+  tests/backend/test_p2_production_loop.py \
+  tests/backend/test_p3_platform_and_vercel.py -v
 ```
