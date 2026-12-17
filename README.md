@@ -189,3 +189,9 @@ python -m backend.cvi_sim.intake_audit examples/furnace-campaign.synthetic.json
 - [Milestone History & Extended Solver Notes (M0–M7)](docs/research/milestone-history.md) — Chronological engineering archive, ablation numbers, and extended radiation/two-scale/CAD modeling notes.
 - [Validation & Calibration Notes *(in Chinese)*](docs/research/validation-and-calibration.md) — `CVI-7/1` protocol, `Li 2008` 5-boundary transfer, 3D layout audits, and industrial campaign workflow.
 - [Multiphysics Review *(in Chinese)*](docs/research/cvi-multiphysics-review.md) · [Numerical Architecture *(in Chinese)*](docs/research/numerical-architecture.md) · [R&D Handoff Spec *(in Chinese)*](docs/research/gemini-handoff.md)
+
+---
+
+## Domain Keywords
+
+`Chemical Vapor Infiltration (CVI)` · `Isothermal CVI (ICVI)` · `Pulse CVI (P-CVI)` · `Electrified CVI (E-CVI)` · `Carbon/Carbon (C/C) Composites` · `Carbon Felt` · `2.5D/3D Needled Preforms` · `Pyrolytic Carbon (PyC)` · `Methane & Propane Pyrolysis` · `Heavy-PAH & Soot Kinetics` · `Dual-Scale Tow Porosity` · `Knudsen Diffusion` · `Thiele Modulus` · `Finite Volume Method (FVM)` · `Navier–Stokes–Brinkman` · `P1 Radiative Transfer` · `RF Induction Heating` · `OpenFOAM` · `Cantera` · `Three.js` · `ParaView VTU` · `化学气相渗透` · `碳/碳复合材料` · `碳毡增密` · `热解碳` · `多物理场仿真`

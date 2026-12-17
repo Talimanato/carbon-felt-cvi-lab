@@ -189,3 +189,9 @@ python -m backend.cvi_sim.intake_audit examples/furnace-campaign.synthetic.json
 - [研发里程碑归档与扩展求解说明（M0–M7） *(英文)*](docs/research/milestone-history.md) — 历次阶段数值消融归档，以及面对面辐射、两尺度、CAD 导入与自定义机理技术说明。
 - [标定与验证方法说明](docs/research/validation-and-calibration.md) — `CVI-7/1` 固定验收协议、`Li 2008` 五边界敏感性、三维排布复核与实炉标定工作流。
 - [多物理场综述](docs/research/cvi-multiphysics-review.md) · [数值架构设计](docs/research/numerical-architecture.md) · [研发交接任务书](docs/research/gemini-handoff.md)
+
+---
+
+## 领域关键词
+
+`化学气相渗透 (CVI)` · `等温化学气相渗透 (ICVI)` · `脉冲 CVI (P-CVI)` · `通电直接加热 CVI (E-CVI)` · `碳/碳复合材料 (C/C Composites)` · `碳毡增密` · `2.5D/3D 针刺预制体` · `热解碳 (PyC)` · `甲烷/丙烷裂解动力学` · `重质多环芳烃 (PAH) 与炭黑` · `双尺度纤维束孔隙` · `Knudsen 扩散` · `Thiele 模数` · `有限体积法 (FVM)` · `Navier–Stokes–Brinkman` · `P1 辐射传热` · `高频感应加热` · `OpenFOAM` · `Cantera` · `Three.js` · `ParaView VTU` · `Chemical Vapor Infiltration` · `Carbon Felt Densification` · `Multiphysics Simulation`
