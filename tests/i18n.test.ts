@@ -1014,7 +1014,8 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     'WINDOW_BIMODAL_PORE', 'WINDOW_SITE_SAT_LOCAL', 'WINDOW_SITE_SAT_FEED', 'WINDOW_TEXTURE_LEGACY',
     'WINDOW_M3_TS_BOSANQUET', 'WINDOW_M3_RIKVOLD_STELL', 'WINDOW_M3_FIBER_ORIENTATION',
     'WINDOW_M3_LH_SATURATED', 'WINDOW_M3_LH_PATHWAY', 'WINDOW_M6_PROPANE_PATHWAY', 'WINDOW_M6_HIGH_T_SOOT',
-    'WINDOW_M6_GRAPHITE_WALL', 'WINDOW_M7_DUAL_SCALE_TOW', 'WINDOW_M7_HIGH_T_PAH_SOOT', 'WINDOW_HIGH_T_ABOVE_1300C',
+    'WINDOW_M6_GRAPHITE_WALL', 'WINDOW_M7_DUAL_SCALE_TOW', 'WINDOW_M7_HIGH_T_PAH_SOOT',
+    'WINDOW_M8_PROPANE_PAH', 'WINDOW_M8_LAMINATE_CRACK', 'WINDOW_M8_LAMINATE_HIGH_POROSITY_OOW', 'WINDOW_HIGH_T_ABOVE_1300C',
     'WINDOW_M4_THERMAL_DANCKWERTS',
     'WINDOW_M4_SUBSTEP_CONSERVATION', 'WINDOW_M4_TEXTURE_ZHANG2002', 'WINDOW_M4_MOLAR_EXPANSION',
     'WINDOW_M3_KINETICS_PLUS_M4_TEXTURE', 'WINDOW_M3_KINETICS_PLUS_LEGACY_TEXTURE',
@@ -1070,7 +1071,7 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     assert.ok(accEn.includes('nominal') && accEn.includes('trend analysis'));
 
     const wEn = formatValidationIssues(validation);
-    assert.equal(wEn.length, 33);
+    assert.equal(wEn.length, 36);
     for (const line of wEn) assertNoCjk(line, 'formatValidationIssues en');
     assert.ok(wEn.some(s => s.includes('planar-xy')));
     assert.ok(wEn.some(s => s.includes('pfr-damped')));
@@ -1097,7 +1098,7 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     assert.ok(bZh[5].startsWith('第 0 步') && bZh[5].includes('+0.041%'));
     assert.ok(bZh[6].startsWith('第 2 步') && bZh[6].includes('-0.125%'));
     assert.ok(CJK_RE.test(formatValidationAccuracy(validation)));
-    assert.equal(formatValidationIssues(validation).length, 33);
+    assert.equal(formatValidationIssues(validation).length, 36);
     assert.ok(formatSolverWarnings(solverSim)[1].includes('等 5 件'));
     const notFittedZh = formatCalibrationNotFitted(['activation energies', 'gas-phase cracking rates', 'effective diffusivity correlations', 'reactor inlet geometry']);
     assert.deepEqual(notFittedZh, ['活化能', '气相裂解速率', '有效扩散率关联式', '反应器入口几何']);
@@ -1363,4 +1364,86 @@ test('Background jobs force-abort UI wiring and bilingual labels are complete wi
   assert.match(clientSrc, /export async function cancelBackgroundJob\(jobId: string,\s*force = false\)/);
   assert.match(clientSrc, /\?force=true/);
   assert.match(clientSrc, /method: 'DELETE',\s*headers: apiHeaders\(\),\s*credentials: 'same-origin',\s*keepalive: true/);
+});
+
+test('M8 i18n parity: options, validation errors, CH4/H-imbalance audit, Burgio/Sohda98 blind cards & M8 skips have zero CJK in en', () => {
+  const enSrc = readFileSync(resolve(process.cwd(), 'src/locales/en.ts'), 'utf8');
+  assert.equal(/[\u4e00-\u9fff]/.test(enSrc), false, 'src/locales/en.ts must contain zero CJK characters');
+
+  withLocale('en', () => {
+    assertNoCjk(microstructureModelOptions('m8-laminate-crack'), 'microstructureModelOptions M8');
+    assertNoCjk(kineticsModelOptions('m8-propane-pah', { gas: 'propane' }), 'kineticsModelOptions M8');
+
+    assert.throws(
+      () => validateConfig({ ...DEFAULT, microstructureModel: 'm8-laminate-crack', couplingMode: 'two-scale', layout: 'stack' }),
+      err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'validateConfig m8-laminate-crack two-scale');
+        return /two-scale|coupled/i.test(err.message);
+      },
+    );
+    assert.throws(
+      () => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm8-propane-pah' }),
+      err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'validateConfig m8-propane-pah methane');
+        return /propane/i.test(err.message);
+      },
+    );
+
+    const auditEn = auditSummary(
+      {
+        carbonLimitPct: 1,
+        carbonImbalancePct: 1.2e-10,
+        carbonImbalanceG: 1e-12,
+        maxFlowImbalancePct: 0.004,
+        solidInventoryDefectG: 5.33e-15,
+        maxAbsEnergyEquationDefectW: null,
+        sootCarbonLossPct: 47.59,
+        sootYieldPct: 55.1,
+        wallDepositionPct: 2.44,
+        outletCh4MolPct: 19.4,
+        outletPahPpm: 46.42,
+        peakPahMolM3: 2.15e-4,
+        maxHydrogenImbalancePct: 1.12e-8,
+      },
+      { m6Active: true, m8PropaneActive: true, wallActive: true },
+    );
+    assertNoCjk(auditEn, 'auditSummary M8 CH4 + PAH + H imbalance');
+    assert.ok(auditEn.includes('19.40%') && auditEn.includes('46.42 ppm') && auditEn.includes('1.12e-8%'));
+
+    const blindEn = blindValidationResultsHtml({
+      protocol: 'Phase-M8-Blind',
+      split: 'blind',
+      scored: false,
+      scorecard: null,
+      frozenParameters: true,
+      zeroFitting: true,
+      gridResolution: 'standard',
+      elapsedSec: 3.2,
+      results: {
+        'burgio2014-enea-pilot-methane': {
+          sourceId: 'burgio2014-enea-pilot-methane',
+          split: 'blind',
+          presets: [
+            { modelPreset: 'm8-propane-pah', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+            { modelPreset: 'm8-laminate-methane', skipped: true, skipCode: 'PRESET_METHANE_ONLY' },
+          ],
+        },
+        'sohda1998-tanso-part2-gap-flow': {
+          sourceId: 'sohda1998-tanso-part2-gap-flow',
+          split: 'blind',
+          presets: [
+            { modelPreset: 'm8-dual-scale-propane-pah-wall', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+          ],
+        },
+      },
+    });
+    assertNoCjk(blindEn, 'blindValidationResultsHtml M8 cards & skips');
+    assert.ok(blindEn.includes('Propane-only M8'));
+    assert.ok(blindEn.includes('Methane-only M8'));
+    assert.ok(blindEn.includes('Pilot ID=300 mm'));
+    assert.ok(blindEn.includes('same-lab-extension'));
+    assert.doesNotMatch(blindEn, /score-cell|\bPass\b|达标/);
+  });
 });

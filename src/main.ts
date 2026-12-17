@@ -10,7 +10,7 @@ import {
   PROCESS_RECIPES,
   STP_MOLAR_VOLUME_L,
   STP_P_KPA,
-  isHighTempMethaneKinetics,
+  isExtendedTpKinetics,
   isKineticsModelCompatibleWithGas,
   pressureBoundsForKinetics,
   temperatureBoundsForKinetics,
@@ -435,7 +435,7 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
     config.textureDensityModel = parseTextureDensityModel(texModelSel.value);
   }
   config.schedule = readSchedule(element('#process-segments'));
-  if (isHighTempMethaneKinetics(storedConfig.kineticsModel) && !isHighTempMethaneKinetics(config.kineticsModel) && config.zoneTemperatures.length) {
+  if (isExtendedTpKinetics(storedConfig.kineticsModel) && !isExtendedTpKinetics(config.kineticsModel) && config.zoneTemperatures.length) {
     const [minTemp, maxTemp] = temperatureBoundsForKinetics(config.kineticsModel);
     config.zoneTemperatures = config.zoneTemperatures.map(val => Math.min(maxTemp, Math.max(minTemp, val)));
   }
@@ -1690,7 +1690,7 @@ function onFormChanged(ev?: Event): void {
       const siteSel = form.elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
       if (siteSel) siteSel.value = 'false';
     }
-    syncBoundsForKinetics(form, nextKin, !isHighTempMethaneKinetics(nextKin));
+    syncBoundsForKinetics(form, nextKin, !isExtendedTpKinetics(nextKin));
   }
   if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'hydrogenSiteSaturation') {
     if (ev.target.value !== 'false') {

@@ -1,7 +1,8 @@
 import type { ArrangementObject } from '../arrangement';
 import { meshStudyTable, type MeshStudy } from './mesh-study.ts';
 import {
-  isHighTempMethaneKinetics,
+  PROPANE_KINETICS_MODELS,
+  isExtendedTpKinetics,
   temperatureBoundsForKinetics,
   type BlindCatalogResponse,
   type BlindPresetMetadata,
@@ -32,15 +33,20 @@ import {
   auditSummary,
   blindCatalogSummary,
   blindGapLedgerHtml,
+  blindPresetLabel,
   blindValidationResultsHtml,
   boundaryAuditSummary,
   datasetHasDomainBoundary,
+  datasetIsPilotLargeTube,
+  datasetIsSameLabExtension,
   datasetPrecursorGas,
   fiberOrientationOptions,
   formatBoundaryWarnings,
   isM6KineticsModel,
   isM7KineticsModel,
   isM7MicrostructureModel,
+  isM8KineticsModel,
+  isM8MicrostructureModel,
   isPresetMethaneCompatible,
   isPresetPropaneCompatible,
   isSpeciesConvergenceFailed,
@@ -172,6 +178,7 @@ const EQUATION_KEYS: Record<string, MessageKey> = {
   energy: 'studies.eq.energy',
   radiation: 'studies.eq.radiation',
   precursor: 'studies.eq.precursor',
+  methane: 'studies.eq.methane',
   ethylene: 'studies.eq.ethylene',
   acetylene: 'studies.eq.acetylene',
   pah: 'studies.eq.pah',
@@ -196,6 +203,7 @@ function diagnosticCurves(sim: Simulation | null): string {
   const hasInstCarbon = carbonRows.some(row => row.instantaneousImbalancePct != null);
   const hasSootCarbon = carbonRows.some(row => (row.sootAerosolG ?? 0) > 0);
   const hasWallCarbon = carbonRows.some(row => (row.wallDepositedG ?? 0) > 0);
+  const hasCh4Pct = carbonRows.some(row => (row.outletCh4MolPct ?? 0) > 0);
   const hasPahPpm = carbonRows.some(row => (row.outletPahPpm ?? 0) > 0);
   return `<details${hasSpeciesFailure || hasBoundaryWarnings ? ' open' : ''}><summary>${escapeHtml(t('studies.diag.summary'))}</summary>
     ${boundaryAuditSummary(boundaryAudit)}
@@ -212,8 +220,8 @@ function diagnosticCurves(sim: Simulation | null): string {
     </select></label><label>${escapeHtml(t('studies.diag.equation'))} <select id="residual-equation"></select></label></div>
     <div id="residual-plot"></div>` : ''}
     ${carbonRows.length ? `<figure class="study-figure" id="carbon-plot"></figure>
-    <div class="table-wrap" tabindex="0" aria-label="${escapeHtml(t('studies.diag.carbonTableAria'))}"><table><thead><tr><th>${escapeHtml(t('studies.diag.colTime'))}</th><th>${escapeHtml(t('studies.diag.colInlet'))}</th><th>${escapeHtml(t('studies.diag.colOutlet'))}</th><th>${escapeHtml(t('studies.diag.colDep'))}</th>${hasWallCarbon ? `<th>${escapeHtml(t('studies.diag.colWall'))}</th>` : ''}${hasSootCarbon ? `<th>${escapeHtml(t('studies.diag.colSoot'))}</th>` : ''}${hasPahPpm ? `<th>${escapeHtml(t('studies.diag.colPahPpm'))}</th>` : ''}<th>${escapeHtml(t('studies.diag.colRemoved'))}</th><th>${escapeHtml(t('studies.diag.colImbal'))}</th>${hasInstCarbon ? `<th>${escapeHtml(t('studies.diag.colInst'))}</th>` : ''}</tr></thead>
-    <tbody>${carbonRows.map(row => `<tr>${[row.timeHours, row.inletG, row.outletG, row.depositedG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasWallCarbon ? `<td>${(row.wallDepositedG ?? 0).toPrecision(4)}</td>` : ''}${hasSootCarbon ? `<td>${(row.sootAerosolG ?? 0).toPrecision(4)}</td>` : ''}${hasPahPpm ? `<td>${(row.outletPahPpm ?? 0).toFixed(2)}</td>` : ''}${[row.removedG ?? 0, row.imbalanceG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasInstCarbon ? `<td>${row.instantaneousImbalancePct == null ? '—' : row.instantaneousImbalancePct.toPrecision(3)}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : ''}
+    <div class="table-wrap" tabindex="0" aria-label="${escapeHtml(t('studies.diag.carbonTableAria'))}"><table><thead><tr><th>${escapeHtml(t('studies.diag.colTime'))}</th><th>${escapeHtml(t('studies.diag.colInlet'))}</th><th>${escapeHtml(t('studies.diag.colOutlet'))}</th><th>${escapeHtml(t('studies.diag.colDep'))}</th>${hasWallCarbon ? `<th>${escapeHtml(t('studies.diag.colWall'))}</th>` : ''}${hasSootCarbon ? `<th>${escapeHtml(t('studies.diag.colSoot'))}</th>` : ''}${hasCh4Pct ? `<th>${escapeHtml(t('studies.diag.colCh4Pct'))}</th>` : ''}${hasPahPpm ? `<th>${escapeHtml(t('studies.diag.colPahPpm'))}</th>` : ''}<th>${escapeHtml(t('studies.diag.colRemoved'))}</th><th>${escapeHtml(t('studies.diag.colImbal'))}</th>${hasInstCarbon ? `<th>${escapeHtml(t('studies.diag.colInst'))}</th>` : ''}</tr></thead>
+    <tbody>${carbonRows.map(row => `<tr>${[row.timeHours, row.inletG, row.outletG, row.depositedG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasWallCarbon ? `<td>${(row.wallDepositedG ?? 0).toPrecision(4)}</td>` : ''}${hasSootCarbon ? `<td>${(row.sootAerosolG ?? 0).toPrecision(4)}</td>` : ''}${hasCh4Pct ? `<td>${(row.outletCh4MolPct ?? 0).toFixed(2)}</td>` : ''}${hasPahPpm ? `<td>${(row.outletPahPpm ?? 0).toFixed(2)}</td>` : ''}${[row.removedG ?? 0, row.imbalanceG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasInstCarbon ? `<td>${row.instantaneousImbalancePct == null ? '—' : row.instantaneousImbalancePct.toPrecision(3)}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : ''}
     ${sim!.diagnostics?.stageOperations?.map(row => `<p>${row.timeHours.toFixed(2)} h · ${escapeHtml(row.flipped ? t('studies.diag.opFlipped') : '')}${escapeHtml(row.stripDepthMm
       ? t('studies.diag.opStrip', { depth: row.stripDepthMm, removed: row.removedG.toPrecision(4) })
       : t('studies.diag.opContinue'))}</p>`).join('') ?? ''}
@@ -392,6 +400,8 @@ export class StudiesPanel {
                 ? ds.cases.length
                 : null;
             const hasBoundary = datasetHasDomainBoundary(ds);
+            const sameLab = datasetIsSameLabExtension(ds);
+            const pilotLarge = datasetIsPilotLargeTube(ds);
             return `<label class="blind-check-item">
               <input type="checkbox" name="blind-dataset" value="${escapeHtml(ds.sourceId)}" ${checked ? 'checked' : ''} ${this.blindRunning ? 'disabled' : ''}>
               <span class="blind-check-label">
@@ -399,6 +409,8 @@ export class StudiesPanel {
                 <span class="blind-gas-pill blind-gas-${gas}">${gasLabel}</span>
                 ${caseCount != null ? `<span class="blind-meta-pill">${escapeHtml(t('acceptance.blind.casePill', { count: caseCount }))}</span>` : ''}
                 ${typeof ds.spatialReadingCount === 'number' && ds.spatialReadingCount > 0 ? `<span class="blind-meta-pill">${escapeHtml(t('acceptance.blind.spatialPill', { count: ds.spatialReadingCount }))}</span>` : ''}
+                ${pilotLarge ? `<span class="blind-meta-pill blind-pilot-pill">${escapeHtml(t('acceptance.blind.pilotLargeTubePill'))}</span>` : ''}
+                ${sameLab ? `<span class="blind-meta-pill blind-lineage-pill">${escapeHtml(t('acceptance.blind.sameLabExtensionPill'))}</span>` : ''}
                 ${hasBoundary ? `<span class="blind-meta-pill blind-boundary-pill">${escapeHtml(t('acceptance.blind.domainBoundaryPill'))}</span>` : ''}
               </span>
             </label>`;
@@ -430,7 +442,7 @@ export class StudiesPanel {
             return `<label class="blind-check-item${disabledForGas ? ' is-disabled' : ''}"${titleAttr}>
               <input type="checkbox" name="blind-preset" value="${escapeHtml(preset.id)}" ${checked ? 'checked' : ''} ${this.blindRunning || disabledForGas ? 'disabled' : ''}>
               <span class="blind-check-label">
-                <span>${escapeHtml(preset.label || preset.id)}</span>
+                <span>${escapeHtml(blindPresetLabel(preset))}</span>
                 ${gasPill}
               </span>
             </label>`;
@@ -678,8 +690,9 @@ export class StudiesPanel {
         <button type="button" class="button cancel-action" id="study-cancel" ${this.controller ? '' : 'hidden'}>${escapeHtml(t('studies.panel.cancel'))}</button>
       </div>
       ${auditSummary(sim?.diagnostics?.numericalAudit, {
-        m6Active: isHighTempMethaneKinetics(sim?.config.kineticsModel),
+        m6Active: isExtendedTpKinetics(sim?.config.kineticsModel),
         m7PahActive: isM7KineticsModel(sim?.config.kineticsModel),
+        m8PropaneActive: isM8KineticsModel(sim?.config.kineticsModel),
         wallActive: sim?.config.wallReactionMode === 'graphite-wall',
         dualScale: sim?.diagnostics?.dualScale,
       })}
@@ -696,7 +709,7 @@ export class StudiesPanel {
         </label>
         <label class="toolbar-select">${escapeHtml(t('studies.panel.kineticsLabel'))}
           <select id="matrix-kinetics" ${this.validationRunning ? 'disabled' : ''}>
-            ${kineticsModelOptions(this.validationKinetics === 'm6-propane-pathway' ? 'legacy' : this.validationKinetics, { methaneOnly: true })}
+            ${kineticsModelOptions(PROPANE_KINETICS_MODELS.has(this.validationKinetics) ? 'legacy' : this.validationKinetics, { methaneOnly: true })}
           </select>
         </label>
         <label class="toolbar-select">${escapeHtml(t('studies.panel.wallReactionLabel'))}
@@ -1095,10 +1108,11 @@ export class StudiesPanel {
       currentHost('#validation-grid')?.setAttribute('disabled', '');
       const output = currentHost('#matrix-output');
       if (output) output.setAttribute('aria-busy', 'true');
+      const isM8Trial = isM8MicrostructureModel(microstructureModel) || isM8KineticsModel(kineticsModel);
       const isM7Trial = isM7MicrostructureModel(microstructureModel) || isM7KineticsModel(kineticsModel);
       const isM6Trial = isM6KineticsModel(kineticsModel) || wallReactionMode !== 'off';
-      const isM3Trial = (microstructureModel !== 'legacy' && !isM7MicrostructureModel(microstructureModel))
-        || (kineticsModel !== 'legacy' && !isM6KineticsModel(kineticsModel) && !isM7KineticsModel(kineticsModel))
+      const isM3Trial = (microstructureModel !== 'legacy' && !isM7MicrostructureModel(microstructureModel) && !isM8MicrostructureModel(microstructureModel))
+        || (kineticsModel !== 'legacy' && !isM6KineticsModel(kineticsModel) && !isM7KineticsModel(kineticsModel) && !isM8KineticsModel(kineticsModel))
         || fiberOrientation !== 'isotropic';
       const isM4Trial = thermalBoundaryMode !== 'legacy'
         || substepConservationMode !== 'legacy-frozen'
@@ -1106,19 +1120,21 @@ export class StudiesPanel {
         || textureDensityCoupling
         || molarExpansionFlow;
       showMessageKey(
-        isM7Trial
-          ? 'studies.msg.runM7'
-          : isM6Trial
-            ? 'studies.msg.runM6'
-            : isM4Trial
-              ? 'studies.msg.runM4'
-              : isM3Trial
-                ? 'studies.msg.runM3'
-                : speciesConvergenceMode === 'adaptive'
-                  ? 'studies.msg.runAdaptive'
-                  : hydrogenSiteSaturation
-                    ? 'studies.msg.runSite'
-                    : 'studies.msg.runFixed',
+        isM8Trial
+          ? 'studies.msg.runM8'
+          : isM7Trial
+            ? 'studies.msg.runM7'
+            : isM6Trial
+              ? 'studies.msg.runM6'
+              : isM4Trial
+                ? 'studies.msg.runM4'
+                : isM3Trial
+                  ? 'studies.msg.runM3'
+                  : speciesConvergenceMode === 'adaptive'
+                    ? 'studies.msg.runAdaptive'
+                    : hydrogenSiteSaturation
+                      ? 'studies.msg.runSite'
+                      : 'studies.msg.runFixed',
       );
       try {
         const catalog = this.catalog ?? await this.loadCatalog();
@@ -1200,7 +1216,7 @@ export class StudiesPanel {
         const liveOutput = currentHost('#matrix-output');
         if (liveOutput) liveOutput.innerHTML = validationTable(catalog, this.validation, grid);
         currentHost('#matrix-export')?.removeAttribute('hidden');
-        const isFixedRun = Boolean(result.scorecard) && !isM7Trial && !isM6Trial && !isM3Trial && !isM4Trial && !hydrogenSiteSaturation
+        const isFixedRun = Boolean(result.scorecard) && !isM8Trial && !isM7Trial && !isM6Trial && !isM3Trial && !isM4Trial && !hydrogenSiteSaturation
           && speciesConvergenceMode !== 'adaptive' && result.inletControlMode !== 'velocity';
         showMessageKey(isFixedRun ? 'studies.msg.doneFixed' : 'studies.msg.doneTrial');
       } catch (err) {

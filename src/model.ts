@@ -32,14 +32,15 @@ export interface SensorPoint {
 export type SolverMode = 'auto' | 'axisymmetric' | '3d';
 export type SolverEngine = 'python-fvm' | 'openfoam-cantera';
 export type FiberOrientation = 'isotropic' | 'planar-xy' | 'axial-y' | 'cylindrical-radial';
-export type MicrostructureModel = 'legacy' | 'ts-bosanquet' | 'rikvold-stell-ts' | 'm7-dual-scale-tow';
+export type MicrostructureModel = 'legacy' | 'ts-bosanquet' | 'rikvold-stell-ts' | 'm7-dual-scale-tow' | 'm8-laminate-crack';
 export type KineticsModel =
   | 'legacy'
   | 'm3-lh-saturated'
   | 'm3-lh-pathway'
   | 'm6-propane-pathway'
   | 'm6-high-t-soot'
-  | 'm7-high-t-pah-soot';
+  | 'm7-high-t-pah-soot'
+  | 'm8-propane-pah';
 export type WallReactionMode = 'off' | 'graphite-wall';
 
 export const METHANE_KINETICS_MODELS: ReadonlySet<KineticsModel> = new Set([
@@ -50,14 +51,24 @@ export const METHANE_KINETICS_MODELS: ReadonlySet<KineticsModel> = new Set([
 ]);
 export const PROPANE_KINETICS_MODELS: ReadonlySet<KineticsModel> = new Set([
   'm6-propane-pathway',
+  'm8-propane-pah',
 ]);
 export const HIGH_T_METHANE_KINETICS_MODELS: ReadonlySet<KineticsModel> = new Set([
   'm6-high-t-soot',
   'm7-high-t-pah-soot',
 ]);
+export const EXTENDED_TP_KINETICS_MODELS: ReadonlySet<KineticsModel> = new Set([
+  'm6-high-t-soot',
+  'm7-high-t-pah-soot',
+  'm8-propane-pah',
+]);
 
 export function isHighTempMethaneKinetics(model?: KineticsModel): boolean {
   return model != null && HIGH_T_METHANE_KINETICS_MODELS.has(model);
+}
+
+export function isExtendedTpKinetics(model?: KineticsModel): boolean {
+  return model != null && EXTENDED_TP_KINETICS_MODELS.has(model);
 }
 
 export function isKineticsModelCompatibleWithGas(model: KineticsModel, gas: Gas): boolean {
@@ -67,11 +78,11 @@ export function isKineticsModelCompatibleWithGas(model: KineticsModel, gas: Gas)
 }
 
 export function temperatureBoundsForKinetics(model?: KineticsModel): [number, number] {
-  return isHighTempMethaneKinetics(model) ? [800, 1450] : [800, 1300];
+  return isExtendedTpKinetics(model) ? [800, 1450] : [800, 1300];
 }
 
 export function pressureBoundsForKinetics(model?: KineticsModel): [number, number] {
-  return isHighTempMethaneKinetics(model) ? [0.25, 100] : [1, 100];
+  return isExtendedTpKinetics(model) ? [0.25, 100] : [1, 100];
 }
 export type ThermalBoundaryMode = 'legacy' | 'danckwerts-pid';
 export type SubstepConservationMode = 'legacy-frozen' | 'reconcile-outlet' | 'pfr-damped';
@@ -496,6 +507,38 @@ export interface NumericalAudit {
   peakPahMolM3?: number;
   pahFluxMolS?: number;
   pahCarbonFluxMolS?: number;
+  outletCh4MolPct?: number;
+  ch4CarbonFluxMolS?: number;
+  maxHydrogenImbalancePct?: number | null;
+}
+
+export interface CarbonBalance {
+  timeHours: number;
+  inletRateGps: number;
+  outletRateGps: number;
+  depositionRateGps: number;
+  inletG: number;
+  outletG: number;
+  byproductOutletG?: number;
+  depositedG: number;
+  removedG?: number;
+  imbalanceG: number;
+  instantaneousImbalancePct?: number | null;
+  sootCarbonLossPct?: number;
+  sootYieldPct?: number;
+  sootFluxMolS?: number;
+  sootAerosolG?: number;
+  peakSootAreaMInv?: number;
+  wallDepositionPct?: number;
+  wallFluxMolS?: number;
+  wallDepositedG?: number;
+  outletPahPpm?: number;
+  peakPahMolM3?: number;
+  pahFluxMolS?: number;
+  pahCarbonFluxMolS?: number;
+  outletCh4MolPct?: number;
+  ch4CarbonFluxMolS?: number;
+  hydrogenImbalancePct?: number | null;
 }
 
 export interface SimulationDiagnostics {
@@ -535,31 +578,7 @@ export interface SimulationDiagnostics {
     thermal: Array<Record<string, number>>;
     species: Array<Record<string, number>>;
   }>;
-  carbonBalance?: Array<{
-    timeHours: number;
-    inletRateGps: number;
-    outletRateGps: number;
-    depositionRateGps: number;
-    inletG: number;
-    outletG: number;
-    byproductOutletG?: number;
-    depositedG: number;
-    removedG?: number;
-    imbalanceG: number;
-    instantaneousImbalancePct?: number | null;
-    sootCarbonLossPct?: number;
-    sootYieldPct?: number;
-    sootFluxMolS?: number;
-    sootAerosolG?: number;
-    peakSootAreaMInv?: number;
-    wallDepositionPct?: number;
-    wallFluxMolS?: number;
-    wallDepositedG?: number;
-    outletPahPpm?: number;
-    peakPahMolM3?: number;
-    pahFluxMolS?: number;
-    pahCarbonFluxMolS?: number;
-  }>;
+  carbonBalance?: CarbonBalance[];
   dualScale?: DualScaleDiagnostics;
   sootCarbonLossPct?: number;
   sootYieldPct?: number;
@@ -573,6 +592,16 @@ export interface SimulationDiagnostics {
   peakPahMolM3?: number;
   pahFluxMolS?: number;
   pahCarbonFluxMolS?: number;
+  outletCh4MolPct?: number;
+  ch4CarbonFluxMolS?: number;
+  maxHydrogenImbalancePct?: number | null;
+  kineticsProvenance?: Record<string, unknown>;
+  microstructureProvenance?: Record<string, unknown>;
+  provenance?: {
+    kinetics?: Record<string, unknown>;
+    microstructure?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
 }
 
 export interface SensorReading {
@@ -624,6 +653,8 @@ export interface SootRiskSummary {
   peakPahMolM3?: number;
   pahFluxMolS?: number;
   pahCarbonFluxMolS?: number;
+  outletCh4MolPct?: number;
+  ch4CarbonFluxMolS?: number;
 }
 
 export interface LayerMechanicsStats {
@@ -748,6 +779,8 @@ export interface Simulation {
     substepConservationMode?: SubstepConservationMode;
     textureDensityModel?: TextureDensityModel;
     molarExpansionFlow?: boolean;
+    kineticsProvenance?: Record<string, unknown>;
+    microstructureProvenance?: Record<string, unknown>;
   };
 }
 
@@ -837,7 +870,7 @@ export interface BlindGapTarget {
   id: string;
   required: number | string;
   achieved: number | string;
-  status: 'met' | 'open';
+  status: 'met' | 'pilot-met' | 'open' | string;
   detail: string;
 }
 
@@ -873,6 +906,9 @@ export interface BlindCatalogDataset {
   uncertainty?: string;
   digitizedFlag?: boolean;
   missingItems?: string | string[];
+  caveats?: string | string[];
+  explicitCaveats?: string | string[];
+  reactorBoundaries?: Record<string, unknown>;
   duplicateCheck?: string;
   split?: string;
   caseCount?: number;
@@ -880,6 +916,8 @@ export interface BlindCatalogDataset {
   cases?: unknown[];
   referenceSummary?: Record<string, unknown>;
 }
+
+export type BlindDatasetSummary = BlindCatalogDataset;
 
 export interface BlindCatalogResponse {
   status?: string;
@@ -961,6 +999,18 @@ export interface BlindPresetRunRow {
   part2MeanTransientDmRmse?: number | null;
   part3PureMeanAbsEndErrPct?: number | null;
   part3PureMeanTransientDmRmse?: number | null;
+  innerRateRmseUmH?: number | null;
+  outerRateRmseUmH?: number | null;
+  allRatesRmseUmH?: number | null;
+  allRatesMapePct?: number | null;
+  outerOverInnerRatio?: number | null;
+  gap9mmPeakUmH?: number | null;
+  gap15mmPeakUmH?: number | null;
+  gapRatio15Over9?: number | null;
+  turnoverCaptured?: boolean | null;
+  maxOutletCh4MolPct?: number | null;
+  maxOutletPahPpm?: number | null;
+  maxHydrogenImbalancePct?: number | null;
   [key: string]: unknown;
 }
 
@@ -1192,11 +1242,11 @@ export function validateConfig(value: unknown): Config {
   if (typeof config.mechanismYaml !== 'string' || config.mechanismYaml.length > 65536) throw new Error(t('validate.mechanismSize'));
   if (config.mechanismYaml && config.gas === 'argon') throw new Error(t('validate.mechanismGas'));
   const validKinetics: KineticsModel[] = [
-    'legacy', 'm3-lh-saturated', 'm3-lh-pathway', 'm6-propane-pathway', 'm6-high-t-soot', 'm7-high-t-pah-soot',
+    'legacy', 'm3-lh-saturated', 'm3-lh-pathway', 'm6-propane-pathway', 'm6-high-t-soot', 'm7-high-t-pah-soot', 'm8-propane-pah',
   ];
-  const isHighTMethane = isHighTempMethaneKinetics(config.kineticsModel);
-  const [minTempC, maxTempC] = temperatureBoundsForKinetics(isHighTMethane ? config.kineticsModel : 'legacy');
-  const [minPressKpa, maxPressKpa] = pressureBoundsForKinetics(isHighTMethane ? config.kineticsModel : 'legacy');
+  const isExtendedTp = isExtendedTpKinetics(config.kineticsModel);
+  const [minTempC, maxTempC] = temperatureBoundsForKinetics(isExtendedTp ? config.kineticsModel : 'legacy');
+  const [minPressKpa, maxPressKpa] = pressureBoundsForKinetics(isExtendedTp ? config.kineticsModel : 'legacy');
   config.schedule = config.schedule.map((segment, i) => {
     if (!segment || typeof segment.ramp !== 'boolean') throw new Error(t('validate.scheduleFormat'));
     for (const [name, lo, hi] of [['hours', 0.01, 500], ['temperature', minTempC, maxTempC], ['pressure', minPressKpa, maxPressKpa], ['flow', 0.1, 100]] as const) {
@@ -1240,7 +1290,7 @@ export function validateConfig(value: unknown): Config {
   if (config.hydrogenSiteSaturation && (config.textureDensityCoupling || config.gas !== 'methane' || config.mechanismYaml)) {
     throw new Error(t('validate.siteMethaneOnly'));
   }
-  if (!['legacy', 'ts-bosanquet', 'rikvold-stell-ts', 'm7-dual-scale-tow'].includes(config.microstructureModel)
+  if (!['legacy', 'ts-bosanquet', 'rikvold-stell-ts', 'm7-dual-scale-tow', 'm8-laminate-crack'].includes(config.microstructureModel)
     || !validKinetics.includes(config.kineticsModel)
     || !['off', 'graphite-wall'].includes(config.wallReactionMode)
     || !['legacy', 'danckwerts-pid'].includes(config.thermalBoundaryMode)
@@ -1254,7 +1304,11 @@ export function validateConfig(value: unknown): Config {
   if (config.microstructureModel !== 'legacy'
     && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled')) {
     throw new Error(t(
-      config.microstructureModel === 'm7-dual-scale-tow' ? 'validate.m7DualScaleEngine' : 'validate.m3MicroEngine',
+      config.microstructureModel === 'm8-laminate-crack'
+        ? 'validate.m8LaminateEngine'
+        : config.microstructureModel === 'm7-dual-scale-tow'
+          ? 'validate.m7DualScaleEngine'
+          : 'validate.m3MicroEngine',
     ));
   }
   if (METHANE_KINETICS_MODELS.has(config.kineticsModel)
@@ -1271,7 +1325,11 @@ export function validateConfig(value: unknown): Config {
   if (PROPANE_KINETICS_MODELS.has(config.kineticsModel)
     && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled'
       || config.gas !== 'propane' || Boolean(config.mechanismYaml))) {
-    throw new Error(t('validate.m6PropaneKineticsEngine'));
+    throw new Error(t(
+      config.kineticsModel === 'm8-propane-pah'
+        ? 'validate.m8PropanePahEngine'
+        : 'validate.m6PropaneKineticsEngine',
+    ));
   }
   if (config.kineticsModel !== 'legacy' && Boolean(config.hydrogenSiteSaturation)) {
     throw new Error(t('validate.m3KineticsSiteExclusive'));
@@ -1339,7 +1397,7 @@ export function validateConfig(value: unknown): Config {
   }
   if (!Array.isArray(config.zoneTemperatures) || (config.zoneTemperatures.length !== 0 && config.zoneTemperatures.length !== 3)
     || config.zoneTemperatures.some(val => typeof val !== 'number' || !Number.isFinite(val) || val < minTempC || val > maxTempC)) {
-    throw new Error(t(isHighTMethane ? 'validate.zoneTempsHighT' : 'validate.zoneTemps'));
+    throw new Error(t(isExtendedTp ? 'validate.zoneTempsHighT' : 'validate.zoneTemps'));
   }
   if (typeof config.layout !== 'string' || !Object.hasOwn(LAYOUT_NAMES, config.layout)
     || !['bottom', 'top', 'side'].includes(config.route)

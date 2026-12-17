@@ -102,6 +102,7 @@
   overflow-wrap: anywhere;
 }
 .blind-gap-pill[data-status="met"] { border-color: var(--success); color: var(--success); }
+.blind-gap-pill[data-status="pilot-met"] { border-color: var(--accent); color: var(--accent); }
 .blind-gap-pill[data-status="open"] { border-color: var(--warning); color: var(--warning); }
 .blind-runner-controls {
   display: grid;
@@ -165,6 +166,8 @@
 .blind-gas-ch4-only { border-color: var(--line); color: var(--muted); }
 .blind-gas-c3h8-only { border-color: var(--warning); color: var(--warning); }
 .blind-boundary-pill { border-color: var(--line); color: var(--muted); }
+.blind-lineage-pill { border-color: var(--warning); color: var(--warning); }
+.blind-pilot-pill { border-color: var(--accent); color: var(--accent); }
 .blind-provenance-strip {
   display: flex;
   flex-wrap: wrap;
@@ -197,6 +200,7 @@
 .blind-cases-details { margin-top: 6px; border-top: 1px dashed var(--line); padding-top: 4px; }
 .blind-cases-details > summary { cursor: pointer; font-size: 11px; font-weight: 600; color: var(--muted-strong); padding: 4px 0; }
 .blind-honest-gap { margin-top: 6px; }
+.blind-caveat-note { margin-top: 6px; overflow-wrap: anywhere; max-width: 100%; }
 .blind-offline-banner { margin: 0; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--warning); background: var(--surface-soft); font-size: 12px; }
 .case-row { border-block-start: 1px solid var(--line); }
 .case-row summary { min-height: 36px; font-variant-numeric: tabular-nums; }
