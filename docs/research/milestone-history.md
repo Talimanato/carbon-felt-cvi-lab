@@ -1,0 +1,103 @@
+# CVI Lab Research Milestone History & Technical Notes (M0–M7)
+
+This archive preserves the detailed milestone-by-milestone engineering evolution, numerical ablation tables, and extended solver modeling notes moved out of the top-level `README.md` / `README.zh-CN.md` so that the project landing page stays concise and user-focused.
+
+For full independent-journal blind ground-truth cards and excluded-candidate records, see [independent-gt-registry.md](independent-gt-registry.md). For fixed `CVI-7/1` acceptance and `Li 2008` cross-condition transfer methodology, see [validation-and-calibration.md](validation-and-calibration.md).
+
+---
+
+## M0 — Frozen Baseline (`CVI-7/1`) & `Li 2008` Transfer
+
+- **Fixed Acceptance Protocol `CVI-7/1`**: 7 single-preform proxy cases from 3 papers (`Benzinger 1999` ×3, `Tang 2018` ×1, `Li 2006` ×3) on `standard` grid, 4 macro steps, fixed species iterations, `legacy` microstructure/kinetics, isotropic transport, `inletControlMode="flow"`, nominal `kineticScale=1.0`, zero fitting.
+  - Mean Abs. Gain Error: `9.14%` (engineering target `≤10%`, stretch `≤5%`)
+  - Max Endpoint Abs. Gain Error: `20.36%`
+  - Li 2006 Max Radial RMSE: `0.2852 g/cm³` (feed H₂ dual-site trial `0.0829`; local temp–H₂ saturation trial `0.0468`, development-split only)
+  - Max Cumulative Carbon Imbalance / Inlet Carbon: `0.547%`
+- **Li 2008 Cross-Condition Transfer**: Two initial fiber volume fractions (`7.1%`, `14.2%`), 11 mean-density readings, 28 axial slice readings across 5 boundary configurations (`proxy`, `sealed-2mm`, etc.). Local temp–H₂ trial yields `30 / 90 h` profile RMSEs of `0.1971 / 0.0844 g/cm³` on `standard` 8-step runs.
+- **Bit-exact baseline guarantee**: All M1–M7 extensions are strictly opt-in; default `CVI-7/1` (`fixed, nominal, legacy`) remains bit-exact (`MAX_ABS_DIFF = 0.0`).
+
+---
+
+## M1 — Opt-In Nonlinear Adaptive Species Convergence
+
+- Setting `speciesConvergenceMode="adaptive"` (`speciesRtol=1e-3`, `speciesMaxIterations=40`, recommended lagged under-relaxation `ω=0.7`) solves coupled nonlinear species transport to tolerance per macro step, exposing per-step residual telemetry and explicit failure states (`max_iterations`, `oscillating`, `diverging`, `non_finite`).
+- Default `"fixed"` mode preserves bit-exact `CVI-7/1` invariance (`9.1440% / 20.3579% / 0.2852 / 0.5468%`).
+
+---
+
+## M2 — Unified STP & Inlet Boundary Consistency Audit
+
+- Standardizes gas/flow conversions to strict STP (`273.15 K`, `101.325 kPa`, `R = 8.314462618 J/(mol·K)`, `Vm = 22.41397 L/mol`).
+- Enforces mutually exclusive `inletControlMode` (`"flow"` SLM vs. `"velocity"` m/s with explicit temperature and area bases).
+- Emits `boundaryAudit` telemetry reporting nominal vs. open-grid area, occlusion status, `T_in` vs. `T_set`, `u_in` vs. `u_hot`, discrete-vs.-analytical mass/carbon inflow error, and outlet tangential flow fraction.
+
+---
+
+## M3 — Opt-In Microstructure & Reaction Kinetics Trials
+
+*(Coupled Python FVM built-in methane only; excluded from `CVI-7/1` scoring)*
+
+- **`microstructureModel`**: `ts-bosanquet` (Tomadakis–Sotirchos dual tortuosity + Tomadakis–Robertson permeability + `fiberOrientation` anisotropy tensor: `isotropic`, `planar-xy`, `axial-y`, `cylindrical-radial`) and experimental `rikvold-stell-ts`.
+- **`kineticsModel`**: `m3-lh-saturated` (Tier 1 Langmuir–Hinshelwood saturation) and `m3-lh-pathway` (Tier 2 pathway kinetics, achieving `0.0000 g` passive byproduct on `A0` and 3D layouts).
+- **Li 2008 `sealed-2mm A0` (8 steps, M1 adaptive `ω=0.7`)**: `M3-J1-rad` (`ts-bosanquet + m3-lh-saturated + cylindrical-radial`) cuts `14.2%` RMSE `0.1508 → 0.0558 g/cm³` (`p90`: `0.1218 → 0.0678`); `M3-J2-rad` (`ts-bosanquet + m3-lh-pathway + cylindrical-radial`) reaches `14.2%` RMSE `0.0414 g/cm³` (`p90` `0.0726`).
+- **Trade-offs**: Both models worsen `A0 7.1%` RMSE (`0.0822 → 0.1287 / 0.1432 g/cm³`) and sit at `10.17% / 11.52%` `CVI-7/1` mean gain error without M4-P3.
+
+---
+
+## M4 — 3D Discretization, Conservation & High-Fidelity Opt-In Physics
+
+- **M4-A — 3D Thermal Boundary, Mirror Symmetry, Tube Subgrid & Sub-Step Conservation**:
+  - Default 7 layouts × 3 grids keep felt volume bias `≤ 0.12%` (worst `-0.1169%`). Support-post snapping restores exact `x`-mirror symmetry on `rack fine` (`mirrorMaxAbsRhoX: 0.0107 → 0.0000 g/cm³`), and dominant-layer voxel ownership prevents thin-gap (`gap < dy`) missing layers.
+  - `thermalBoundaryMode="danckwerts-pid"` replaces the 3D Dirichlet `300 K` inlet radiative sink (`4.9–8.3 kW`) with Danckwerts convective enthalpy inflow, restricts opaque-to-gas interface conduction to `k_base` with heater-area scaling, adds hot-zone PID (single and 3-zone), and aligns `tube` thin-wall subgrid thresholds (`wall < dx`, reducing `fine → ultra36` jump from `+3.37–4.18%` to `+1.22–1.34%`). On 3D `rack`/`staggered`, `standard → fine` gain shift and max same-layer density difference drop from `+2.7–5.5% / 0.034–0.045 g/cm³` to `-1.12%..+0.38% / 0.0061–0.0103 g/cm³`.
+  - `substepConservationMode` (`"reconcile-outlet"` / `"pfr-damped"`) reconciles sub-step solid uptake against outlet flux without masking instantaneous PDE residuals, cutting 4-step 3D `tube` `rikvold-stell-ts` cumulative carbon drift from `1.147% → 0.00007%`.
+  - **Cartesian grid limit**: Sub-cell horizontal channels (`rack 18.8 mm`, `staggered 16.6 mm`, `annular 13.3 mm`) and `7.2 mm` trays remain smaller than `fine` (`21.4 mm`) voxels; resolving them requires OpenFOAM or body-fitted meshes.
+- **M4-P2 — Percolation-Consistent Pore Closure (`rikvold-stell-ts`)**: Harmonizes reactive $S_v$ and CH₄ activation closure to $\varepsilon_{\text{close}} = \max(0.06, \min \varepsilon_p)$ via Hermite smoothstep (`band = 0.04`), cutting `A0 p90` RMSE by `51–54%` (`0.1395 → 0.0644` / `0.1235 → 0.0601 g/cm³`) and `CVI-7/1` mean gain error from `14.68% → 11.28%`.
+- **M4-P3 — Texture–Density Coupling (`textureDensityModel="zhang2002-h2-ch4"`)**: Cooperative local $p_{\text{H}_2}/p_{\text{CH}_4}$ and $p_{\text{H}_2}$ chemisorption law when `textureDensityCoupling=True`, cutting `CVI-7/1` `M3-J1-rad` `meanGain` `10.17% → 6.11%` and `Li 0 kPa` radial RMSE `0.075 → 0.003 g/cm³`. Regime-scoped strictly to methane ICVI in `~1050–1120 °C, 15–35 kPa`.
+- **M4-P1 — Experimental Molar-Expansion / Stefan Flow (`molarExpansionFlow=True`)**: Darcy-percolation-gated chemical molar expansion in flow continuity relaxes `c_sum / c_ideal` from `1.24–1.26 → 0.996–1.015` (2D) and `1.09–1.15 → 1.02–1.07` (3D) with exact FVM carbon conservation (`~1e-12%` 2D, `< 2e-4%` 3D), at ~3.5× runtime overhead and degraded `A0 7.1%` RMSE.
+
+---
+
+## M5 — Independent Blind GT Suite, Bilingual Backend & Industrial Intake
+
+- **6 Verified Independent-Journal Blind Datasets (`split="blind"`, `scorecard=None`, zero fitting)**: **45 reproducible cases** (`35` strictly independent-lab across 5 labs; `33` excluding ceramic/foam stress tests), **125 spatial readings** (`80` fibrous preform interiors + `45` axial annular wall), and **15 propane cases** (`jeong2019-kicet`, `nam2020-vast`, `benzinger1998-1999-part23`, `vignoles2012-lcts-propane`, `park1994-krict-propane`, `sohda1997-tanso-methane`).
+- **Cache-Preserving Backend Localization (`backend/cvi_sim/i18n_backend.py`)**: Pure Copy-on-Write post-cache localization for `Accept-Language: en | zh-CN` (`Content-Language`, `Vary: Accept-Language`, `< 1 ms` LRU hits across language switches, canonical `sensors[].label`/`id`, structured warning codes for `0 ms` frontend re-localization).
+- **Industrial Multi-Run Holdout Intake (`POST /api/calibrate/multi` & `intake_audit` CLI)**: Enforces case/whitespace-insensitive `runId` uniqueness, cross-split `specimenIds`/`batchId`/fingerprint leakage checks, explicit geometry/process fields, STP gas basis, layer bounds, and convergence/carbon gating on `usable` and `ci95`.
+
+---
+
+## M6 — First-Principles Propane Kinetics, High-T/Low-P Methane Soot & Graphite Wall
+
+*(Zero blind fitting; zero runtime Cantera dependency via statically embedded NumPy tables)*
+
+- **M6-A — C/H-Conserving Propane Pathway (`kineticsModel="m6-propane-pathway"`, `m6_propane_kinetics.py`)**:
+  - Restores active `C₂H₂` in a 5-species (`C₃H₈, C₂H₄, C₆H₆, H₂, C₂H₂`) CRECK C1–C3 HT + Norinaga + M3 LH network (`max |Eν| = 0`), slashing H-atom imbalance from `0.37–23.4% → ≤ 1.36e-8%` (2D) / `≤ 7.14e-5%` (3D).
+  - Blind results: Vignoles 2012 5-preform border MAPE `65.94% → 39.45%` (`ts`) / `39.05%` (`rikvold`), positive gradient sign `3/5 → 5/5`, `950 °C` foams `F1/F2` `2.89/4.13 → 7.54/13.75 μm` (`ts`) / `8.09/15.57 μm` (`rikvold`); Park 1994 Spearman $r$ `0.5422 → 0.6747` (`rikvold` RMSE `0.1378 → 0.1277 g/cm³`).
+- **M6-B — High-$T$/Low-$P$ Methane Soot & Hot Graphite Wall (`kineticsModel="m6-high-t-soot"`, `wallReactionMode="graphite-wall"`, `m6_methane_kinetics.py`)**:
+  - Conditionally unlocks `800–1450 °C` and `0.25–100 kPa`; fixes a legacy adiabatic `158 K` GRI-3.0 table self-cooling artifact; couples verbatim Leung–Lindstedt–Jones (1991) soot aerosol nucleation/coagulation/growth + LH H₂ inhibition + `C₆H₆` condensation with exact 4-channel carbon conservation (`< 3.5e-11%` 2D / `< 2.9e-4%` 3D) and mesh-independent geometric hot graphite wall reactions.
+  - Blind results: Sohda 1997 3A 45-pt RMSE `3.860 → 2.431 μm/h` (`-37.0%`; `T1400-P20Torr` `4.941 → 0.874 μm/h`), 3B rayon felt captures `1300 → 1400 °C` soot-starvation turnover, 3C MS `CH₄` conversion `2–7% → 65–86%`; Nam 2020 RMSE `0.0440 → 0.0431 g/cm³`.
+
+---
+
+## M7 — Coupled Dual-Scale Tow Microstructure & 6-Species Heavy-PAH Soot Kinetics
+
+*(Zero blind fitting; zero runtime Cantera dependency)*
+
+- **M7-A — Dual-Scale Tow + Inter-Tow Macropores (`microstructureModel="m7-dual-scale-tow"`, `m7_dual_scale.py`, canonical `D3_cmt_cc2_ec06`)**:
+  - Anchored to Coindreau & Vignoles (*J. Mater. Res.* 2005 Fig. 9) synchrotron X-ray CMT (`φ_f,tow = 0.58`, `L_tow = 150 μm`, `R_bundle,ref = 14.90 μm`), reproducing CC0/CC1/CC2 `S_v = 145.7k / 89.9k / 29.1k` vs. `146k / 102k / 31k m⁻¹` (`solidInventoryDefectG ≤ 1.4e-14 g`, `|ε - (ε_micro + ε_macro)| ≤ 1e-15`).
+  - Blind results (with M6-A): Vignoles 2012 breaks the `4.5 μm` single-scale cap (`δ_macro = 12.8–23.8 μm`, `5/5` positive `B > C`, `GradMAE = 3.33 μm`); Park 1994 64-slice `Δρ_S-C` RMSE drops `-38%` (`0.1623 → 0.1000 g/cm³`) and 3D heated box restores `No. 5 > No. 1` (`1.768 > 1.747`).
+  - Scope boundary: Built for 2.5D/3D tow preforms and carbon-cloth laminates; unbundled random carbon felts (`Tang / Li`) should remain on `ts-bosanquet` / `rikvold-stell-ts`.
+- **M7-B — 6-Species Heavy-PAH (`C₁₆H₁₀`) + Pure PAH-Dimerization Soot (`kineticsModel="m7-high-t-pah-soot"`, `m7_pah_kinetics.py`)**:
+  - Adds pyrene (`c6 = C₁₆H₁₀`) from static CRECK `CVICVD_2210` + GRI-3.0 + Norinaga + ABF 2000 + LLJ 1991 + Li 2007/2008 tables (`max |Eν| = 0.0` across 15 reactions, acyclic M-matrix DAG, 2D C/H balance `≤ 5.95e-11%`, 3D `≤ 2.06e-5%`), replacing empirical `C₂H₂` soot nucleation with verbatim neutral pyrene dimerization (`2 C₁₆H₁₀ → 32 C_soot + 10 H₂`).
+  - Blind results (`graphite-wall`): Sohda 3A 45-pt RMSE drops another `-17.2%` (`2.431 → 2.013 μm/h`, `-47.8%` vs. M5), 3C `τ = 0.12 s` matches `X_C6H6` within `0.4%` (`5.32e-4` vs. `5.30e-4`), `τ = 0.43 s` lowers `X_C6H6` `2.92×` (`2.40e-3 → 8.23e-4`, matching full 452-species CRECK `7.49e-4`); Nam 2020 improves to `0.0394 / 0.0401 g/cm³` (`Open MAPE 24.52%`); 3D `Tang 2018` improves `4.37% → 3.57%` (`0.0%` soot).
+- **12 Frozen Blind Presets**: Expands the read-only blind runner to 12 presets with symmetric `PRESET_METHANE_ONLY` / `PRESET_PROPANE_ONLY` auto-skip routing.
+
+---
+
+## Extended Solver & Field Data Technical Notes
+
+- **Multi-Segment Schedules & Cycle Ops**: Segments use piecewise quasi-steady boundary conditions with temperature ramps sampled at macro coupling steps. Pre-segment vertical flipping supports symmetric loads; surface crust stripping resets outer grid layers to initial felt density while preserving geometry and skeleton.
+- **Anisotropy & CAD Import**: Permeability and diffusivity support diagonal multipliers along the furnace axis and transverse plane. STL and online-workbench STEP imports accept centered closed triangle meshes and perform fractional voxelization on the 3D grid. STEP units are converted to millimeters in the browser via [occt-import-js](https://github.com/kovacsv/occt-import-js/tree/0.0.23) (LGPL-2.1).
+- **VTU & Reports**: VTU exports use the resampled Cartesian visualization grid in meters; mesh studies always run on the native solver grid. HTML reports preserve viewport screenshots and active language (`en` / `zh-CN`); Word export generates editable `.docx` reports in the same active language.
+- **Custom Cantera YAML Mechanisms**: Inline ideal-gas YAML mechanisms matching the active precursor, transported species, and carrier gas can be imported under **Process → Custom Gas-Phase Mechanism** (see [examples/methane_mechanism_demo.yaml](../../examples/methane_mechanism_demo.yaml)). Surface deposition stays on the built-in model; custom mechanisms require re-validation.
+- **3D Surface-to-Surface Radiation**: Optional diffuse-gray voxel-boundary radiation computes view factors via 48 cosine-weighted rays with reciprocity and row-sum enforcement and solves radiosity iteratively (transparent gas cavities, walls at setpoint, ports at `300 K`, porous felt using Rosseland radiative conductivity).
+- **Two-Scale Mode**: Constant-condition single or stacked flat slabs solve only the initial steady reactor gas field, integrate 48 thickness control volumes per slab assuming symmetric two-sided boundaries, and project back volume-conservingly. Gas-field feedback from densification requires coupled mode.
