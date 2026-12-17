@@ -132,7 +132,7 @@ class Config(BaseModel):
     rows: int = Field(default=3, ge=2, le=4)
     columns: int = Field(default=3, ge=2, le=4)
     stagger: float = Field(default=40.0, ge=0.0, le=50.0)
-    initialDensity: float = Field(default=0.20, ge=0.10, le=0.60)
+    initialDensity: float = Field(default=0.20, ge=0.10, le=1.85)
     fiberDensity: float = Field(default=1.80, ge=1.50, le=2.30)
     pyrocarbonDensity: float = Field(default=2.10, ge=1.40, le=2.25)
     fiberRadiusUm: float = Field(default=4.5, ge=2.0, le=15.0)
@@ -357,6 +357,8 @@ class Config(BaseModel):
                 raise ValueError("工艺时间表温度超过 1300 °C 仅支持 M6/M7/M8 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah)，当前模型须满足 800–1300 °C")
             if any(seg.pressure < 1.0 for seg in self.schedule):
                 raise ValueError("工艺时间表压力低于 1.0 kPa 仅支持 M6/M7/M8 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah)，当前模型须满足 1.0–100 kPa")
+        if self.microstructureModel != "m8-laminate-crack" and self.initialDensity > 0.60:
+            raise ValueError("初始密度超过 0.60 g/cm³ 仅支持 M8 预碳化碳布层合板裂纹模型 (m8-laminate-crack)，当前模型须满足 0.10–0.60 g/cm³")
         if self.thermalBoundaryMode != "legacy" and (
             self.solverEngine != "python-fvm" or self.couplingMode != "coupled"
         ):

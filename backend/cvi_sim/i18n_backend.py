@@ -231,6 +231,7 @@ _EXACT_ERRORS_EN: dict[str, str] = {
     "翻转和表层去积碳只能在已有沉积段之后执行": "Flipping and surface de-crusting can only be scheduled after an initial deposition stage",
     "工艺时间表总时长不得超过 500 h": "Total process schedule duration cannot exceed 500 h",
     "初始密度相对纤维骨架密度过高，初始孔隙率必须至少保留 8%": "Initial density is too close to fiber skeletal density; initial porosity must be at least 8%",
+    "初始密度超过 0.60 g/cm³ 仅支持 M8 预碳化碳布层合板裂纹模型 (m8-laminate-crack)，当前模型须满足 0.10–0.60 g/cm³": "Initial density above 0.60 g/cm³ requires the M8 pre-carbonized cloth laminate crack model (m8-laminate-crack); the selected model is limited to 0.10–0.60 g/cm³",
     "装填高度超出炉膛有效区域，请减少层数、厚度或层间距": "Loading height exceeds the active furnace chamber; reduce layer count, thickness, or gap",
     "偏心进出气口不能用轴对称求解表示，请使用自动或全三维求解": "Off-axis inlet/outlet ports cannot be modeled in axisymmetric mode; use auto or full 3D mode",
     "竖直圆筒壁厚过大，内径必须至少保留 20 mm": "Vertical tube wall thickness is too large; inner diameter must remain at least 20 mm",

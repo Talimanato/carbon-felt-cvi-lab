@@ -475,3 +475,21 @@ def test_m8_blind_catalog_17_presets_burgio_sohda98_and_bilingual_api():
     )
     assert err_en.status_code == 422
     _assert_no_cjk(err_en.json(), context="m8-laminate-err-en")
+
+    # Conditional initialDensity unlock (<= 1.85 g/cm3 for m8-laminate-crack; <= 0.60 otherwise)
+    cfg_dense_ok = Config(
+        diameter=80.0, height=120.0, layout="single", layers=1, thickness=15.0,
+        initialDensity=1.34, fiberDensity=1.8457,
+        gas="propane", carrier="nitrogen", fraction=100.0, flow=0.10,
+        temperature=1050.0, pressure=5.0, hours=2.0,
+        gridResolution="fast", macroSteps=2,
+        microstructureModel="m8-laminate-crack", kineticsModel="m8-propane-pah",
+    )
+    assert cfg_dense_ok.initialDensity == 1.34
+    err_dense = client.post(
+        "/api/simulate",
+        json={"config": {**cfg_dense_ok.model_dump(), "microstructureModel": "legacy", "kineticsModel": "legacy"}},
+        headers={"Accept-Language": "en"},
+    )
+    assert err_dense.status_code == 422
+    _assert_no_cjk(err_dense.json(), context="m8-laminate-dense-err-en")

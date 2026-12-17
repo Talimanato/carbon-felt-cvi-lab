@@ -84,6 +84,10 @@ export function temperatureBoundsForKinetics(model?: KineticsModel): [number, nu
 export function pressureBoundsForKinetics(model?: KineticsModel): [number, number] {
   return isExtendedTpKinetics(model) ? [0.25, 100] : [1, 100];
 }
+
+export function initialDensityBoundsForMicrostructure(model?: MicrostructureModel): [number, number] {
+  return model === 'm8-laminate-crack' ? [0.1, 1.85] : [0.1, 0.6];
+}
 export type ThermalBoundaryMode = 'legacy' | 'danckwerts-pid';
 export type SubstepConservationMode = 'legacy-frozen' | 'reconcile-outlet' | 'pfr-damped';
 export type TextureDensityModel = 'legacy' | 'zhang2002-h2-ch4';
@@ -1381,7 +1385,9 @@ export function validateConfig(value: unknown): Config {
       ? [minTempC, maxTempC]
       : key === 'pressure'
         ? [minPressKpa, maxPressKpa]
-        : defaultBounds;
+        : key === 'initialDensity'
+          ? initialDensityBoundsForMicrostructure(config.microstructureModel)
+          : defaultBounds;
     const number = config[key as keyof Config];
     if (typeof number !== 'number' || !Number.isFinite(number) || number < bounds[0] || number > bounds[1]) {
       throw new Error(t('validate.paramRange', { key, lo: bounds[0], hi: bounds[1] }));
