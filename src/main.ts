@@ -457,13 +457,19 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
   if (overcoatSel?.value) {
     config.overcoatModel = parseOvercoatModel(overcoatSel.value);
   }
+  const wallTempModeActive = {
+    wallInletTempC: config.axialWallProfileMode === 'preheat-ramp' || config.axialWallProfileMode === 'trapezoid',
+    wallOutletTempC: config.axialWallProfileMode === 'trapezoid',
+  };
   for (const optKey of ['wallInletTempC', 'wallOutletTempC'] as const) {
     const inp = form.elements.namedItem(optKey) as HTMLInputElement | null;
     if (!inp) continue;
+    if (!wallTempModeActive[optKey] || inp.disabled) {
+      config[optKey] = null;
+      continue;
+    }
     const rawStr = inp.value.trim();
     if (!rawStr) {
-      config[optKey] = null;
-    } else if (inp.disabled && !Number.isFinite(inp.valueAsNumber)) {
       config[optKey] = null;
     } else {
       const val = inp.valueAsNumber;
@@ -473,10 +479,11 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
   }
   const ptsArea = form.elements.namedItem('axialWallProfilePtsText') as HTMLTextAreaElement | null;
   if (ptsArea) {
-    const rawPts = ptsArea.value.trim();
-    config.axialWallProfilePts = (config.axialWallProfileMode === 'tabulated' || rawPts.length > 0)
-      ? parseAxialWallProfilePtsText(rawPts)
-      : [];
+    if (config.axialWallProfileMode !== 'tabulated' || ptsArea.disabled) {
+      config.axialWallProfilePts = [];
+    } else {
+      config.axialWallProfilePts = parseAxialWallProfilePtsText(ptsArea.value.trim());
+    }
   }
   config.schedule = readSchedule(element('#process-segments'));
   if (isExtendedTpKinetics(storedConfig.kineticsModel) && !isExtendedTpKinetics(config.kineticsModel) && config.zoneTemperatures.length) {
@@ -1825,11 +1832,14 @@ function onFormChanged(ev?: Event): void {
       }
     } else if (nextAxial === 'tabulated') {
       const ptsArea = form.elements.namedItem('axialWallProfilePtsText') as HTMLTextAreaElement | null;
-      if (ptsArea && !ptsArea.value.trim()) {
-        const tempInput = form.elements.namedItem('temperature') as HTMLInputElement | null;
-        const setTemp = tempInput && Number.isFinite(tempInput.valueAsNumber) ? tempInput.valueAsNumber : storedConfig.temperature;
-        const loTemp = Math.max(20, Math.round(setTemp - 80));
-        ptsArea.value = `0, ${loTemp}\n${Math.round(heightMm / 2)}, ${Math.round(setTemp)}\n${Math.round(heightMm)}, ${loTemp}`;
+      if (ptsArea) {
+        ptsArea.disabled = false;
+        if (!ptsArea.value.trim()) {
+          const tempInput = form.elements.namedItem('temperature') as HTMLInputElement | null;
+          const setTemp = tempInput && Number.isFinite(tempInput.valueAsNumber) ? tempInput.valueAsNumber : storedConfig.temperature;
+          const loTemp = Math.max(20, Math.round(setTemp - 80));
+          ptsArea.value = `0, ${loTemp}\n${Math.round(heightMm / 2)}, ${Math.round(setTemp)}\n${Math.round(heightMm)}, ${loTemp}`;
+        }
       }
     }
   }

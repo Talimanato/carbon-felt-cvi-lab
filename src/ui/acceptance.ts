@@ -457,9 +457,26 @@ const STATIC_WINDOW_ISSUE_KEYS: Record<string, MessageKey> = {
 };
 
 function formatWindowIssueEntry(entry: StructuredWarningEntry, fallback?: string): string {
+  const p = entry.params ?? {};
+  if (entry.code === 'WINDOW_M10_BUOYANCY') {
+    const mode = typeof p.mode === 'string' && p.mode.trim() ? p.mode.trim() : '';
+    return mode
+      ? t('acceptance.window.WINDOW_M10_BUOYANCY_PARAM', { mode })
+      : t('acceptance.window.WINDOW_M10_BUOYANCY');
+  }
+  if (entry.code === 'WINDOW_M10_AXIAL_WALL_PROFILE') {
+    const mode = typeof p.mode === 'string' && p.mode.trim() ? p.mode.trim() : '';
+    const tinNum = p.inletGasTempC == null || p.inletGasTempC === '' ? NaN : Number(p.inletGasTempC);
+    if (mode && Number.isFinite(tinNum)) {
+      return t('acceptance.window.WINDOW_M10_AXIAL_WALL_PROFILE_PARAM', {
+        mode,
+        inletGasTempC: String(Number(tinNum.toPrecision(6))),
+      });
+    }
+    return t('acceptance.window.WINDOW_M10_AXIAL_WALL_PROFILE');
+  }
   const staticKey = STATIC_WINDOW_ISSUE_KEYS[entry.code];
   if (staticKey) return t(staticKey);
-  const p = entry.params ?? {};
   if (entry.code === 'WINDOW_M3_FIBER_ORIENTATION') {
     return t('acceptance.window.WINDOW_M3_FIBER_ORIENTATION', { orientation: String(p.orientation ?? '') });
   }
@@ -1824,7 +1841,9 @@ function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
     || firstActive.outerRateRmseUmH !== undefined
     || firstActive.allRatesRmseUmH !== undefined
   ) {
-    const showBurgioOvercoat = activeRows.some(r => r.outerCombinedUmH != null || r.overcoatMeanUm != null);
+    const showBurgioOvercoat = activeRows.some(
+      r => r.cvi3OuterCombinedUmH != null || r.outerCombinedUmH != null || r.cvi3OvercoatMeanUm != null || r.overcoatMeanUm != null,
+    );
     const headers = [
       t('acceptance.blind.colPreset'),
       t('acceptance.blind.colBurgioRmse'),
@@ -1847,10 +1866,11 @@ function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
           : `${formatFixed(row.innerRateMaeUmH ?? row.innerRateRmseUmH, 3)} / ${formatFixed(row.outerRateMaeUmH ?? row.outerRateRmseUmH, 3)}`;
         const secondMetric = row.allRatesMapePct != null
           ? formatFixed(row.allRatesMapePct, 1)
-          : formatFixed(row.outerCombinedUmH ?? row.cvi3OuterPredUmH, 3);
-        const ratioVal = row.cvi3OuterOverInnerPred ?? row.outerOverInnerRatio;
+          : formatFixed(row.cvi3OuterCombinedUmH ?? row.outerCombinedUmH ?? row.cvi3OuterPredUmH, 3);
+        const ratioVal = row.cvi3OuterCombinedOverInner ?? row.cvi3OuterOverInnerPred ?? row.outerOverInnerRatio;
+        const ocVal = row.cvi3OvercoatMeanUm ?? row.overcoatMeanUm;
         const ocCell = showBurgioOvercoat
-          ? `<td>${row.overcoatMeanUm != null ? formatFixed(row.overcoatMeanUm, 2) : '—'}</td>`
+          ? `<td>${ocVal != null ? formatFixed(ocVal, 2) : '—'}</td>`
           : '';
         return `<tr${failed > 0 ? ' class="audit-warn"' : ''}>
           <th scope="row">${escapeHtml(row.modelPreset)}</th>
@@ -2029,13 +2049,14 @@ function collectBlindCaseRows(presetRows: BlindPresetRunRow[]): NormalizedBlindC
           const expOut = c.expOuterUmH ?? c.outerRateUmH;
           const expRatio = c.expOuterOverInner ?? c.outerOverInner;
           const predOut = c.outerCombinedUmH ?? c.predOuterUmH;
+          const predRatio = c.predOuterCombinedOverInner ?? c.predOuterOverInner;
           const ocExtra = c.overcoatMeanUm != null ? ` [oc ${formatFixed(c.overcoatMeanUm, 2)} µm]` : '';
           out.push({
             preset: row.modelPreset,
             caseId,
             condition: `${formatFixed(c.T_C, 0)} °C · ${c.hours ?? '—'} h · ID=300 mm · 25% CH₄/75% H₂`,
             observed: `${formatFixed(expIn, 2)} / ${formatFixed(expOut, 2)} µm/h${expRatio != null ? ` (${formatFixed(expRatio, 2)}×)` : ''}`,
-            predicted: `${formatFixed(c.predInnerUmH, 3)} / ${formatFixed(predOut, 3)} µm/h${c.predOuterOverInner != null ? ` (${formatFixed(c.predOuterOverInner, 2)}×)` : ''}${ocExtra}`,
+            predicted: `${formatFixed(c.predInnerUmH, 3)} / ${formatFixed(predOut, 3)} µm/h${predRatio != null ? ` (${formatFixed(predRatio, 2)}×)` : ''}${ocExtra}`,
             error: c.relErrorPct != null ? formatPct(c.relErrorPct, 2, true) : (c.outerRelErrPct != null ? formatPct(c.outerRelErrPct, 2, true) : '—'),
             failedSteps: Number(c.failedSteps ?? 0),
             carbonImbalancePct: c.carbonImbalancePct ?? null,

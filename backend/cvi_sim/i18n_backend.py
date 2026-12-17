@@ -1287,6 +1287,21 @@ def _localize_blind_zh(payload: Mapping[str, Any]) -> dict[str, Any]:
                     **r,
                     "skipReason": f"{prefix}「{pid}」({km}) 仅支持丙烷 (C3H8)，已在甲烷数据集上自动跳过。",
                 })
+            elif isinstance(r, Mapping) and r.get("overcoatModel") == "external-crust" and isinstance(r.get("displayCases"), list):
+                loc_cases = []
+                for dc in r["displayCases"]:
+                    if isinstance(dc, Mapping) and isinstance(dc.get("predicted"), str):
+                        pred = (
+                            dc["predicted"]
+                            .replace(" · comb ", " · 合并外速 ")
+                            .replace(", oc ", "，外结壳 ")
+                            .replace(" · oc ", " · 外结壳 ")
+                            .replace(" · B/T ", " · 底/顶结壳 ")
+                        )
+                        loc_cases.append({**dc, "predicted": pred} if pred != dc["predicted"] else dc)
+                    else:
+                        loc_cases.append(dc)
+                res_rows.append({**r, "displayCases": loc_cases})
             else:
                 res_rows.append(r)
         return res_rows

@@ -405,6 +405,76 @@ def test_m10b_gate5_overcoat_first_strip_regeometry_and_2d_3d_flip() -> None:
     assert res_3d_sf["diagnostics"]["overcoat"]["overcoatRemovedG"] > 0.0
     assert abs(float(na_3d_sf["solidInventoryDefectG"])) <= 1.0e-9
 
+    # 5. M10-B P0-1 regression: 3D external-crust + regeometryStrip=True + flip=True must not blow up
+    #    from stale porous high-pressure cells newly converted to GAS (cold-start flow_prev).
+    cfg_3d_regeo = Config(
+        diameter=220.0, height=300.0, layout="single", layers=1, thickness=40.0, gap=20.0,
+        initialDensity=0.58, fiberDensity=1.80, fiberRadiusUm=3.5,
+        route="bottom", gas="methane", carrier="nitrogen", fraction=100.0, flow=6.0,
+        temperature=1220.0, pressure=20.0, hours=60.0,
+        solverMode="3d", gridResolution="fast", macroSteps=4,
+        microstructureModel="ts-bosanquet", kineticsModel="m9-methane-creck-pah",
+        substepConservationMode="reconcile-outlet",
+        speciesConvergenceMode="adaptive", speciesRelaxation=0.7,
+        overcoatModel="external-crust",
+        schedule=[
+            ProcessSegment(hours=40.0, temperature=1220.0, pressure=20.0, flow=6.0, gasFraction=100.0),
+            ProcessSegment(
+                hours=20.0, temperature=1220.0, pressure=20.0, flow=6.0, gasFraction=100.0,
+                stripDepthMm=12.0, regeometryStrip=True, flip=True,
+            ),
+        ],
+    )
+    res_3d_regeo = run_simulation(cfg_3d_regeo)
+    diag_3d_r = res_3d_regeo["diagnostics"]
+    na_3d_r = diag_3d_r["numericalAudit"]
+    assert math.isfinite(float(diag_3d_r["feltMeanTempC"])) and float(diag_3d_r["feltMeanTempC"]) > 800.0
+    assert int((na_3d_r.get("speciesConvergence") or {}).get("failedSteps", 0)) == 0
+    dp_3d_r = float(diag_3d_r["pressureDropPa"])
+    assert math.isfinite(dp_3d_r) and -10.0 <= dp_3d_r < 1.0e5
+    assert float(na_3d_r["carbonImbalancePct"]) <= 5.0e-3
+    assert abs(float(na_3d_r["solidInventoryDefectG"])) < 1.0e-6
+    assert diag_3d_r["overcoat"]["overcoatRemovedG"] > 0.0
+    assert float(diag_3d_r["carbonBalance"][-1]["removedG"]) > 0.0
+
+    # 6. M10-B P2-3 regression: pulse P-CVI stage scales external overcoat flux by pulse_scale
+    #    while preserving machine-precision 5-channel C/H conservation under reconcile-outlet.
+    cfg_pulse_oc = _sealed_coupon_cfg(
+        initialDensity=0.58,
+        temperature=1260.0,
+        pressure=20.0,
+        flow=1.0,
+        microstructureModel="ts-bosanquet",
+        kineticsModel="m9-methane-creck-pah",
+        hours=50.0,
+        macroSteps=4,
+        schedule=[
+            ProcessSegment(hours=30.0, temperature=1260.0, pressure=20.0, flow=1.0, gasFraction=100.0, mode="continuous"),
+            ProcessSegment(
+                hours=20.0, temperature=1260.0, pressure=20.0, flow=1.0, gasFraction=100.0,
+                mode="pulse", pulseCycles=200, pulseLowPressureKpa=2.0, pulseHoldSeconds=12.0,
+            ),
+        ],
+    )
+    cfg_steady_oc = cfg_pulse_oc.model_copy(
+        update={
+            "schedule": [
+                ProcessSegment(hours=30.0, temperature=1260.0, pressure=20.0, flow=1.0, gasFraction=100.0, mode="continuous"),
+                ProcessSegment(hours=20.0, temperature=1260.0, pressure=20.0, flow=1.0, gasFraction=100.0, mode="continuous"),
+            ]
+        }
+    )
+    res_pulse_oc = run_simulation(cfg_pulse_oc)
+    res_steady_oc = run_simulation(cfg_steady_oc)
+    na_po = res_pulse_oc["diagnostics"]["numericalAudit"]
+    assert int((na_po.get("speciesConvergence") or {}).get("failedSteps", 0)) == 0
+    assert float(na_po["carbonImbalancePct"]) <= 1.0e-8
+    if na_po.get("maxHydrogenImbalancePct") is not None:
+        assert float(na_po["maxHydrogenImbalancePct"]) <= 1.0e-6
+    assert abs(float(na_po["solidInventoryDefectG"])) <= 1.0e-9
+    assert res_pulse_oc["diagnostics"]["overcoat"]["overcoatMassG"] > 0.0
+    assert res_pulse_oc["diagnostics"]["overcoat"]["overcoatMassG"] != res_steady_oc["diagnostics"]["overcoat"]["overcoatMassG"]
+
 
 def test_m10b_gate6_blind_physics_burgio_park_sohda_and_presets_i18n() -> None:
     # 1. Verify 26 total presets (3 new M10 presets appended, existing 23 untouched)
@@ -472,6 +542,17 @@ def test_m10b_gate6_blind_physics_burgio_park_sohda_and_presets_i18n() -> None:
     assert park_by_id["No.3"]["bottomOvercoatUm"] == 0.0
     assert park_by_id["No.4"]["bottomOvercoatUm"] == 0.0
     assert park_by_id["No.5"]["bottomOvercoatUm"] > park_by_id["No.6"]["bottomOvercoatUm"] > 0.0
+    # M10-B P2-1: per-case displayCases carry additive overcoat text in EN (0 CJK) and ZH
+    park_dc_no6 = next(dc for dc in park_row["displayCases"] if dc["caseId"] == "No.6")
+    assert "B/T " in park_dc_no6["predicted"]
+    _assert_no_cjk(park_row["displayCases"], context="m10b-park-displayCases-en")
+    bl_park_zh = localize_response_payload(bl_park, "zh-CN")
+    park_dc_no6_zh = next(
+        dc for dc in bl_park_zh["results"]["park1994-krict-propane"]["results"][0]["displayCases"]
+        if dc["caseId"] == "No.6"
+    )
+    assert "底/顶结壳 " in park_dc_no6_zh["predicted"]
+    assert "B/T " in park_dc_no6["predicted"]  # Copy-on-Write: EN unmutated
 
     # 4. Sohda 1997 3B 1400 C choking via run_blind_validation (standard): rho(1400 C) < 1.05 & positive overcoat
     bl_sohda = run_blind_validation(
@@ -484,6 +565,9 @@ def test_m10b_gate6_blind_physics_burgio_park_sohda_and_presets_i18n() -> None:
     assert sohda_row["overcoatModel"] == "external-crust"
     assert sohda_row["felt1400CPredGcm3"] < 1.05, f"Expected Sohda 1400 C choking < 1.05, got {sohda_row['felt1400CPredGcm3']}"
     assert sohda_row["felt1400OvercoatUm"] > 50.0
+    sohda_dc_1400 = next(dc for dc in sohda_row["displayCases"] if dc["caseId"] == "Felt-1400C-15h")
+    assert "· oc " in sohda_dc_1400["predicted"]
+    _assert_no_cjk(sohda_row["displayCases"], context="m10b-sohda-displayCases-en")
 
     # 5. Burgio blind runner additive reporting & M9 non-regression (off has NO overcoat keys)
     bl_burgio = run_blind_validation(
@@ -497,6 +581,12 @@ def test_m10b_gate6_blind_physics_burgio_park_sohda_and_presets_i18n() -> None:
     assert b_rows["m10-methane-creck-pah-wall-overcoat"]["overcoatModel"] == "external-crust"
     assert b_rows["m10-methane-creck-pah-wall-overcoat"]["cvi3OuterCombinedUmH"] > b_rows["m10-methane-creck-pah-wall-overcoat"]["cvi3OuterPredUmH"]
     assert b_rows["m10-laminate-propane-2tier-pah-overcoat"]["skipped"] is True
+    # M10-B P2-1: Burgio displayCases include combined rate + overcoat ONLY on M10 preset, pre-M10 untouched
+    m9_cvi3_dc = next(dc for dc in b_rows["m9-methane-creck-pah-wall"]["displayCases"] if dc["caseId"] == "CVI3")
+    m10_cvi3_dc = next(dc for dc in b_rows["m10-methane-creck-pah-wall-overcoat"]["displayCases"] if dc["caseId"] == "CVI3")
+    assert "comb " not in m9_cvi3_dc["predicted"] and "oc " not in m9_cvi3_dc["predicted"]
+    assert "comb " in m10_cvi3_dc["predicted"] and "oc " in m10_cvi3_dc["predicted"]
+    _assert_no_cjk(m10_cvi3_dc, context="m10b-burgio-displayCases-en")
 
     # 6. FastAPI bilingual EN (0 CJK) + ZH Copy-on-Write checks
     client = TestClient(app)
@@ -522,6 +612,15 @@ def test_m10b_gate6_blind_physics_burgio_park_sohda_and_presets_i18n() -> None:
     assert CJK_RE.search(skip_zh["skipReason"]) is not None
     # Original EN dict must not be mutated
     assert CJK_RE.search(b_rows["m10-laminate-propane-2tier-pah-overcoat"]["skipReason"]) is None
+    m10_cvi3_dc_zh = next(
+        dc for dc in next(
+            r for r in bl_burgio_zh["results"]["burgio2014-enea-pilot-methane"]["results"]
+            if r["modelPreset"] == "m10-methane-creck-pah-wall-overcoat"
+        )["displayCases"]
+        if dc["caseId"] == "CVI3"
+    )
+    assert "合并外速 " in m10_cvi3_dc_zh["predicted"] and "外结壳 " in m10_cvi3_dc_zh["predicted"]
+    assert "comb " in m10_cvi3_dc["predicted"]  # Copy-on-Write: EN unmutated
 
     sim_en = client.post(
         "/api/simulate",

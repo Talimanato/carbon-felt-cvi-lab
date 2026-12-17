@@ -4604,6 +4604,29 @@ test('M10 validationTable trial exclusion (BENCHMARK_INTERP_M10_TRIAL), transfer
   assert.ok(winZh[1].includes('轴向'));
   assert.ok(winZh[2].includes('外表面结壳'));
 
+  // Parameterized client re-localization of WINDOW_M10_BUOYANCY & WINDOW_M10_AXIAL_WALL_PROFILE
+  const winEntriesPayload = {
+    quantitativeStatus: 'uncalibrated-nominal-model' as const,
+    kineticScale: 1,
+    accuracyStatement: '',
+    windowIssueEntries: [
+      { code: 'WINDOW_M10_BUOYANCY', params: { mode: 'variable-density' } },
+      { code: 'WINDOW_M10_AXIAL_WALL_PROFILE', params: { mode: 'trapezoid', inletGasTempC: 120 } },
+    ],
+    requiredForPaperReproduction: [],
+  };
+  const winEntriesEn = withLocale('en', () => formatValidationIssues(winEntriesPayload));
+  assert.equal(winEntriesEn.length, 2);
+  for (const msg of winEntriesEn) {
+    assert.equal(/[\u4e00-\u9fff]/.test(msg), false, `EN parameterized M10 warning must have 0 CJK: ${msg}`);
+  }
+  assert.ok(winEntriesEn[0].includes('variable-density'));
+  assert.ok(winEntriesEn[1].includes('trapezoid') && winEntriesEn[1].includes('120 °C'));
+
+  const winEntriesZh = withLocale('zh-CN', () => formatValidationIssues(winEntriesPayload));
+  assert.ok(winEntriesZh[0].includes('热浮力') && winEntriesZh[0].includes('variable-density'));
+  assert.ok(winEntriesZh[1].includes('trapezoid') && winEntriesZh[1].includes('120 °C'));
+
   // SOLVER_BUOYANCY_HIGH_RA_UNSTEADY with and without params
   const warnEnStatic = withLocale('en', () => formatSolverWarnings({
     solverWarningCodes: ['SOLVER_BUOYANCY_HIGH_RA_UNSTEADY'],
@@ -4929,14 +4952,23 @@ test('M10 8-dataset / 26-preset blind UI registers all 26 presets (3 new M10 ove
           {
             modelPreset: 'm10-methane-creck-pah-wall-overcoat',
             overcoatModel: 'external-crust',
-            allRatesRmseUmH: 0.142,
-            outerCombinedUmH: 0.569,
-            overcoatMeanUm: 19.53,
-            cvi3OuterOverInnerPred: 8.47,
+            innerRateMaeUmH: 0.015,
+            outerRateMaeUmH: 0.254,
+            cvi3OuterPredUmH: 0.179,
+            cvi3OuterOverInnerPred: 2.67,
+            cvi3OuterCombinedUmH: 0.569,
+            cvi3OvercoatMeanUm: 19.53,
+            cvi3OuterCombinedOverInner: 8.47,
             failedSteps: 0,
             elapsedSec: 3.1,
             cases: [
-              { caseId: 'CVI3', T_C: 1300, hours: 50, expInnerUmH: 0.02, expOuterUmH: 0.70, expOuterOverInner: 35.0, predInnerUmH: 0.067, outerCombinedUmH: 0.569, overcoatMeanUm: 19.53, predOuterOverInner: 8.47, failedSteps: 0, carbonImbalancePct: 1e-11 },
+              {
+                caseId: 'CVI3', T_C: 1300, hours: 50,
+                expInnerUmH: 0.02, expOuterUmH: 0.70, expOuterOverInner: 35.0,
+                predInnerUmH: 0.067, predOuterUmH: 0.179, predOuterOverInner: 2.67,
+                outerCombinedUmH: 0.569, overcoatMeanUm: 19.53, predOuterCombinedOverInner: 8.47,
+                failedSteps: 0, carbonImbalancePct: 1e-11,
+              },
             ],
           },
           { modelPreset: 'm10-dual-scale-propane-2tier-pah-wall-overcoat', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
@@ -5009,7 +5041,8 @@ test('M10 8-dataset / 26-preset blind UI registers all 26 presets (3 new M10 ove
   for (const p of m10Presets) {
     assert.ok(blindEn.includes(`<th scope="row">${p.id}</th>`), `Single-line preset cell missing for ${p.id}`);
   }
-  assert.ok(blindEn.includes('Overcoat (µm)') && blindEn.includes('19.53') && blindEn.includes('8.47×'));
+  assert.ok(blindEn.includes('Overcoat (µm)') && blindEn.includes('0.569') && blindEn.includes('19.53') && blindEn.includes('8.47×'));
+  assert.ok(!blindEn.includes('2.67×'), 'Burgio combined overcoat rows must use combined O/I ratio rather than contradictory internal O/I');
   assert.ok(blindEn.includes('B/T 2.35/0.88 µm') && blindEn.includes('0.9411') && blindEn.includes('125.5'));
   assert.match(blindEn, /Skipped — Methane-only M10 overcoat preset \(propane dataset\)/);
   assert.match(blindEn, /Skipped — Propane-only M10 overcoat preset \(methane dataset\)/);
@@ -5140,7 +5173,7 @@ test('M10 offline refusal guards (client.offline.m10), hydrateBackendSimulation 
         meanOvercoatThicknessUm: 12.5,
         maxOvercoatThicknessUm: 48.2,
         carbonBalance: [
-          { timeHours: 10, inletRateGps: 0.1, outletRateGps: 0.08, depositionRateGps: 0.02, inletG: 100, outletG: 86.6, depositedG: 10.0, overcoatG: 3.4, imbalanceG: 1e-12 },
+          { timeHours: 10, inletRateGps: 0.1, outletRateGps: 0.08, depositionRateGps: 0.02, inletG: 100, outletG: 86.6, depositedG: 10.0, overcoatG: 3.4, overcoatRateGps: 0.001, overcoatDepositionPct: 3.2, overcoatRemovedG: 0.0, imbalanceG: 1e-12 },
         ],
       },
       provenance: {
@@ -5159,6 +5192,8 @@ test('M10 offline refusal guards (client.offline.m10), hydrateBackendSimulation 
     assert.equal(hydrated.diagnostics?.axialWallProfile?.mode, 'tabulated');
     assert.equal(hydrated.diagnostics?.overcoat?.meanThicknessUm, 12.5);
     assert.equal(hydrated.diagnostics?.carbonBalance?.[0]?.overcoatG, 3.4);
+    assert.equal(hydrated.diagnostics?.carbonBalance?.[0]?.overcoatRateGps, 0.001);
+    assert.equal(hydrated.diagnostics?.carbonBalance?.[0]?.overcoatRemovedG, 0.0);
     assert.equal(hydrated.frames[0]?.overcoatMeanUm, 12.5);
     assert.equal(hydrated.frames[0]?.overcoatMaxUm, 48.2);
     assert.equal(hydrated.frames[0]?.overcoatMassG, 3.4);
@@ -5185,6 +5220,8 @@ test('M10 offline refusal guards (client.offline.m10), hydrateBackendSimulation 
   assert.ok(main.includes('parseAxialWallProfileMode('));
   assert.ok(main.includes('parseOvercoatModel('));
   assert.ok(main.includes('parseAxialWallProfilePtsText('));
+  assert.ok(main.includes("config.axialWallProfileMode !== 'tabulated' || ptsArea.disabled"));
+  assert.ok(main.includes('!wallTempModeActive[optKey] || inp.disabled'));
   assert.ok(studies.includes('id="matrix-buoyancy-mode"'));
   assert.ok(studies.includes('id="matrix-overcoat-model"'));
   assert.ok(studies.includes('hasOvercoatCarbon'));

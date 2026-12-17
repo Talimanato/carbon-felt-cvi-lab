@@ -648,7 +648,9 @@ export interface CarbonBalance {
   ch4CarbonFluxMolS?: number;
   hydrogenImbalancePct?: number | null;
   overcoatG?: number;
+  overcoatRateGps?: number;
   overcoatDepositionPct?: number;
+  overcoatRemovedG?: number;
 }
 
 export interface SimulationDiagnostics {
@@ -1148,6 +1150,9 @@ export interface BlindPresetRunRow {
   maxOutletLightPahPpm?: number | null;
   maxOutletPahPpm?: number | null;
   maxHydrogenImbalancePct?: number | null;
+  cvi3OuterCombinedUmH?: number | null;
+  cvi3OvercoatMeanUm?: number | null;
+  cvi3OuterCombinedOverInner?: number | null;
   outerCombinedUmH?: number | null;
   overcoatMeanUm?: number | null;
   sealedExternalAreaFractionPct?: number | null;

@@ -16,6 +16,7 @@ from .p0_physics import multi_param_regularized_calibration
 from .geometry import build_3d_grid, build_axisymmetric_grid, is_axisymmetric_case
 from .materials import EPS_CLOSED
 from .runtime import SimulationCancelledError
+from .solver_thermal import uses_m10_3d_bare_wall_heating
 
 CalibrationMetric = Literal["massGainG", "relativeMassGainPct", "meanDensity"]
 SimRunner = Callable[[Config, Optional[list[ArrangementObject]], Optional[threading.Event]], dict[str, Any]]
@@ -536,6 +537,7 @@ def simulation_validation_metadata(
         and config.heatingMode == "resistance"
         and arrangement is not None
         and not any(item.role == "heater" for item in arrangement)
+        and not uses_m10_3d_bare_wall_heating(config)
     ):
         _add_issue("WINDOW_3D_RESISTANCE_NO_HEATER", '三维电阻加热自定义装配缺少 role="heater" 加热体，温场未达到工艺设定温度。')
     if window_issues:

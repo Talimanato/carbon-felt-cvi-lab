@@ -74,7 +74,13 @@ from .solver_species import (
     solve_species_2d,
     solve_species_3d,
 )
-from .solver_thermal import ThermalResult, build_axial_wall_temperature_k, solve_thermal_2d, solve_thermal_3d
+from .solver_thermal import (
+    ThermalResult,
+    build_axial_wall_temperature_k,
+    solve_thermal_2d,
+    solve_thermal_3d,
+    uses_m10_3d_bare_wall_heating,
+)
 from .m10_overcoat import (
     OvercoatInterface,
     build_gas_porous_choke_scales,
@@ -689,6 +695,7 @@ def run_simulation(
         and config.heatingMode == "resistance"
         and arrangement is not None
         and not any(item.role == "heater" for item in objects)
+        and not uses_m10_3d_bare_wall_heating(config)
     ):
         _add_solver_warning(
             "SOLVER_3D_RESISTANCE_NO_HEATER",
@@ -1119,6 +1126,7 @@ def run_simulation(
     cumulative_overcoat_g = 0.0
     cumulative_overcoat_removed_g = 0.0
     last_buoyancy_diag: Optional[dict[str, Any]] = None
+    last_active_config: Config = config
     u_mix_r: Optional[np.ndarray] = None
     u_mix_x: Optional[np.ndarray] = None
     u_mix_y: Optional[np.ndarray] = None
@@ -1194,6 +1202,8 @@ def run_simulation(
                                     if use_rz
                                     else build_overcoat_interface_3d(grid, is_cylindrical=is_cyl_3d)
                                 )
+                                flow_prev = None
+                                u_mix_r = u_mix_x = u_mix_y = u_mix_z = None
                             else:
                                 removed_g = float(stripped["removedCarbonG"])
                             cumulative_removed_g += removed_g
@@ -1269,6 +1279,7 @@ def run_simulation(
                 sub_oc_max.append(oc_x)
                 sub_oc_mass.append(oc_g)
         active = stage.config
+        last_active_config = active
         p_pa = active.pressure * 1000.0
         dt_macro_s = (stage.end - stage.start) * 3600.0
         gas_props = mixture_gas_properties(T_k, p_pa, active.gas, active.carrier, active.fraction)
@@ -1593,6 +1604,7 @@ def run_simulation(
                 n_dot = np.zeros_like(T_k, dtype=np.float64)
                 stefan_omega = 0.7
                 stefan_b_kw = {"buoyancy_mode": active.buoyancyMode} if active.buoyancyMode != "legacy" else {}
+                stefan_updated_flow = False
                 for p_idx in range(4):
                     _check_cancel()
                     n_dot_new = compute_net_molar_source(
@@ -1617,6 +1629,7 @@ def run_simulation(
                             molar_source_mol_m3_s=n_dot,
                             **stefan_b_kw,
                         )
+                        stefan_updated_flow = True
                         spec_res = solve_species_2d(
                             active, grid, gas_props, micro, T_k, flow_prev.ur_face, flow_prev.uy_face, em_res.j_mag,
                             picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
@@ -1636,6 +1649,7 @@ def run_simulation(
                             molar_source_mol_m3_s=n_dot,
                             **stefan_b_kw,
                         )
+                        stefan_updated_flow = True
                         spec_res = solve_species_3d(
                             active, grid, gas_props, micro, T_k,
                             flow_prev.ux_face, flow_prev.uy_face, flow_prev.uz_face, em_res.j_mag,
@@ -1644,6 +1658,13 @@ def run_simulation(
                             sv_ext=sv_ext_step,
                             choke_scales=choke_scales_step,
                         )
+                if stefan_updated_flow and active.buoyancyMode != "legacy":
+                    last_buoyancy_diag = compute_buoyancy_diagnostics(
+                        active, grid, gas_props, T_k, flow_prev,
+                        buoyancy_mode=active.buoyancyMode,
+                        outer_iters=outer_done,
+                        outer_converged=outer_conv,
+                    )
             step_expansion_ratios.append(float(flow_prev.expansion_ratio))
             step_peak_soot_areas.append(float(spec_res.peak_soot_area_m_inv))
             if is_dual and spec_res.eta_tow is not None:
@@ -1922,6 +1943,8 @@ def run_simulation(
         if use_overcoat and overcoat_iface is not None and overcoat_iface.host_flat.size > 0 and spec_res.r_wall_flux_m2 is not None:
             dep_rho_arr_oc = np.broadcast_to(deposit_density, shape)
             j_face_mol_m2_s: Optional[np.ndarray] = spec_res.r_wall_flux_m2.ravel()[overcoat_iface.host_flat]
+            if pulse_scale != 1.0:
+                j_face_mol_m2_s = j_face_mol_m2_s * pulse_scale
             rho_face_pyc: Optional[np.ndarray] = dep_rho_arr_oc.ravel()[overcoat_iface.host_flat]
             p_coords_oc = np.unravel_index(overcoat_iface.porous_flat, shape)
             f_key_oc: Optional[tuple[Any, ...]] = (overcoat_iface.face_dir, *p_coords_oc)
@@ -2688,15 +2711,15 @@ def run_simulation(
         )
     if config.buoyancyMode != "legacy" and last_buoyancy_diag is not None:
         diagnostics_payload["buoyancy"] = last_buoyancy_diag
-    if config.axialWallProfileMode != "off" or abs(config.inletGasTempC - 26.85) > 1.0e-6:
-        t_wall_prof_k = build_axial_wall_temperature_k(config, grid.y_centers, grid.height)
+    if last_active_config.axialWallProfileMode != "off" or abs(last_active_config.inletGasTempC - 26.85) > 1.0e-6:
+        t_wall_prof_k = build_axial_wall_temperature_k(last_active_config, grid.y_centers, grid.height)
         diagnostics_payload["axialWallProfile"] = {
-            "mode": config.axialWallProfileMode,
-            "inletGasTempC": round(float(config.inletGasTempC), 3),
+            "mode": last_active_config.axialWallProfileMode,
+            "inletGasTempC": round(float(last_active_config.inletGasTempC), 3),
             "wallTempMinC": round(float(np.min(t_wall_prof_k) - 273.15), 2),
             "wallTempMaxC": round(float(np.max(t_wall_prof_k) - 273.15), 2),
-            "inletPreheatLengthMm": round(float(config.inletPreheatLengthMm), 2),
-            "outletCooldownLengthMm": round(float(config.outletCooldownLengthMm), 2),
+            "inletPreheatLengthMm": round(float(last_active_config.inletPreheatLengthMm), 2),
+            "outletCooldownLengthMm": round(float(last_active_config.outletCooldownLengthMm), 2),
         }
     if overcoat_summary is not None:
         diagnostics_payload["overcoat"] = overcoat_summary

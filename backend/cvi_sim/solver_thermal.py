@@ -79,6 +79,13 @@ def _uses_m10_thermal_profile(config: Config) -> bool:
     return config.axialWallProfileMode != "off" or abs(config.inletGasTempC - 26.85) > 1.0e-6
 
 
+def uses_m10_3d_bare_wall_heating(config: Config) -> bool:
+    """Return True when M10-A 3D bare-wall cylindrical heating applies if no HEATER cells exist."""
+    return config.heatingMode == "resistance" and (
+        _uses_m10_thermal_profile(config) or config.buoyancyMode != "legacy"
+    )
+
+
 def build_axial_wall_temperature_k(
     config: Config,
     y_centers_m: np.ndarray,
@@ -471,7 +478,7 @@ def _solve_thermal_3d_danckwerts_pid(
     idx = np.arange(n_tot, dtype=np.int32).reshape(nz, ny, nx)
 
     use_m10_thermal = _uses_m10_thermal_profile(config)
-    use_m10_bare_wall = use_m10_thermal or (config.buoyancyMode != "legacy")
+    use_m10_bare_wall = uses_m10_3d_bare_wall_heating(config)
     use_danckwerts = config.thermalBoundaryMode != "legacy"
 
     t_set_k = config.temperature + 273.15
@@ -780,7 +787,11 @@ def solve_thermal_3d(
     arrangement: Optional[list[ArrangementObject]] = None,
 ) -> ThermalResult:
     """3D implicit FVM energy solver with Rosseland or surface exchange in the cavity."""
-    if config.thermalBoundaryMode != "legacy" or _uses_m10_thermal_profile(config):
+    if (
+        config.thermalBoundaryMode != "legacy"
+        or _uses_m10_thermal_profile(config)
+        or (uses_m10_3d_bare_wall_heating(config) and not np.any(grid.region == HEATER))
+    ):
         return _solve_thermal_3d_danckwerts_pid(
             config,
             grid,

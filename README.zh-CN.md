@@ -85,7 +85,7 @@ npm run build:offline         # 生成内嵌 WebWorker 3D 工作台的 dist-offl
 | **2.5D/3D 未浸渍编织/针刺纤维束预制体** | `microstructureModel="m7-dual-scale-tow"`（X 射线 CMT 锚定束内微孔 + 束间大孔） | 可解析 `12–24 µm` 束间涂层与束内堵孔；无规随机碳毡建议仍用 `ts-bosanquet` |
 | **一次炭化碳布/树脂炭层合体（$\varepsilon_0 \approx 12\text{–}35\%$）** | `microstructureModel="m8-laminate-crack"`（微裂纹等效缝宽 $H_{c0}=11.46\text{ }\mu\text{m}$、`8%` 闭孔阈值、各向异性渗透） | 仅限一次炭化树脂/沥青炭碳布层合体；**严禁**用于原始碳毡、泡沫或未浸渍 2.5D 纤维束（$\varepsilon_0 > 45\%$ 自动告警） |
 | **封孔后表层结壳与去积碳** | `overcoatModel="external-crust"`（建议配合 M9 动力学与 `substepConservationMode="reconcile-outlet"`） | 气相侧追踪外部热解碳结壳（`W1` 单位分解 + 界面封孔扼流），严格五通道 C/H 守恒并支持先去壳后切削 `surfaceStrip` / `flip` |
-| **工业炉浮升羽流与轴向预热** | `buoyancyMode="variable-density"`（或 `"boussinesq"` / `"off"`）、`axialWallProfileMode`（`"preheat-ramp"` / `"trapezoid"` / `"tabulated"`）、`inletGasTempC` | 解析工业炉顺流/逆流热浮升回流（$Gr \sim 10^6\text{–}10^8$）与显式预热/热电偶轴向壁温（三维建议配 `radiationMode="3d-surface"`）；默认 `"legacy"` / `"off"` 逐位不变 |
+| **工业炉浮升羽流与轴向预热** | `buoyancyMode="variable-density"`（或 `"boussinesq"` / `"off"`）、`axialWallProfileMode`（`"preheat-ramp"` / `"trapezoid"` / `"tabulated"`）、`inletGasTempC` | 解析工业炉顺流/逆流热浮升回流（$Gr \sim 10^6\text{–}10^8$）与显式预热/热电偶轴向壁温（三维建议配 `radiationMode="surface"`）；默认 `"legacy"` / `"off"` 逐位不变 |
 | **多件三维炉膛与长周期工艺** | `thermalBoundaryMode="danckwerts-pid"`、`substepConservationMode="reconcile-outlet"`（或 `"pfr-damped"`） | 消除三维入口冷壁辐射汇与子步碳漂移；另有试验性 `molarExpansionFlow`（耗时约增 3.5×） |
 
 ## 定量可信度与诚实边界

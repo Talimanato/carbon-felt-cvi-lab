@@ -34,7 +34,7 @@ import pytest
 
 from backend.app import app
 from backend.cvi_sim.benchmarks import BenchmarkRunRequest, run_quantitative_benchmarks
-from backend.cvi_sim.config import ArrangementObject, Config
+from backend.cvi_sim.config import ArrangementObject, Config, ProcessSegment
 from backend.cvi_sim.geometry import GAS, POROUS, build_3d_grid, build_axisymmetric_grid
 from backend.cvi_sim.i18n_backend import (
     _format_solver_warning_en,
@@ -575,6 +575,73 @@ def test_m10a_gate6_axial_wall_profiles_sohda_tabulated_and_3d_bare_wall() -> No
     assert res_3d_bare["diagnostics"]["axialWallProfile"]["mode"] == "trapezoid"
     assert res_3d_bare["diagnostics"]["buoyancy"]["mode"] == "variable-density"
     assert int((res_3d_bare["diagnostics"]["numericalAudit"].get("speciesConvergence") or {}).get("failedSteps", 0)) == 0
+    assert "SOLVER_3D_RESISTANCE_NO_HEATER" not in (res_3d_bare.get("solverWarningCodes") or [])
+    assert "WINDOW_3D_RESISTANCE_NO_HEATER" not in (res_3d_bare["validation"].get("windowIssueCodes") or [])
+
+    # M10-A P1-1/P1-2 regression: 3D bare cylinder with thermalBoundaryMode="legacy",
+    # axialWallProfileMode="off", buoyancyMode="variable-density" must heat via bare_wall_heated
+    # and emit neither SOLVER_3D_RESISTANCE_NO_HEATER nor WINDOW_3D_RESISTANCE_NO_HEATER.
+    cfg_3d_bare_legacy_tb = Config(
+        diameter=150.0,
+        height=200.0,
+        layout="single",
+        layers=1,
+        thickness=15.0,
+        gap=5.0,
+        route="bottom",
+        gas="methane",
+        carrier="nitrogen",
+        fraction=50.0,
+        flow=0.5,
+        temperature=1050.0,
+        pressure=15.0,
+        hours=5.0,
+        solverMode="3d",
+        gridResolution="fast",
+        macroSteps=2,
+        thermalBoundaryMode="legacy",
+        axialWallProfileMode="off",
+        buoyancyMode="variable-density",
+        substepConservationMode="reconcile-outlet",
+        speciesConvergenceMode="adaptive",
+        speciesRelaxation=0.7,
+    )
+    res_3d_bare_leg = run_simulation(cfg_3d_bare_legacy_tb, bare_felt)
+    assert res_3d_bare_leg["diagnostics"]["feltMeanTempC"] > 800.0
+    assert int((res_3d_bare_leg["diagnostics"]["numericalAudit"].get("speciesConvergence") or {}).get("failedSteps", 0)) == 0
+    assert "SOLVER_3D_RESISTANCE_NO_HEATER" not in (res_3d_bare_leg.get("solverWarningCodes") or [])
+    assert "WINDOW_3D_RESISTANCE_NO_HEATER" not in (res_3d_bare_leg["validation"].get("windowIssueCodes") or [])
+
+    # M10-A P2-2 regression: multi-stage schedule 1050 -> 1150 C reports final segment wallTempMaxC=1150.0
+    cfg_sched_awp = Config(
+        diameter=150.0,
+        height=220.0,
+        layout="single",
+        layers=1,
+        thickness=15.0,
+        gap=5.0,
+        route="bottom",
+        gas="methane",
+        carrier="nitrogen",
+        fraction=50.0,
+        flow=0.5,
+        temperature=1050.0,
+        pressure=15.0,
+        hours=10.0,
+        solverMode="axisymmetric",
+        gridResolution="fast",
+        macroSteps=2,
+        thermalBoundaryMode="danckwerts-pid",
+        axialWallProfileMode="preheat-ramp",
+        inletPreheatLengthMm=40.0,
+        wallInletTempC=400.0,
+        schedule=[
+            ProcessSegment(hours=5.0, temperature=1050.0, pressure=15.0, flow=0.5, gasFraction=50.0),
+            ProcessSegment(hours=5.0, temperature=1150.0, pressure=15.0, flow=0.5, gasFraction=50.0),
+        ],
+    )
+    res_sched_awp = run_simulation(cfg_sched_awp)
+    assert res_sched_awp["diagnostics"]["axialWallProfile"]["wallTempMaxC"] == pytest.approx(1150.0, abs=1.0)
 
 
 def test_m10a_gate7_stefan_molar_expansion_with_buoyancy() -> None:

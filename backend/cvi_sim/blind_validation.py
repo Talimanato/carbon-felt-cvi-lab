@@ -2174,12 +2174,15 @@ def _eval_park1994(
                 if rel_drho is not None
                 else f"{rho_pred - r['bulkDensityExp']:+.4f} g/cm³"
             )
+            pred_txt = f"{rho_pred:.4f} g/cm³ (ΔSC {pred_surf_core:+.3f})"
+            if overcoat_mode == "external-crust":
+                pred_txt += f" · B/T {park_row['bottomOvercoatUm']:.2f}/{park_row['topOvercoatUm']:.2f} µm"
             display_cases.append({
                 "caseId": r["id"],
                 "condition": f"{r['T_C']:.0f} °C, {r['c3h8Pct']:.0f}% C3H8, {r['flowSccm']:.0f} sccm, {r['P_torr']:.0f} Torr",
                 "metricLabel": "Bulk density / Δρ_S-C",
                 "observed": f"{r['bulkDensityExp']:.2f} g/cm³ (ΔSC {exp_surf_core:+.3f})",
-                "predicted": f"{rho_pred:.4f} g/cm³ (ΔSC {pred_surf_core:+.3f})",
+                "predicted": pred_txt,
                 "error": err_txt,
                 "failedSteps": failed_steps,
                 "carbonImbalancePct": c_imb,
@@ -2620,12 +2623,15 @@ def _eval_sohda1997(
                 felt_entry["overcoatMeanUm"] = round(float(oc.get("meanThicknessUm") or 0.0), 4)
                 felt_entry["sealedExternalAreaFractionPct"] = round(float(oc.get("sealedExternalAreaFractionPct") or 0.0), 2)
             felt_rows.append(felt_entry)
+            pred_txt = f"{rho_pred:.4f} g/cm³"
+            if overcoat_mode == "external-crust":
+                pred_txt += f" · oc {felt_entry['overcoatMeanUm']:.2f} µm"
             display_cases.append({
                 "caseId": c["id"],
                 "condition": f"{t_c:.0f} °C, 20 Torr, 0.27 SLM CH4, {hrs:.0f} h{' (OOW)' if c['outOfWindow'] else ''}",
                 "metricLabel": "Rayon felt density",
                 "observed": f"{c['rhoExpGcm3']:.3f} g/cm³",
-                "predicted": f"{rho_pred:.4f} g/cm³",
+                "predicted": pred_txt,
                 "error": f"{rel_err:+.1f}% Δρ",
                 "sootCarbonLossPct": soot_pct,
                 "wallDepositionPct": wall_pct,
@@ -2868,12 +2874,19 @@ def _eval_burgio2014(
                 burgio_case["sealedExternalAreaFractionPct"] = round(oc_sealed_pct, 2)
                 burgio_case["predOuterCombinedOverInner"] = outer_comb_ratio
             case_rows.append(burgio_case)
+            pred_txt = f"{r_in:.4f} / {r_out:.4f} µm/h ({pred_ratio:.2f}x)"
+            if overcoat_mode == "external-crust":
+                pred_txt += (
+                    f" · comb {burgio_case['outerCombinedUmH']:.4f} µm/h"
+                    f" ({burgio_case['predOuterCombinedOverInner']:.2f}x,"
+                    f" oc {burgio_case['overcoatMeanUm']:.2f} µm)"
+                )
             display_cases.append({
                 "caseId": r["id"],
                 "condition": f"{t_c:.0f} °C, 1.8 kPa, 25% CH4/75% H2, 3.2 SLM, {hrs:.0f} h (ID 300 mm)",
                 "metricLabel": "Inner / Outer PyC rate",
                 "observed": f"{exp_in:.2f} / {exp_out:.2f} µm/h ({r['outerOverInner']:.1f}x)",
-                "predicted": f"{r_in:.4f} / {r_out:.4f} µm/h ({pred_ratio:.2f}x)",
+                "predicted": pred_txt,
                 "error": f"{r_in - exp_in:+.3f} / {r_out - exp_out:+.3f} µm/h",
                 "failedSteps": failed_steps,
                 "carbonImbalancePct": c_imb,
