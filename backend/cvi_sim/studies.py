@@ -12,7 +12,7 @@ from scipy.optimize import brentq
 from scipy.stats import qmc, spearmanr
 
 from .acceptance import TIME_CHANGE_LIMIT_PCT
-from .config import HIGH_T_METHANE_KINETICS_MODELS, Config, SimulationRequest
+from .config import EXTENDED_TP_KINETICS_MODELS, Config, SimulationRequest
 from .runtime import SimulationCancelledError, SimulationRuntime
 from .solver_coupled import run_simulation
 
@@ -160,7 +160,7 @@ class UncertaintyRequest(SimulationRequest):
             raise ValueError("两尺度求解不支持双孔径采样")
         for key, interval in self.bounds.items():
             minimum, maximum = INPUT_BOUNDS[key]
-            if self.config.kineticsModel in HIGH_T_METHANE_KINETICS_MODELS:
+            if self.config.kineticsModel in EXTENDED_TP_KINETICS_MODELS:
                 if key == "temperature":
                     maximum = 1450.0
                 elif key == "pressure":

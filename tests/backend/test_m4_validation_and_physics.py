@@ -710,6 +710,8 @@ def test_blind_catalog_metadata_integrity_and_zero_overlap():
         "vignoles2012-lcts-propane",
         "park1994-krict-propane",
         "sohda1997-tanso-methane",
+        "burgio2014-enea-pilot-methane",
+        "sohda1998-tanso-part2-gap-flow",
     }
 
     required_fields = (
@@ -745,7 +747,7 @@ def test_blind_validation_api_and_fast_smoke():
     cat_json = cat_resp.json()
     assert cat_json["split"] == "blind"
     assert cat_json["scorecard"] is None
-    assert len(cat_json["datasets"]) == len(BLIND_DATASETS) == 6
+    assert len(cat_json["datasets"]) == len(BLIND_DATASETS) == 8
 
     # Reject unknown dataset / preset cleanly with HTTP 400
     bad_ds = client.post("/api/validation/blind", json={"datasetIds": ["nonexistent"], "grid": "fast"})

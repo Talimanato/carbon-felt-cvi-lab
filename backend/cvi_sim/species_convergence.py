@@ -36,6 +36,7 @@ FAILURE_STOP_REASONS: frozenset[str] = frozenset({
 # staying well above floating-point / 3D iterative linear-solver noise in depleted zones.
 SPECIES_ATOLS: dict[str, float] = {
     "precursor": 1.0e-6,
+    "methane": 1.0e-6,
     "ethylene": 1.0e-7,
     "pah": 1.0e-8,
     "hydrogen": 1.0e-6,
@@ -67,12 +68,23 @@ _PROPANE_ACTIVE_SPECIES: tuple[str, ...] = (
     "pah",
     "hydrogen",
 )
+_PROPANE_PAH_ACTIVE_SPECIES: tuple[str, ...] = (
+    "precursor",
+    "methane",
+    "ethylene",
+    "pah",
+    "hydrogen",
+    "acetylene",
+    "heavyPah",
+)
 
 
 def active_species_keys(gas: str, has_mechanism: bool = False, kinetics_model: str = "legacy") -> tuple[str, ...]:
     """Return active tracked species keys (never includes passive byproductCarbon)."""
     if not has_mechanism and gas == "propane" and kinetics_model == "legacy":
         return _PROPANE_ACTIVE_SPECIES
+    if not has_mechanism and gas == "propane" and kinetics_model == "m8-propane-pah":
+        return _PROPANE_PAH_ACTIVE_SPECIES
     if not has_mechanism and gas == "methane" and kinetics_model == "m7-high-t-pah-soot":
         return _METHANE_PAH_ACTIVE_SPECIES
     return _METHANE_ACTIVE_SPECIES

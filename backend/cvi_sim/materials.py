@@ -196,12 +196,22 @@ _GH5_X, _GH5_W = np.polynomial.hermite.hermgauss(5)
 _GH5_Z = tuple(float(math.sqrt(2.0) * x) for x in _GH5_X)
 _GH5_WEIGHTS = tuple(float(w / math.sqrt(math.pi)) for w in _GH5_W)
 
-_VALID_MICROSTRUCTURE_MODELS = ("legacy", "ts-bosanquet", "rikvold-stell-ts", "m7-dual-scale-tow")
+_VALID_MICROSTRUCTURE_MODELS = (
+    "legacy",
+    "ts-bosanquet",
+    "rikvold-stell-ts",
+    "m7-dual-scale-tow",
+    "m8-laminate-crack",
+)
 M4_P2_CLOSURE_BAND = 0.04
 
 
 def effective_closure_porosity(model: str, fiber_orientation: str = "isotropic") -> float:
     """Return effective pore closure threshold [0..1] consistent with directional percolation."""
+    if model == "m8-laminate-crack":
+        from .m8_laminate import EPS_CLOSED_LAM
+
+        return EPS_CLOSED_LAM
     if model == "m7-dual-scale-tow":
         return EPS_CLOSED
     if model == "rikvold-stell-ts":
@@ -215,6 +225,10 @@ def effective_closure_porosity(model: str, fiber_orientation: str = "isotropic")
 
 def stefan_percolation_porosity(model: str, fiber_orientation: str = "isotropic") -> float:
     """Return percolation cutoff used by the M4-P1 Stefan-flow Darcy-percolation gate."""
+    if model == "m8-laminate-crack":
+        from .m8_laminate import EPS_CLOSED_LAM
+
+        return EPS_CLOSED_LAM
     if model == "m7-dual-scale-tow":
         return EPS_CLOSED
     if model != "legacy":
@@ -321,6 +335,11 @@ def felt_surface_area(
     """Return geometric and open-access specific surface area [1/m] for random carbon felt."""
     if model not in _VALID_MICROSTRUCTURE_MODELS:
         raise ValueError(f"Unknown microstructure model: {model}")
+    if model == "m8-laminate-crack":
+        from .m8_laminate import laminate_crack_geometry
+
+        geom = laminate_crack_geometry(eps, eps0)
+        return geom["s_v_geom"], geom["s_v_open"]
     if model == "m7-dual-scale-tow":
         from .m7_dual_scale import dual_scale_geometry, dual_scale_initial_partition
 
@@ -365,6 +384,19 @@ def felt_microstructure(
     """Compute evolving CVI porous carbon-felt properties from local porosity."""
     if model not in _VALID_MICROSTRUCTURE_MODELS:
         raise ValueError(f"Unknown microstructure model: {model}")
+    if model == "m8-laminate-crack":
+        from .m8_laminate import felt_microstructure_laminate_crack
+
+        return felt_microstructure_laminate_crack(
+            eps,
+            eps0,
+            T_K,
+            gas_props,
+            precursor_gas,
+            fiber_radius_m=fiber_radius_m,
+            pore_log_std=pore_log_std,
+            fiber_orientation=fiber_orientation,
+        )
     if model == "m7-dual-scale-tow":
         from .m7_dual_scale import dual_scale_initial_partition, felt_microstructure_dual_scale
 

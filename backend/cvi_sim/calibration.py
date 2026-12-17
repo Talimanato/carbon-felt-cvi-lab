@@ -448,6 +448,14 @@ def simulation_validation_metadata(
         _add_issue("WINDOW_M3_RIKVOLD_STELL", "已启用实验性 M3/M4 微结构模型 (rikvold-stell-ts)：采用 Rikvold–Stell (1985) / Coindreau–Vignoles (2005) 解析比表面积、TS/TR 输运与 M4-P2 逾渗一致光滑闭孔（band=0.04）；4 宏步等粗时间步建议配合 substepConservationMode 消除子步碳漂移，不计入固定 CVI-7/1 验收。")
     elif config.microstructureModel == "m7-dual-scale-tow":
         _add_issue("WINDOW_M7_DUAL_SCALE_TOW", "已启用 M7 双尺度纤维束-束间大孔微结构模型 (m7-dual-scale-tow / D3_cmt_cc2_ec06)：基于 Coindreau–Vignoles (2005) 与 Vignoles (2007) 同步辐射 CMT 零拟合参数显式追踪束内微孔与束间大孔，不计入固定 CVI-7/1 验收。")
+    elif config.microstructureModel == "m8-laminate-crack":
+        _add_issue("WINDOW_M8_LAMINATE_CRACK", "已启用 M8 一次碳化碳布层合板收缩裂纹微结构模型 (m8-laminate-crack)：基于 Lavaggi & Advani (2025/2026)、Alghamdi (2013/2019)、Vorel (2013) 与 Wittel (2003) 独立文献锚定裂纹开度 (H_c0=11.46 µm)、8% 闭孔阈值与各向异性狭缝渗透率，仅适用于炭化树脂/沥青碳布层合板，不计入固定 CVI-7/1 验收。")
+        if initial_porosity_pct > 45.0:
+            _add_issue(
+                "WINDOW_M8_LAMINATE_HIGH_POROSITY_OOW",
+                f"当前初始孔隙率 {initial_porosity_pct:.1f}% 高于 45%，超出 m8-laminate-crack 一次碳化碳布层合板适用范围（约 12–35%）；无规碳毡、碳泡沫或未浸渍 2.5D/3D 纤维束预制体请改用 rikvold-stell-ts 或 m7-dual-scale-tow。",
+                {"initialPorosityPct": round(initial_porosity_pct, 1)},
+            )
     if config.microstructureModel != "legacy" and config.fiberOrientation != "isotropic":
         _add_issue(
             "WINDOW_M3_FIBER_ORIENTATION",
@@ -464,6 +472,8 @@ def simulation_validation_metadata(
         _add_issue("WINDOW_M6_HIGH_T_SOOT", "已启用 M6 高温/低压甲烷与烟炱动力学模型 (m6-high-t-soot)：采用等温 Cantera GRI-3.0 查表、CRECK 位点饱和与 Hertz–Knudsen 碰撞上限，以及 Leung–Lindstedt–Jones + LH 碳守恒烟炱气溶胶沉降通道，不计入固定 CVI-7/1 验收。")
     elif config.kineticsModel == "m7-high-t-pah-soot":
         _add_issue("WINDOW_M7_HIGH_T_PAH_SOOT", "已启用 M7 高温多环芳烃与炭黑动力学模型 (m7-high-t-pah-soot / P6-pure-pah)：基于 CRECK CVICVD_2210 静态查表显式追踪芘代理重芳烃 (C₁₆H₁₀)、纯 PAH 二聚成核及碳氢双守恒烟炱生长，不计入固定 CVI-7/1 验收。")
+    elif config.kineticsModel == "m8-propane-pah":
+        _add_issue("WINDOW_M8_PROPANE_PAH", "已启用 M8 丙烷重芳烃与慢甲烷旁路动力学模型 (m8-propane-pah)：基于 CRECK CVICVD_2210 静态 12×10 查表与 GRI-3.0 显式追踪 7 组分（含 CH₄ 慢旁路与 C₁₆H₁₀ 重芳烃）及纯 PAH 二聚炭黑成核（800–1450 °C、0.25–100 kPa），仅适用于丙烷气源，不计入固定 CVI-7/1 验收。")
     if config.wallReactionMode == "graphite-wall":
         _add_issue("WINDOW_M6_GRAPHITE_WALL", "已启用 M6 热石墨炉壁非均相反应 (wallReactionMode=graphite-wall)：仅依据 FVM 边界几何面积引入光滑石墨壁面活化与热解碳壁面沉积竞争，不计入固定 CVI-7/1 验收。")
     if config.thermalBoundaryMode != "legacy":

@@ -328,6 +328,11 @@ def m7_pyrene_diffusivity(config: Any, micro: Any, T_K: np.ndarray) -> tuple[np.
     """Compute (d_mol6, d_eff6_radial, d_eff6_axial) for C16H10 without mutating GasMixtureFields."""
     T = np.maximum(np.asarray(T_K, dtype=np.float64), 250.0)
     d_mol6 = _pyrene_mol_diffusivity(config, T)
+    if micro.microstructure_model == "m8-laminate-crack":
+        from .m8_laminate import laminate_species_diffusivity
+
+        d_eff_r, d_eff_a, _ = laminate_species_diffusivity(config, micro, d_mol6, PYRENE_MOLAR_MASS, T)
+        return d_mol6, d_eff_r, d_eff_a
     if micro.microstructure_model == "m7-dual-scale-tow" and micro.dual_geom is not None and micro.dual_part is not None:
         geom = micro.dual_geom
         d_kn6_macro = (1.0 / 3.0) * geom["dp_macro"] * np.sqrt(8.0 * R_GAS * T / (math.pi * PYRENE_MOLAR_MASS))
@@ -363,6 +368,13 @@ def m7_pyrene_diffusivity_3d(
     T_K: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Compute (d_mol6, d_eff6_radial, d_eff6_axial, d_eff6_theta) for 3D cylindrical-radial support."""
+    if micro.microstructure_model == "m8-laminate-crack":
+        from .m8_laminate import laminate_species_diffusivity
+
+        T = np.maximum(np.asarray(T_K, dtype=np.float64), 250.0)
+        d_mol6 = _pyrene_mol_diffusivity(config, T)
+        d_eff_r, d_eff_a, d_eff_th = laminate_species_diffusivity(config, micro, d_mol6, PYRENE_MOLAR_MASS, T)
+        return d_mol6, d_eff_r, d_eff_a, d_eff_th
     d_mol6, d_eff_r, d_eff_a = m7_pyrene_diffusivity(config, micro, T_K)
     if micro.microstructure_model == "legacy":
         return d_mol6, d_eff_r, d_eff_a, d_eff_r

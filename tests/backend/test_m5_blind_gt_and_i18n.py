@@ -103,8 +103,8 @@ def test_m5_blind_catalog_6_datasets_and_gap_ledger():
     assert cat["scorecard"] is None
     assert cat["frozenParameters"] is True
     assert cat["zeroFitting"] is True
-    assert cat["datasetCount"] == 6
-    assert len(cat["datasets"]) == 6
+    assert cat["datasetCount"] == 8
+    assert len(cat["datasets"]) == 8
 
     ds_by_id = {d["sourceId"]: d for d in cat["datasets"]}
     assert set(ds_by_id.keys()) == {
@@ -114,6 +114,8 @@ def test_m5_blind_catalog_6_datasets_and_gap_ledger():
         "vignoles2012-lcts-propane",
         "park1994-krict-propane",
         "sohda1997-tanso-methane",
+        "burgio2014-enea-pilot-methane",
+        "sohda1998-tanso-part2-gap-flow",
     }
 
     for ds_id, card in ds_by_id.items():
@@ -138,14 +140,14 @@ def test_m5_blind_catalog_6_datasets_and_gap_ledger():
 
     # Exact Gap Ledger counts & target tracking
     gl = cat["gapLedger"]
-    assert gl["cumulativeCases"] == 45
-    assert gl["independentLabCases"] == 35
-    assert gl["fibrousIndependentCases"] == 33
-    assert gl["cumulativeSpatialReadings"] == 125
-    assert gl["fibrousSpatialReadings"] == 80
+    assert gl["cumulativeCases"] == 55
+    assert gl["independentLabCases"] == 38
+    assert gl["fibrousIndependentCases"] == 36
+    assert gl["cumulativeSpatialReadings"] == 138
+    assert gl["fibrousSpatialReadings"] == 86
     assert gl["propaneCases"] == 15
-    assert sum(d["caseCount"] for d in cat["datasets"]) == 45
-    assert sum(d["spatialReadingCount"] for d in cat["datasets"]) == 125
+    assert sum(d["caseCount"] for d in cat["datasets"]) == 55
+    assert sum(d["spatialReadingCount"] for d in cat["datasets"]) == 138
     assert sum(d["caseCount"] for d in cat["datasets"] if d["precursorGas"] == "propane") == 15
 
     targets = {t["id"]: t for t in gl["targets"]}
@@ -157,12 +159,12 @@ def test_m5_blind_catalog_6_datasets_and_gap_ledger():
         "large_tube_experimental",
         "industrial_blind",
     }
-    assert targets["blind_cases"]["status"] == "met" and targets["blind_cases"]["achieved"] == 45
-    assert targets["spatial_readings"]["status"] == "met" and targets["spatial_readings"]["achieved"] == 125
+    assert targets["blind_cases"]["status"] == "met" and targets["blind_cases"]["achieved"] == 55
+    assert targets["spatial_readings"]["status"] == "met" and targets["spatial_readings"]["achieved"] == 138
     assert targets["propane_cases"]["status"] == "met" and targets["propane_cases"]["achieved"] == 15
     assert targets["multilayer_furnace"]["status"] == "open" and targets["multilayer_furnace"]["achieved"] == 0
-    assert targets["large_tube_experimental"]["status"] == "open" and targets["large_tube_experimental"]["achieved"] == 0
-    assert targets["industrial_blind"]["status"] == "open" and targets["industrial_blind"]["achieved"] == 0
+    assert targets["large_tube_experimental"]["status"] == "pilot-met" and targets["large_tube_experimental"]["achieved"] == 3
+    assert targets["industrial_blind"]["status"] == "open" and targets["industrial_blind"]["achieved"] == 0 and targets["industrial_blind"]["required"] == 10
 
     # zh-CN catalog localizes note, preset labels, and gapLedger target details
     resp_zh = client.get("/api/validation/blind-catalog")
