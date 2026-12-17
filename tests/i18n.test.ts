@@ -1348,3 +1348,19 @@ test('M7 i18n parity: options, validation errors, dualScale & heavy-PAH audit, a
     assert.doesNotMatch(blindEn, /score-cell|\bPass\b|达标/);
   });
 });
+
+test('Background jobs force-abort UI wiring and bilingual labels are complete with zero CJK in en', () => {
+  assertNoCjk(tFor('en', 'jobs.forceCancel'), 'jobs.forceCancel');
+  assertNoCjk(tFor('en', 'jobs.forceCancelDoneToast'), 'jobs.forceCancelDoneToast');
+  assert.equal(tFor('zh-CN', 'jobs.forceCancel'), '强制中止');
+
+  const mainSrc = readFileSync(resolve(process.cwd(), 'src/main.ts'), 'utf8');
+  assert.match(mainSrc, /const isCancelling = job\.state === 'cancelling'/);
+  assert.match(mainSrc, /data-force-cancel-job=/);
+  assert.match(mainSrc, /cancelBackgroundJob\(forceCancelId,\s*true\)/);
+
+  const clientSrc = readFileSync(resolve(process.cwd(), 'src/simulation-client.ts'), 'utf8');
+  assert.match(clientSrc, /export async function cancelBackgroundJob\(jobId: string,\s*force = false\)/);
+  assert.match(clientSrc, /\?force=true/);
+  assert.match(clientSrc, /method: 'DELETE',\s*headers: apiHeaders\(\),\s*credentials: 'same-origin',\s*keepalive: true/);
+});

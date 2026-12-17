@@ -101,13 +101,27 @@ async def enqueue_durable_job(user: AuthUser, kind: str, payload: dict[str, Any]
     return job_id
 
 
+def _cancel_poll_interval_sec() -> float:
+    try:
+        return max(0.05, float(os.getenv("CVI_JOB_CANCEL_POLL_SEC", "2.0")))
+    except ValueError:
+        return 2.0
+
+
+def _heartbeat_interval_sec() -> float:
+    try:
+        return max(0.2, float(os.getenv("CVI_JOB_HEARTBEAT_SEC", "15.0")))
+    except ValueError:
+        return 15.0
+
+
 def execute_durable_job_sync(job_id: str, runtime: SimulationRuntime) -> dict[str, Any]:
     store = get_platform_store()
-    record = store.get_job(job_id, include_payload=True)
+    record = store.get_job(job_id, include_payload=True, reconcile=False)
     if record is None:
         logger.warning("Queue worker skipped missing job id=%s", job_id)
         return {"status": "missing"}
-    if record["state"] in ("complete", "cancelled"):
+    if record["state"] in ("complete", "cancelled", "failed"):
         return {"status": record["state"]}
     if record["state"] == "cancelling":
         store.upsert_job(job_id, "cancelled", finished_at=time.time())
@@ -116,20 +130,53 @@ def execute_durable_job_sync(job_id: str, runtime: SimulationRuntime) -> dict[st
     kind = str(record.get("kind") or "simulate")
     user_id = str(record.get("userId") or "anonymous")
     payload = record.get("payload") or {}
-    store.upsert_job(job_id, "running")
+    if not store.claim_job_running(job_id, progress={"step": 0, "totalSteps": 1, "phase": "启动求解"}):
+        if store.is_cancel_requested(job_id):
+            store.upsert_job(job_id, "cancelled", finished_at=time.time())
+            return {"status": "cancelled"}
+        current = store.get_job(job_id, reconcile=False)
+        return {"status": str(current["state"]) if current else "missing"}
 
     cancel_event = threading.Event()
+    done_event = threading.Event()
     last_flush = [0.0]
 
+    def _watch_cancel_and_heartbeat() -> None:
+        poll_sec = _cancel_poll_interval_sec()
+        hb_sec = _heartbeat_interval_sec()
+        last_hb = time.monotonic()
+        while not done_event.wait(poll_sec):
+            try:
+                if store.is_cancel_requested(job_id):
+                    cancel_event.set()
+                    return
+                now_mono = time.monotonic()
+                if now_mono - last_hb >= hb_sec:
+                    last_hb = now_mono
+                    if not store.update_job_progress(job_id):
+                        if store.is_cancel_requested(job_id):
+                            cancel_event.set()
+                            return
+            except Exception:
+                pass
+
+    watcher = threading.Thread(target=_watch_cancel_and_heartbeat, name=f"job-watch-{job_id[:8]}", daemon=True)
+    watcher.start()
+
     def on_progress(progress: dict[str, Any]) -> None:
+        if cancel_event.is_set():
+            return
         now = time.monotonic()
         if now - last_flush[0] < 1.5:
             return
         last_flush[0] = now
         try:
-            store.upsert_job(job_id, "running", progress=progress)
             if store.is_cancel_requested(job_id):
                 cancel_event.set()
+                return
+            if not store.update_job_progress(job_id, progress=progress):
+                if store.is_cancel_requested(job_id):
+                    cancel_event.set()
         except Exception:
             pass
 
@@ -174,14 +221,15 @@ def execute_durable_job_sync(job_id: str, runtime: SimulationRuntime) -> dict[st
         else:
             inline_json = json.dumps(bundle, separators=(",", ":"), ensure_ascii=False)
 
-        store.upsert_job(
+        completed = store.complete_job_if_active(
             job_id,
-            "complete",
             result_blob_url=blob_url,
             result_blob_access=blob_access,
             result_json=inline_json,
             finished_at=time.time(),
         )
+        if not completed:
+            raise SimulationCancelledError("作业已取消")
         return {"status": "complete", "jobId": job_id}
     except SimulationCancelledError:
         runtime.record_outcome(cancelled=True)
@@ -192,11 +240,17 @@ def execute_durable_job_sync(job_id: str, runtime: SimulationRuntime) -> dict[st
         store.upsert_job(job_id, "failed", error=str(exc), finished_at=time.time())
         return {"status": "failed", "jobId": job_id, "error": str(exc)}
     except Exception:
+        if cancel_event.is_set() or store.is_cancel_requested(job_id):
+            runtime.record_outcome(cancelled=True)
+            store.upsert_job(job_id, "cancelled", finished_at=time.time())
+            return {"status": "cancelled", "jobId": job_id}
         runtime.record_outcome(failed=True)
         logger.exception("Durable queue job failed id=%s", job_id)
         store.upsert_job(job_id, "failed", error="后台作业求解失败", finished_at=time.time())
         raise
     finally:
+        done_event.set()
+        watcher.join(timeout=1.0)
         runtime.mark_active(-1)
 
 

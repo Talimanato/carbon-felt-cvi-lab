@@ -3,7 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import logging
 from threading import Event, Lock
-from time import monotonic
+from time import monotonic, time as wall_time
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -125,7 +125,12 @@ class JobRegistry:
                     raise SimulationCancelledError("作业已取消")
                 job.state = "running"
             try:
-                get_platform_store().upsert_job(job.id, "running")
+                if not get_platform_store().claim_job_running(job.id):
+                    if get_platform_store().is_cancel_requested(job.id):
+                        job.cancel.set()
+                        raise SimulationCancelledError("作业已取消")
+            except SimulationCancelledError:
+                raise
             except Exception:
                 pass
             result = work(job, on_progress)
@@ -135,13 +140,17 @@ class JobRegistry:
                 job.result = result
                 job.state = "complete"
             try:
-                get_platform_store().upsert_job(job.id, "complete", progress=job.progress)
+                get_platform_store().complete_job_if_active(job.id, progress=job.progress, finished_at=wall_time())
             except Exception:
                 pass
         except SimulationCancelledError:
             runtime.record_outcome(cancelled=True)
             with self.lock:
                 job.state = "cancelled"
+            try:
+                get_platform_store().upsert_job(job.id, "cancelled", finished_at=wall_time())
+            except Exception:
+                pass
         except Exception as error:
             runtime.record_outcome(failed=True)
             if not isinstance(error, ValueError):
@@ -150,7 +159,7 @@ class JobRegistry:
                 job.state = "failed"
                 job.error = str(error) if isinstance(error, ValueError) else "后台作业求解失败"
             try:
-                get_platform_store().upsert_job(job.id, "failed", error=job.error)
+                get_platform_store().upsert_job(job.id, "failed", error=job.error, finished_at=wall_time())
             except Exception:
                 pass
         finally:
@@ -166,6 +175,7 @@ class JobRegistry:
         include_result: bool = False,
         cancel: bool = False,
         *,
+        force: bool = False,
         requester_id: str | None = None,
         is_admin: bool = False,
     ) -> dict[str, Any] | None:
@@ -176,9 +186,12 @@ class JobRegistry:
                 return None
             if requester_id and not is_admin and requester_id != "anonymous" and job.user_id not in (requester_id, "anonymous"):
                 return None
-            if cancel and job.state in ("queued", "running"):
+            if cancel and job.state in ("queued", "running", "cancelling"):
                 job.cancel.set()
-                job.state = "cancelling"
+                if force or job.state == "queued":
+                    job.state = "cancelled"
+                elif job.state == "running":
+                    job.state = "cancelling"
             data = {"id": job.id, "state": job.state, "progress": job.progress, "error": job.error}
             if include_result and job.state == "complete":
                 data["result"] = job.result

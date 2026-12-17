@@ -32,6 +32,34 @@ def configured_postgres_url() -> str:
     return (os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or "").strip()
 
 
+STALE_RUNNING_ERROR_ZH = "后台求解超时或计算实例意外中断，请降低网格分辨率或缩短时间步后重试"
+STALE_QUEUED_ERROR_ZH = "后台任务排队超时，队列消费者未能接单，请重新提交"
+
+
+def _env_float(name: str, default: float, *, minimum: float = 1.0) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, float(raw))
+    except ValueError:
+        return default
+
+
+def job_cancelling_timeout_sec() -> float:
+    return _env_float("CVI_JOB_CANCELLING_TIMEOUT_SEC", 45.0, minimum=1.0)
+
+
+def job_running_stale_sec() -> float:
+    # Vercel functions have maxDuration=300s; 360s gives a 60s margin above platform SIGKILL
+    # while active workers refresh updated_at every ~15s via heartbeat.
+    return _env_float("CVI_JOB_RUNNING_STALE_SEC", 360.0, minimum=5.0)
+
+
+def job_queued_stale_sec() -> float:
+    return _env_float("CVI_JOB_QUEUED_STALE_SEC", 900.0, minimum=5.0)
+
+
 def _import_psycopg():
     try:
         import psycopg  # type: ignore[import-not-found]
@@ -102,6 +130,8 @@ class PlatformStore:
                     updated_at REAL NOT NULL,
                     finished_at REAL
                 );
+                CREATE INDEX IF NOT EXISTS idx_jobs_user_updated ON jobs (user_id, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_jobs_state_updated ON jobs (state, updated_at);
                 CREATE TABLE IF NOT EXISTS audit_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     timestamp REAL NOT NULL,
@@ -171,6 +201,7 @@ class PlatformStore:
                         finished_at DOUBLE PRECISION
                     );
                     CREATE INDEX IF NOT EXISTS idx_jobs_user_updated ON jobs (user_id, updated_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_jobs_state_updated ON jobs (state, updated_at);
                     CREATE TABLE IF NOT EXISTS audit_logs (
                         id BIGSERIAL PRIMARY KEY,
                         timestamp DOUBLE PRECISION NOT NULL,
@@ -200,6 +231,8 @@ class PlatformStore:
                             return dict(row) if row is not None else None
                         if fetch == "all":
                             return [dict(r) for r in cur.fetchall()]
+                        if fetch == "rowcount":
+                            return int(cur.rowcount or 0)
                         return None
                 finally:
                     conn.close()
@@ -212,6 +245,10 @@ class PlatformStore:
                     return dict(row) if row is not None else None
                 if fetch == "all":
                     return [dict(r) for r in cur.fetchall()]
+                if fetch == "rowcount":
+                    rc = int(cur.rowcount or 0)
+                    conn.commit()
+                    return rc
                 conn.commit()
                 return None
             finally:
@@ -350,13 +387,177 @@ class PlatformStore:
             out["resultJson"] = r.get("result_json")
         return out
 
-    def get_job(self, job_id: str, *, include_payload: bool = False, include_result: bool = False) -> Optional[dict[str, Any]]:
+    def reconcile_stale_jobs(
+        self,
+        *,
+        now: Optional[float] = None,
+        user_id: Optional[str] = None,
+        job_id: Optional[str] = None,
+    ) -> dict[str, int]:
+        """Auto-finalize orphaned cancelling/running/queued jobs after serverless timeouts or crashes."""
+        ts = time.time() if now is None else float(now)
+        cancelling_cutoff = ts - job_cancelling_timeout_sec()
+        running_cutoff = ts - job_running_stale_sec()
+        queued_cutoff = ts - job_queued_stale_sec()
+
+        clauses: list[str] = []
+        extra_params: list[Any] = []
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            extra_params.append(user_id)
+        if job_id is not None:
+            clauses.append("id = ?")
+            extra_params.append(job_id)
+        filter_sql = (" AND " + " AND ".join(clauses)) if clauses else ""
+        extra = tuple(extra_params)
+
+        cancelled_n = int(
+            self._execute(
+                f"""
+                UPDATE jobs
+                SET state = 'cancelled',
+                    updated_at = ?,
+                    finished_at = COALESCE(finished_at, ?)
+                WHERE state = 'cancelling' AND updated_at <= ?{filter_sql}
+                """,
+                (ts, ts, cancelling_cutoff, *extra),
+                fetch="rowcount",
+            )
+            or 0
+        )
+        failed_running_n = int(
+            self._execute(
+                f"""
+                UPDATE jobs
+                SET state = 'failed',
+                    error = COALESCE(NULLIF(error, ''), ?),
+                    updated_at = ?,
+                    finished_at = COALESCE(finished_at, ?)
+                WHERE state = 'running' AND updated_at <= ?{filter_sql}
+                """,
+                (STALE_RUNNING_ERROR_ZH, ts, ts, running_cutoff, *extra),
+                fetch="rowcount",
+            )
+            or 0
+        )
+        failed_queued_n = int(
+            self._execute(
+                f"""
+                UPDATE jobs
+                SET state = 'failed',
+                    error = COALESCE(NULLIF(error, ''), ?),
+                    updated_at = ?,
+                    finished_at = COALESCE(finished_at, ?)
+                WHERE state = 'queued' AND updated_at <= ?{filter_sql}
+                """,
+                (STALE_QUEUED_ERROR_ZH, ts, ts, queued_cutoff, *extra),
+                fetch="rowcount",
+            )
+            or 0
+        )
+        return {
+            "cancelled": cancelled_n,
+            "failedRunning": failed_running_n,
+            "failedQueued": failed_queued_n,
+        }
+
+    def claim_job_running(self, job_id: str, *, progress: Optional[dict[str, Any]] = None) -> bool:
+        """Atomically transition a queued job to running without overwriting cancelling/cancelled states."""
+        now = time.time()
+        prog_json = json.dumps(progress, ensure_ascii=False) if progress is not None else None
+        updated = self._execute(
+            """
+            UPDATE jobs
+            SET state = 'running',
+                progress_json = COALESCE(?, progress_json),
+                updated_at = ?
+            WHERE id = ? AND state = 'queued'
+            """,
+            (prog_json, now, job_id),
+            fetch="rowcount",
+        )
+        return bool(updated)
+
+    def update_job_progress(
+        self,
+        job_id: str,
+        *,
+        progress: Optional[dict[str, Any]] = None,
+        checkpoint: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        """Refresh progress/heartbeat ONLY while state = 'running' so 'cancelling' is never overwritten."""
+        now = time.time()
+        prog_json = json.dumps(progress, ensure_ascii=False) if progress is not None else None
+        ckpt_json = json.dumps(checkpoint, ensure_ascii=False) if checkpoint is not None else None
+        updated = self._execute(
+            """
+            UPDATE jobs
+            SET progress_json = COALESCE(?, progress_json),
+                checkpoint_json = COALESCE(?, checkpoint_json),
+                updated_at = ?
+            WHERE id = ? AND state = 'running'
+            """,
+            (prog_json, ckpt_json, now, job_id),
+            fetch="rowcount",
+        )
+        return bool(updated)
+
+    def complete_job_if_active(
+        self,
+        job_id: str,
+        *,
+        progress: Optional[dict[str, Any]] = None,
+        result_blob_url: Optional[str] = None,
+        result_blob_access: Optional[str] = None,
+        result_json: Optional[str] = None,
+        finished_at: Optional[float] = None,
+    ) -> bool:
+        """Mark a running job complete ONLY if it has not been cancelled/cancelling."""
+        now = time.time()
+        fin = now if finished_at is None else float(finished_at)
+        prog_json = json.dumps(progress, ensure_ascii=False) if progress is not None else None
+        updated = self._execute(
+            """
+            UPDATE jobs
+            SET state = 'complete',
+                progress_json = COALESCE(?, progress_json),
+                result_blob_url = COALESCE(?, result_blob_url),
+                result_blob_access = COALESCE(?, result_blob_access),
+                result_json = COALESCE(?, result_json),
+                error = NULL,
+                updated_at = ?,
+                finished_at = ?
+            WHERE id = ? AND state = 'running'
+            """,
+            (prog_json, result_blob_url, result_blob_access, result_json, now, fin, job_id),
+            fetch="rowcount",
+        )
+        return bool(updated)
+
+    def get_job(
+        self,
+        job_id: str,
+        *,
+        include_payload: bool = False,
+        include_result: bool = False,
+        reconcile: bool = True,
+    ) -> Optional[dict[str, Any]]:
+        if reconcile:
+            self.reconcile_stale_jobs(job_id=job_id)
         row = self._execute("SELECT * FROM jobs WHERE id = ?", (job_id,), fetch="one")
         if row is None:
             return None
         return self._row_to_job(row, include_payload=include_payload, include_result=include_result)
 
-    def list_jobs(self, limit: int = 50, *, user_id: Optional[str] = None) -> list[dict[str, Any]]:
+    def list_jobs(
+        self,
+        limit: int = 50,
+        *,
+        user_id: Optional[str] = None,
+        reconcile: bool = True,
+    ) -> list[dict[str, Any]]:
+        if reconcile:
+            self.reconcile_stale_jobs(user_id=user_id)
         lim = max(1, min(200, int(limit)))
         if user_id is not None:
             rows = self._execute(
@@ -399,6 +600,7 @@ class PlatformStore:
         ]
 
     def count_active_jobs(self, user_id: str) -> int:
+        self.reconcile_stale_jobs(user_id=user_id)
         row = self._execute(
             "SELECT COUNT(*) AS cnt FROM jobs WHERE user_id = ? AND state IN ('queued', 'running', 'cancelling')",
             (user_id,),
@@ -406,13 +608,37 @@ class PlatformStore:
         )
         return int(row["cnt"]) if row else 0
 
-    def request_cancel_job(self, job_id: str) -> Optional[dict[str, Any]]:
+    def request_cancel_job(self, job_id: str, *, force: bool = False) -> Optional[dict[str, Any]]:
         now = time.time()
+        self.reconcile_stale_jobs(now=now, job_id=job_id)
+        # Queued jobs have no running worker yet -> finalize immediately so they never stall in cancelling.
         self._execute(
-            "UPDATE jobs SET state = 'cancelling', updated_at = ? WHERE id = ? AND state IN ('queued', 'running')",
-            (now, job_id),
+            """
+            UPDATE jobs
+            SET state = 'cancelled',
+                updated_at = ?,
+                finished_at = COALESCE(finished_at, ?)
+            WHERE id = ? AND state = 'queued'
+            """,
+            (now, now, job_id),
         )
-        return self.get_job(job_id)
+        if force:
+            self._execute(
+                """
+                UPDATE jobs
+                SET state = 'cancelled',
+                    updated_at = ?,
+                    finished_at = COALESCE(finished_at, ?)
+                WHERE id = ? AND state IN ('running', 'cancelling')
+                """,
+                (now, now, job_id),
+            )
+        else:
+            self._execute(
+                "UPDATE jobs SET state = 'cancelling', updated_at = ? WHERE id = ? AND state = 'running'",
+                (now, job_id),
+            )
+        return self.get_job(job_id, reconcile=False)
 
     def is_cancel_requested(self, job_id: str) -> bool:
         row = self._execute("SELECT state FROM jobs WHERE id = ?", (job_id,), fetch="one")

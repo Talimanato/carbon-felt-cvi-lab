@@ -610,25 +610,26 @@ def get_job(request: Request, job_id: str, result: bool = False) -> Response:
 
 
 @app.delete("/api/jobs/{job_id}", status_code=202, summary="Request cancellation of a background simulation")
-def cancel_job(request: Request, job_id: str) -> JSONResponse:
+def cancel_job(request: Request, job_id: str, force: bool = False) -> JSONResponse:
     locale = _request_locale(request)
     user = _require_compute_access(request)
     is_admin = user.role == "admin"
-    snapshot = _jobs.snapshot(job_id, cancel=True, requester_id=user.id, is_admin=is_admin)
+    snapshot = _jobs.snapshot(job_id, cancel=True, force=force, requester_id=user.id, is_admin=is_admin)
     record = get_platform_store().get_job(job_id)
     if snapshot is None and record is None:
         raise HTTPException(status_code=404, detail="作业已过期或不存在")
     if record is not None and user.id != "anonymous" and not is_admin and record["userId"] not in (user.id, "anonymous"):
         raise HTTPException(status_code=403, detail="无权中止其他用户的仿真任务")
     if record is not None:
-        updated = get_platform_store().request_cancel_job(job_id)
-        if snapshot is None and updated is not None:
-            snapshot = {
-                "id": updated["id"],
-                "state": updated["state"],
-                "progress": updated["progress"],
-                "error": updated["error"],
-            }
+        updated = get_platform_store().request_cancel_job(job_id, force=force)
+        if updated is not None:
+            if snapshot is None or updated["state"] == "cancelled":
+                snapshot = {
+                    "id": updated["id"],
+                    "state": updated["state"],
+                    "progress": updated["progress"],
+                    "error": updated["error"],
+                }
     return JSONResponse(
         localize_response_payload(snapshot or {"id": job_id, "state": "cancelling"}, locale),
         status_code=202,

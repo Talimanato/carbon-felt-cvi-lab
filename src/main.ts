@@ -3336,6 +3336,7 @@ async function refreshJobsList(): Promise<void> {
       const errHtml = job.error ? `<div class="form-error">${escapeHtml(job.error)}</div>` : '';
       const canLoad = job.state === 'complete' && job.kind === 'simulate' && job.hasResult;
       const isActive = job.state === 'queued' || job.state === 'running';
+      const isCancelling = job.state === 'cancelling';
       return `<article class="job-card">
         <div class="job-card-head">
           <span class="job-card-title">${escapeHtml(job.title || job.kind)}</span>
@@ -3347,6 +3348,7 @@ async function refreshJobsList(): Promise<void> {
           ${canLoad ? `<button type="button" class="button" data-load-job="${escapeHtml(job.id)}">${escapeHtml(t('jobs.loadResult'))}</button>` : ''}
           ${isActive && job.kind === 'simulate' ? `<button type="button" class="button" data-resume-job="${escapeHtml(job.id)}">${escapeHtml(t('jobs.resumeProgress'))}</button>` : ''}
           ${isActive ? `<button type="button" class="text-button" data-cancel-job="${escapeHtml(job.id)}">${escapeHtml(t('jobs.cancel'))}</button>` : ''}
+          ${isCancelling ? `<button type="button" class="text-button" data-force-cancel-job="${escapeHtml(job.id)}">${escapeHtml(t('jobs.forceCancel'))}</button>` : ''}
         </div>
       </article>`;
     }).join('');
@@ -3420,6 +3422,20 @@ element('#jobs-list').addEventListener('click', async (event) => {
     try {
       await cancelBackgroundJob(cancelId);
       toast(t('jobs.cancelSentToast'));
+      await refreshJobsList();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t('jobs.cancelErrToast'));
+    } finally {
+      target.disabled = false;
+    }
+    return;
+  }
+  const forceCancelId = target.dataset.forceCancelJob;
+  if (forceCancelId) {
+    target.disabled = true;
+    try {
+      await cancelBackgroundJob(forceCancelId, true);
+      toast(t('jobs.forceCancelDoneToast'));
       await refreshJobsList();
     } catch (err) {
       toast(err instanceof Error ? err.message : t('jobs.cancelErrToast'));

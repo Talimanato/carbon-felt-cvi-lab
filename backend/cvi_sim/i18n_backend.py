@@ -300,7 +300,10 @@ _EXACT_ERRORS_EN: dict[str, str] = {
     "STL 纵向交点无法配对，请修复自相交的表面": "STL vertical ray intersections failed parity pairing; repair self-intersecting surface",
     # jobs.py & persistence.py
     "作业已取消": "Job cancelled",
+    "启动求解": "Starting solver",
     "后台作业求解失败": "Background job solve failed",
+    "后台求解超时或计算实例意外中断，请降低网格分辨率或缩短时间步后重试": "Background solve timed out or the worker instance terminated unexpectedly; reduce grid resolution or time steps and retry",
+    "后台任务排队超时，队列消费者未能接单，请重新提交": "Background job timed out in queue before a worker claimed it; please resubmit",
     "psycopg 未安装，无法连接 Neon Postgres": "psycopg is not installed; cannot connect to Neon Postgres",
     "未配置 BLOB_READ_WRITE_TOKEN，无法上传至 Vercel Blob": "BLOB_READ_WRITE_TOKEN is not configured; cannot upload to Vercel Blob",
     "未配置 BLOB_READ_WRITE_TOKEN，无法读取 Vercel Blob": "BLOB_READ_WRITE_TOKEN is not configured; cannot read from Vercel Blob",
@@ -1268,6 +1271,10 @@ def localize_response_payload(payload: Any, locale: Locale) -> Any:
             out["title"] = _localize_job_title_en(out["title"])
         if isinstance(out.get("error"), str) and out["error"]:
             out["error"] = localize_error_message(out["error"], "en")
+        if isinstance(out.get("progress"), Mapping):
+            prog = out["progress"]
+            if isinstance(prog.get("phase"), str) and prog["phase"] in _EXACT_ERRORS_EN:
+                out["progress"] = {**prog, "phase": _EXACT_ERRORS_EN[prog["phase"]]}
         if isinstance(out.get("result"), Mapping):
             out["result"] = localize_response_payload(out["result"], locale)
 

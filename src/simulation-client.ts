@@ -187,7 +187,7 @@ async function pollJob<T>(
 ): Promise<JobStatus<T>> {
   if (!/^[\da-f]{32}$/.test(jobId)) throw new Error(t('client.invalidJobId'));
   const path = '/api/jobs/' + jobId;
-  const cancel = () => { void fetch(path, { method: 'DELETE', headers: apiHeaders(), keepalive: true }).catch(() => undefined); };
+  const cancel = () => { void fetch(path, { method: 'DELETE', headers: apiHeaders(), credentials: 'same-origin', keepalive: true }).catch(() => undefined); };
   remember?.(jobId);
   signal.addEventListener('abort', cancel, { once: true });
   if (signal.aborted) cancel();
@@ -398,8 +398,9 @@ export async function fetchBackgroundJobResult(
   return { simulation: hydrateBackendSimulation(data.result), arrangement: data.arrangement ?? null };
 }
 
-export async function cancelBackgroundJob(jobId: string): Promise<void> {
-  const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
+export async function cancelBackgroundJob(jobId: string, force = false): Promise<void> {
+  const qs = force ? '?force=true' : '';
+  const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}${qs}`, {
     method: 'DELETE',
     headers: apiHeaders(),
     credentials: 'same-origin',
