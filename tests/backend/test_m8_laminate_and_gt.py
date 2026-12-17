@@ -440,6 +440,18 @@ def test_m8_blind_catalog_17_presets_burgio_sohda98_and_bilingual_api():
         assert rows_by_p["m8-laminate-propane-pah"]["skipped"] is True
         assert rows_by_p["m8-laminate-propane-pah"]["skipCode"] == "PRESET_PROPANE_ONLY"
 
+    # Regression guard for peer-review P0 (_eval_sohda1998 9mm gap GAS cell probe) & P1 (_eval_burgio2014 fast O/I > 1)
+    sohda98_m7 = {r["modelPreset"]: r for r in body_run["results"]["sohda1998-tanso-part2-gap-flow"]["results"]}["m7-high-t-pah-soot-wall"]
+    sohda98_cases = {c["caseId"]: c for c in sohda98_m7["cases"]}
+    assert sohda98_cases["G9-10Torr"]["predCenterRateUmH"] > 0.0, f"G9-10Torr probed solid cell: {sohda98_cases['G9-10Torr']}"
+    assert sohda98_cases["G9-20Torr"]["predCenterRateUmH"] > 0.0, f"G9-20Torr probed solid cell: {sohda98_cases['G9-20Torr']}"
+    ratio_15_9 = float(sohda98_m7["pred10TorrRatio15Over9"])
+    assert 0.2 < ratio_15_9 < 10.0, f"Unphysical 15mm/9mm 10Torr ratio: {ratio_15_9}"
+
+    burgio_m3 = {r["modelPreset"]: r for r in body_run["results"]["burgio2014-enea-pilot-methane"]["results"]}["m3-lh-pathway"]
+    burgio_cvi3 = {c["caseId"]: c for c in burgio_m3["cases"]}["CVI3"]
+    assert burgio_cvi3["predOuterUmH"] > burgio_cvi3["predInnerUmH"], f"Burgio fast CVI3 O/I collapsed: {burgio_cvi3}"
+
     # EN/ZH simulation with high-porosity warning & error translation
     sim_hi_payload = {
         "config": Config(

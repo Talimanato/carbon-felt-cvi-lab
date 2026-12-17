@@ -1593,7 +1593,14 @@ function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
   }
 
   // M8 Burgio 2014 (ENEA ID=300 mm pilot large-tube) fallback shape
-  if (firstActive.innerRateRmseUmH !== undefined || firstActive.outerRateRmseUmH !== undefined || firstActive.allRatesRmseUmH !== undefined) {
+  if (
+    firstActive.innerRateMaeUmH !== undefined
+    || firstActive.outerRateMaeUmH !== undefined
+    || firstActive.cvi3OuterOverInnerPred !== undefined
+    || firstActive.innerRateRmseUmH !== undefined
+    || firstActive.outerRateRmseUmH !== undefined
+    || firstActive.allRatesRmseUmH !== undefined
+  ) {
     const headers = [
       t('acceptance.blind.colPreset'),
       t('acceptance.blind.colBurgioRmse'),
@@ -1610,14 +1617,18 @@ function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
         }
         const failed = blindRowFailedSteps(row);
         const elapsed = blindRowElapsedSec(row);
-        const rmseText = row.allRatesRmseUmH != null
+        const errMetric = row.allRatesRmseUmH != null
           ? formatFixed(row.allRatesRmseUmH, 3)
-          : `${formatFixed(row.innerRateRmseUmH, 3)} / ${formatFixed(row.outerRateRmseUmH, 3)}`;
+          : `${formatFixed(row.innerRateMaeUmH ?? row.innerRateRmseUmH, 3)} / ${formatFixed(row.outerRateMaeUmH ?? row.outerRateRmseUmH, 3)}`;
+        const secondMetric = row.allRatesMapePct != null
+          ? formatFixed(row.allRatesMapePct, 1)
+          : formatFixed(row.cvi3OuterPredUmH, 3);
+        const ratioVal = row.cvi3OuterOverInnerPred ?? row.outerOverInnerRatio;
         return `<tr${failed > 0 ? ' class="audit-warn"' : ''}>
           <th scope="row">${escapeHtml(row.modelPreset)}</th>
-          <td>${escapeHtml(rmseText)}</td>
-          <td>${formatFixed(row.allRatesMapePct, 1)}</td>
-          <td>${row.outerOverInnerRatio != null ? `${formatFixed(row.outerOverInnerRatio, 2)}×` : '—'}</td>
+          <td>${escapeHtml(errMetric)}</td>
+          <td>${secondMetric}</td>
+          <td>${ratioVal != null ? `${formatFixed(ratioVal, 2)}×` : '—'}</td>
           <td>${failed}</td>
           <td>${elapsed == null ? '—' : elapsed.toFixed(2)}</td>
         </tr>`;
@@ -1626,7 +1637,13 @@ function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
   }
 
   // M8 Sohda 1998 (9 mm vs 15 mm gap scaling @ 1300 C) fallback shape
-  if (firstActive.gap9mmPeakUmH !== undefined || firstActive.gap15mmPeakUmH !== undefined) {
+  if (
+    firstActive.gap9mmRmseUmH !== undefined
+    || firstActive.gap15mmRmseUmH !== undefined
+    || firstActive.pred10TorrRatio15Over9 !== undefined
+    || firstActive.gap9mmPeakUmH !== undefined
+    || firstActive.gap15mmPeakUmH !== undefined
+  ) {
     const headers = [
       t('acceptance.blind.colPreset'),
       t('acceptance.blind.colGap9Peak'),
@@ -1644,16 +1661,15 @@ function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
         }
         const failed = blindRowFailedSteps(row);
         const elapsed = blindRowElapsedSec(row);
-        const turnoverText = row.turnoverCaptured == null
-          ? '—'
-          : row.turnoverCaptured
-            ? t('acceptance.blind.turnoverYes')
-            : t('acceptance.blind.turnoverNo');
+        const ratioVal = row.pred10TorrRatio15Over9 ?? row.gapRatio15Over9;
+        const turnoverText = row.turnoverCaptured != null
+          ? (row.turnoverCaptured ? t('acceptance.blind.turnoverYes') : t('acceptance.blind.turnoverNo'))
+          : (row.all7RmseUmH != null ? formatFixed(row.all7RmseUmH, 3) : '—');
         return `<tr${failed > 0 ? ' class="audit-warn"' : ''}>
           <th scope="row">${escapeHtml(row.modelPreset)}</th>
-          <td>${formatFixed(row.gap9mmPeakUmH, 2)}</td>
-          <td>${formatFixed(row.gap15mmPeakUmH, 2)}</td>
-          <td>${row.gapRatio15Over9 != null ? `${formatFixed(row.gapRatio15Over9, 2)}×` : '—'}</td>
+          <td>${formatFixed(row.gap9mmPeakUmH ?? row.gap9mmRmseUmH, 2)}</td>
+          <td>${formatFixed(row.gap15mmPeakUmH ?? row.gap15mmRmseUmH, 2)}</td>
+          <td>${ratioVal != null ? `${formatFixed(ratioVal, 2)}×` : '—'}</td>
           <td>${escapeHtml(turnoverText)}</td>
           <td>${failed}</td>
           <td>${elapsed == null ? '—' : elapsed.toFixed(2)}</td>
@@ -1788,15 +1804,22 @@ function collectBlindCaseRows(presetRows: BlindPresetRunRow[]): NormalizedBlindC
             failedSteps: Number(c.failedSteps ?? 0),
             carbonImbalancePct: c.carbonImbalancePct ?? null,
           });
-        } else if (c.gapMm != null && (c.expRateUmH != null || c.predRateUmH != null)) {
-          const pressText = c.pTorr != null ? `${c.pTorr} Torr` : `${formatFixed(c.pKpa, 2)} kPa`;
+        } else if (c.gapMm != null && (c.expCenterRateUmH != null || c.predCenterRateUmH != null || c.expRateUmH != null || c.predRateUmH != null)) {
+          const pTorr = c.P_torr ?? c.pTorr;
+          const pKpa = c.P_kPa ?? c.pKpa;
+          const pressText = pTorr != null ? `${pTorr} Torr` : `${formatFixed(pKpa, 2)} kPa`;
+          const flowText = c.flowSccm != null
+            ? ` · ${c.flowSccm} sccm`
+            : (c.flowSlm != null ? ` · ${Math.round(Number(c.flowSlm) * 1000)} sccm` : '');
+          const expRate = c.expCenterRateUmH ?? c.expRateUmH;
+          const predRate = c.predCenterRateUmH ?? c.predRateUmH;
           out.push({
             preset: row.modelPreset,
             caseId,
-            condition: `1300 °C · ${c.gapMm} mm · ${pressText}${c.flowSccm != null ? ` · ${c.flowSccm} sccm` : ''}`,
-            observed: `${formatFixed(c.expRateUmH, 2)} µm/h`,
-            predicted: `${formatFixed(c.predRateUmH, 2)} µm/h${c.sootCarbonLossPct != null ? ` (soot ${formatFixed(c.sootCarbonLossPct, 1)}%)` : ''}`,
-            error: c.relErrorPct != null ? formatPct(c.relErrorPct, 2, true) : '—',
+            condition: `1300 °C · ${c.gapMm} mm · ${pressText}${flowText}`,
+            observed: `${formatFixed(expRate, 2)} µm/h`,
+            predicted: `${formatFixed(predRate, 2)} µm/h${c.sootCarbonLossPct != null ? ` (soot ${formatFixed(c.sootCarbonLossPct, 1)}%)` : ''}`,
+            error: c.relErrorPct != null ? formatPct(c.relErrorPct, 2, true) : (c.errUmH != null ? `${Number(c.errUmH) >= 0 ? '+' : ''}${formatFixed(c.errUmH, 2)} µm/h` : '—'),
             failedSteps: Number(c.failedSteps ?? 0),
             carbonImbalancePct: c.carbonImbalancePct ?? null,
           });

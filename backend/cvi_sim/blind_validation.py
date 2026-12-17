@@ -20,7 +20,7 @@ import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
 from .config import HIGH_T_METHANE_KINETICS_MODELS, ArrangementObject, Config
-from .geometry import build_axisymmetric_grid
+from .geometry import GAS, build_axisymmetric_grid
 from .m7_pah_kinetics import is_m7_pah_kinetics, m7_pyrene_diffusivity
 from .m8_propane_pah_kinetics import is_m8_propane_pah_kinetics
 from .materials import (
@@ -973,7 +973,8 @@ def _rho_to_sv_thickness_um(
 ) -> float:
     """Specific-surface-area integrated coating thickness delta = delta_V / S_v_avg [um]."""
     drho_kg = max(rho - rho0, 0.0) * 1000.0
-    eps_end = max(0.06, eps0 - drho_kg / RHO_PYC)
+    eps_floor = effective_closure_porosity(micro_model, orientation, eps0=eps0)
+    eps_end = max(eps_floor, eps0 - drho_kg / RHO_PYC)
     _, sv0 = felt_surface_area(
         np.array([eps0]), eps0, fiber_radius_m=rf_um * 1.0e-6, model=micro_model, fiber_orientation=orientation
     )
@@ -2618,9 +2619,13 @@ def _eval_burgio2014(
 
             rho_grid, x_mm, y_mm = _extract_stage_density_grid(res, -1)
             r_mask = np.abs(x_mm) <= 25.0
-            y_mask = (y_mm >= -7.5) & (y_mm <= 7.5)
+            half_y = max(7.5, 0.5 * (h_tube / float(mesh.ny)) + 0.5)
+            y_mask = (y_mm >= -half_y) & (y_mm <= half_y)
             sub_raw = rho_grid[np.ix_(y_mask, r_mask)]
             sub = sub_raw[sub_raw > 1.0e-6]
+            if sub.size == 0:
+                sub = rho_grid[:, r_mask]
+                sub = sub[sub > 1.0e-6]
             rho_mean = float(res["frames"][-1]["mean"])
             rho_outer = float(np.percentile(sub, 95)) if sub.size else rho_mean
             rho_inner = float(np.percentile(sub, 10)) if sub.size else rho_mean
@@ -2720,9 +2725,8 @@ def _eval_sohda1998(
     grid: BlindGridResolution,
     cancel_event: Optional[threading.Event] = None,
 ) -> dict[str, Any]:
-    h_tube = 240.0
+    h_tube = 220.0
     t_c = 1300.0
-    dims = _bare_dims(grid, (24, 48))
     block = ArrangementObject(
         id="sohda98-block",
         kind="baffle",
@@ -2733,7 +2737,7 @@ def _eval_sohda1998(
         y=0.0,
         z=0.0,
         diameter=56.0,
-        height=220.0,
+        thickness=220.0,
     )
 
     # Cache by (kineticsModel, wallReactionMode) since empty annular channel has no porous felt dependence
@@ -2778,7 +2782,9 @@ def _eval_sohda1998(
                     **_M1_FROZEN_KWARGS,
                 )
                 cfg = base_cfg.model_copy(update={"pressure": p_kpa})
-            mesh = build_axisymmetric_grid(cfg, [block], bare_dimensions=dims)
+            # 1 mm-aligned standard radial mesh (nr=37 for ID=74 mm, nr=43 for ID=86 mm) puts a grid face cleanly at r=28.0 mm
+            case_dims = _bare_dims(grid, (int(round(d_tube / 2.0)), 60))
+            mesh = build_axisymmetric_grid(cfg, [block], bare_dimensions=case_dims)
             ny, nr = mesh.ny, mesh.nr
             T_K = np.full((ny, nr), t_c + 273.15, dtype=np.float64)
             eps_init = np.ones((ny, nr), dtype=np.float64)
@@ -2798,7 +2804,10 @@ def _eval_sohda1998(
             )
             elapsed = time.perf_counter() - t0
 
-            gas_cols = np.where(mesh.r_centers * 1000.0 >= 28.0)[0]
+            y_mid_idx = int(np.argmin(np.abs(mesh.y_centers)))
+            gas_cols = np.where((mesh.region[y_mid_idx, :] == GAS) & (mesh.r_centers * 1000.0 >= 28.0))[0]
+            if gas_cols.size == 0:
+                gas_cols = np.where(mesh.region[y_mid_idx, :] == GAS)[0]
             wall_col = int(gas_cols[0]) if gas_cols.size > 0 else int(np.argmin(np.abs(mesh.r_centers * 1000.0 - 28.5)))
             zero_mask = np.zeros((ny, nr), dtype=bool)
             kin = _reaction_rates(cfg, T_K, micro, j_zero, porous_mask=zero_mask)
@@ -2818,9 +2827,9 @@ def _eval_sohda1998(
             if sp_res.c6 is not None and "k_s6" in kin:
                 r_flux = r_flux + terms["base3"] * 16.0 * kin["k_s6"] * sp_res.c6
             v_um_h = r_flux[:, wall_col] * (M_CARBON / RHO_PYC) * 3600.0 * 1.0e6
-            y_mid_idx = int(np.argmin(np.abs(mesh.y_centers)))
             pred_center = float(v_um_h[y_mid_idx])
-            pred_peak = float(np.max(v_um_h))
+            gas_rows = mesh.region[:, wall_col] == GAS
+            pred_peak = float(np.max(v_um_h[gas_rows])) if np.any(gas_rows) else pred_center
             exp_center = float(item["expCenterRateUmH"])
             err = pred_center - exp_center
             errs_all.append(err)

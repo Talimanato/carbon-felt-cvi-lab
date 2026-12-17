@@ -206,12 +206,17 @@ _VALID_MICROSTRUCTURE_MODELS = (
 M4_P2_CLOSURE_BAND = 0.04
 
 
-def effective_closure_porosity(model: str, fiber_orientation: str = "isotropic") -> float:
+def effective_closure_porosity(
+    model: str,
+    fiber_orientation: str = "isotropic",
+    *,
+    eps0: Optional[float] = None,
+) -> float:
     """Return effective pore closure threshold [0..1] consistent with directional percolation."""
     if model == "m8-laminate-crack":
-        from .m8_laminate import EPS_CLOSED_LAM
+        from .m8_laminate import EPS_CLOSED_LAM, laminate_closure_porosity
 
-        return EPS_CLOSED_LAM
+        return laminate_closure_porosity(eps0) if eps0 is not None else EPS_CLOSED_LAM
     if model == "m7-dual-scale-tow":
         return EPS_CLOSED
     if model == "rikvold-stell-ts":
@@ -223,12 +228,17 @@ def effective_closure_porosity(model: str, fiber_orientation: str = "isotropic")
     return EPS_CLOSED
 
 
-def stefan_percolation_porosity(model: str, fiber_orientation: str = "isotropic") -> float:
+def stefan_percolation_porosity(
+    model: str,
+    fiber_orientation: str = "isotropic",
+    *,
+    eps0: Optional[float] = None,
+) -> float:
     """Return percolation cutoff used by the M4-P1 Stefan-flow Darcy-percolation gate."""
     if model == "m8-laminate-crack":
-        from .m8_laminate import EPS_CLOSED_LAM
+        from .m8_laminate import EPS_CLOSED_LAM, laminate_closure_porosity
 
-        return EPS_CLOSED_LAM
+        return laminate_closure_porosity(eps0) if eps0 is not None else EPS_CLOSED_LAM
     if model == "m7-dual-scale-tow":
         return EPS_CLOSED
     if model != "legacy":
