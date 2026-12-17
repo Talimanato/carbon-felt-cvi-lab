@@ -20,7 +20,7 @@ import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
 from .config import HIGH_T_METHANE_KINETICS_MODELS, ArrangementObject, Config
-from .geometry import GAS, build_axisymmetric_grid
+from .geometry import GAS, POROUS, build_axisymmetric_grid
 from .m7_pah_kinetics import is_m7_pah_kinetics, m7_pyrene_diffusivity
 from .m8_propane_pah_kinetics import is_m8_propane_pah_kinetics
 from .m9_methane_creck_kinetics import is_m9_methane_kinetics
@@ -227,6 +227,33 @@ FROZEN_BLIND_MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "microstructureModel": "m8-laminate-crack",
         "kineticsModel": "m9-propane-2tier-pah",
         "wallReactionMode": "off",
+        "supportedGases": ["propane"],
+    },
+    "m10-methane-creck-pah-wall-overcoat": {
+        "id": "m10-methane-creck-pah-wall-overcoat",
+        "label": "Frozen TS-Bosanquet + M9 Methane 2-Tier PAH CRECK + Graphite Wall + M10 Overcoat Crust (M1 adaptive)",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "m9-methane-creck-pah",
+        "wallReactionMode": "graphite-wall",
+        "overcoatModel": "external-crust",
+        "supportedGases": ["methane"],
+    },
+    "m10-dual-scale-propane-2tier-pah-wall-overcoat": {
+        "id": "m10-dual-scale-propane-2tier-pah-wall-overcoat",
+        "label": "Frozen M7 Dual-Scale Tow + M9 Propane 2-Tier PAH + Graphite Wall + M10 Overcoat Crust (M1 adaptive)",
+        "microstructureModel": "m7-dual-scale-tow",
+        "kineticsModel": "m9-propane-2tier-pah",
+        "wallReactionMode": "graphite-wall",
+        "overcoatModel": "external-crust",
+        "supportedGases": ["propane"],
+    },
+    "m10-laminate-propane-2tier-pah-overcoat": {
+        "id": "m10-laminate-propane-2tier-pah-overcoat",
+        "label": "Frozen M8 Laminate-Crack + M9 Propane 2-Tier PAH + M10 Overcoat Crust (M1 adaptive)",
+        "microstructureModel": "m8-laminate-crack",
+        "kineticsModel": "m9-propane-2tier-pah",
+        "wallReactionMode": "off",
+        "overcoatModel": "external-crust",
         "supportedGases": ["propane"],
     },
 }
@@ -1073,11 +1100,14 @@ def _max_finite(values: list[float | None]) -> float | None:
 
 def _make_skipped_preset_row(preset: dict[str, Any], dataset_gas: str) -> dict[str, Any]:
     wall_mode = preset.get("wallReactionMode", "off")
+    overcoat_mode = preset.get("overcoatModel", "off")
     pid = str(preset["id"])
     km = str(preset["kineticsModel"])
     if dataset_gas == "methane" and "methane" not in preset.get("supportedGases", []):
         skip_code = "PRESET_PROPANE_ONLY"
-        if km == "m9-propane-2tier-pah":
+        if pid.startswith("m10-"):
+            prefix = "M10 propane overcoat crust preset"
+        elif km == "m9-propane-2tier-pah":
             prefix = "M9 propane 2-tier PAH preset"
         elif km == "m8-propane-pah":
             prefix = "M8 propane heavy-PAH preset"
@@ -1091,7 +1121,9 @@ def _make_skipped_preset_row(preset: dict[str, Any], dataset_gas: str) -> dict[s
         )
     else:
         skip_code = "PRESET_METHANE_ONLY"
-        if km == "m9-methane-creck-pah":
+        if pid.startswith("m10-"):
+            prefix = "M10 methane overcoat crust preset"
+        elif km == "m9-methane-creck-pah":
             prefix = "M9 methane 2-tier PAH CRECK preset"
         elif pid.startswith("m8-laminate-"):
             prefix = "M8 laminate-crack methane preset"
@@ -1107,7 +1139,7 @@ def _make_skipped_preset_row(preset: dict[str, Any], dataset_gas: str) -> dict[s
             f"{prefix} '{pid}' ({km}) supports methane (CH4) only; "
             f"skipped automatically on {dataset_gas} dataset."
         )
-    return {
+    row: dict[str, Any] = {
         "modelPreset": preset["id"],
         "microstructureModel": preset["microstructureModel"],
         "kineticsModel": preset["kineticsModel"],
@@ -1121,6 +1153,9 @@ def _make_skipped_preset_row(preset: dict[str, Any], dataset_gas: str) -> dict[s
         "displaySummary": None,
         "displayCases": [],
     }
+    if overcoat_mode != "off":
+        row["overcoatModel"] = overcoat_mode
+    return row
 
 
 def _eval_jeong2019(
@@ -1160,6 +1195,7 @@ def _eval_jeong2019(
             rows.append(_make_skipped_preset_row(preset, "methane"))
             continue
         wall_mode = preset.get("wallReactionMode", "off")
+        overcoat_mode = preset.get("overcoatModel", "off")
         pair: dict[str, Any] = {}
         display_cases: list[dict[str, Any]] = []
         for case_id, ch4_pct, carrier in (("P5", 5.0, "hydrogen"), ("P100", 100.0, "nitrogen")):
@@ -1195,6 +1231,7 @@ def _eval_jeong2019(
                 microstructureModel=preset["microstructureModel"],
                 kineticsModel=preset["kineticsModel"],
                 wallReactionMode=wall_mode,
+                overcoatModel=overcoat_mode,
                 **_M1_FROZEN_KWARGS,
             )
             mesh = build_axisymmetric_grid(cfg, objs, bare_dimensions=dims)
@@ -1249,6 +1286,9 @@ def _eval_jeong2019(
                 "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
             }
+            if overcoat_mode == "external-crust":
+                oc = res["diagnostics"].get("overcoat") or {}
+                pair[case_id]["overcoatMeanUm"] = round(float(oc.get("meanThicknessUm") or 0.0), 4)
             cond_str = "1200 °C, 1.33 kPa, 5% CH4/95% H2" if case_id == "P5" else "1200 °C, 1.33 kPa, 100% CH4"
             display_cases.append({
                 "caseId": case_id,
@@ -1266,7 +1306,7 @@ def _eval_jeong2019(
         total_failed = pair["P5"]["failedSteps"] + pair["P100"]["failedSteps"]
         total_elapsed = round(pair["P5"]["elapsedSec"] + pair["P100"]["elapsedSec"], 3)
         max_c = _max_finite([pair["P5"]["carbonImbalancePct"], pair["P100"]["carbonImbalancePct"]])
-        rows.append({
+        jeong_row: dict[str, Any] = {
             "modelPreset": preset["id"],
             "microstructureModel": preset["microstructureModel"],
             "kineticsModel": preset["kineticsModel"],
@@ -1290,7 +1330,10 @@ def _eval_jeong2019(
                 "elapsedSec": total_elapsed,
             },
             "displayCases": display_cases,
-        })
+        }
+        if overcoat_mode != "off":
+            jeong_row["overcoatModel"] = overcoat_mode
+        rows.append(jeong_row)
     return {
         "sourceId": "jeong2019-kicet",
         "split": "blind",
@@ -1331,6 +1374,7 @@ def _eval_nam2020(
             model_summaries.append(_make_skipped_preset_row(preset, "methane"))
             continue
         wall_mode = preset.get("wallReactionMode", "off")
+        overcoat_mode = preset.get("overcoatModel", "off")
         case_rows: list[dict[str, Any]] = []
         display_cases: list[dict[str, Any]] = []
         rho_errs: list[float] = []
@@ -1372,6 +1416,7 @@ def _eval_nam2020(
                 microstructureModel=preset["microstructureModel"],
                 kineticsModel=preset["kineticsModel"],
                 wallReactionMode=wall_mode,
+                overcoatModel=overcoat_mode,
                 **_M1_FROZEN_KWARGS,
             )
             cfg = base_cfg.model_copy(update={"initialDensity": c["rho0"], "fiberDensity": rho_skel})
@@ -1394,7 +1439,7 @@ def _eval_nam2020(
             failed_steps = int((na.get("speciesConvergence") or {}).get("failedSteps", 0))
             c_imb = na.get("carbonImbalancePct")
             c_imbs.append(c_imb)
-            case_rows.append({
+            nam_case_row: dict[str, Any] = {
                 "caseId": c["id"],
                 "sweep": c["sweep"],
                 "P_kPa": c["P_kPa"],
@@ -1410,7 +1455,11 @@ def _eval_nam2020(
                 "failedSteps": failed_steps,
                 "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
-            })
+            }
+            if overcoat_mode == "external-crust":
+                oc = res["diagnostics"].get("overcoat") or {}
+                nam_case_row["overcoatMeanUm"] = round(float(oc.get("meanThicknessUm") or 0.0), 4)
+            case_rows.append(nam_case_row)
             display_cases.append({
                 "caseId": c["id"],
                 "condition": f"{c['T_C']:.0f} °C, {c['P_kPa']:g} kPa, 33% CH4/H2, 10 h",
@@ -1430,7 +1479,7 @@ def _eval_nam2020(
         open_mape = round(float(np.mean(open_drho_abs_rel)), 2)
         total_failed = sum(r["failedSteps"] for r in case_rows)
         total_elapsed = round(sum(r["elapsedSec"] for r in case_rows), 3)
-        model_summaries.append({
+        nam_summary: dict[str, Any] = {
             "modelPreset": preset["id"],
             "microstructureModel": preset["microstructureModel"],
             "kineticsModel": preset["kineticsModel"],
@@ -1456,7 +1505,10 @@ def _eval_nam2020(
                 "elapsedSec": total_elapsed,
             },
             "displayCases": display_cases,
-        })
+        }
+        if overcoat_mode != "off":
+            nam_summary["overcoatModel"] = overcoat_mode
+        model_summaries.append(nam_summary)
     return {
         "sourceId": "nam2020-vast",
         "split": "blind",
@@ -1503,6 +1555,7 @@ def _eval_benzinger_part23(
             model_summaries.append(_make_skipped_preset_row(preset, "methane"))
             continue
         wall_mode = preset.get("wallReactionMode", "off")
+        overcoat_mode = preset.get("overcoatModel", "off")
         case_rows: list[dict[str, Any]] = []
         display_cases: list[dict[str, Any]] = []
         b2_end: list[float] = []
@@ -1549,6 +1602,7 @@ def _eval_benzinger_part23(
                 microstructureModel=preset["microstructureModel"],
                 kineticsModel=preset["kineticsModel"],
                 wallReactionMode=wall_mode,
+                overcoatModel=overcoat_mode,
                 **_M1_FROZEN_KWARGS,
             )
             cfg = base_cfg.model_copy(
@@ -1583,7 +1637,7 @@ def _eval_benzinger_part23(
             elif s["series"] == "Part-III-pure":
                 b3_end.append(abs(end_rel_err))
                 b3_tr.append(tr_rmse)
-            case_rows.append({
+            benz_row: dict[str, Any] = {
                 "caseId": s["id"],
                 "series": s["series"],
                 "pCh4Kpa": p_ch4_kpa,
@@ -1598,7 +1652,11 @@ def _eval_benzinger_part23(
                 "failedSteps": failed_steps,
                 "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
-            })
+            }
+            if overcoat_mode == "external-crust":
+                oc = res["diagnostics"].get("overcoat") or {}
+                benz_row["overcoatMeanUm"] = round(float(oc.get("meanThicknessUm") or 0.0), 4)
+            case_rows.append(benz_row)
             display_cases.append({
                 "caseId": s["id"],
                 "condition": f"1100 °C, pCH4={p_ch4_kpa:g}/P={p_tot_kpa:g} kPa, {t_max} h",
@@ -1617,7 +1675,7 @@ def _eval_benzinger_part23(
         p3_tr_m = round(float(np.mean(b3_tr)), 4) if b3_tr else None
         total_failed = sum(r["failedSteps"] for r in case_rows)
         total_elapsed = round(sum(r["elapsedSec"] for r in case_rows), 3)
-        model_summaries.append({
+        benz_summary: dict[str, Any] = {
             "modelPreset": preset["id"],
             "microstructureModel": preset["microstructureModel"],
             "kineticsModel": preset["kineticsModel"],
@@ -1642,7 +1700,10 @@ def _eval_benzinger_part23(
                 "elapsedSec": total_elapsed,
             },
             "displayCases": display_cases,
-        })
+        }
+        if overcoat_mode != "off":
+            benz_summary["overcoatModel"] = overcoat_mode
+        model_summaries.append(benz_summary)
     return {
         "sourceId": "benzinger1998-1999-part23",
         "split": "blind",
@@ -1686,6 +1747,7 @@ def _eval_vignoles2012(
 
         micro_model = preset["microstructureModel"]
         wall_mode = preset.get("wallReactionMode", "off")
+        overcoat_mode = preset.get("overcoatModel", "off")
         case_rows: list[dict[str, Any]] = []
         display_cases: list[dict[str, Any]] = []
         border_errs_cyl: list[float] = []
@@ -1742,6 +1804,7 @@ def _eval_vignoles2012(
                 microstructureModel=micro_model,
                 kineticsModel=preset["kineticsModel"],
                 wallReactionMode=wall_mode,
+                overcoatModel=overcoat_mode,
                 **_M1_FROZEN_KWARGS,
             )
             cfg = base_cfg.model_copy(update={
@@ -1848,6 +1911,10 @@ def _eval_vignoles2012(
                     row_entry["outletLightPahPpm"] = round(float(na.get("outletLightPahPpm") or 0.0), 4)
                 row_entry["sootCarbonLossPct"] = round(float(na.get("sootCarbonLossPct") or 0.0), 4)
                 row_entry["wallDepositionPct"] = round(float(na.get("wallDepositionPct") or 0.0), 4)
+            if overcoat_mode == "external-crust":
+                oc = res["diagnostics"].get("overcoat") or {}
+                row_entry["overcoatMeanUm"] = round(float(oc.get("meanThicknessUm") or 0.0), 4)
+                row_entry["sealedExternalAreaFractionPct"] = round(float(oc.get("sealedExternalAreaFractionPct") or 0.0), 2)
             case_rows.append(row_entry)
             if d_border_macro is not None and d_center_macro is not None and b_err_macro is not None and c_err_macro is not None:
                 pred_str = f"{d_border_macro:.2f} / {d_center_macro:.2f} µm (δ_macro; Cyl {d_border_cyl:.2f}/{d_center_cyl:.2f})"
@@ -1918,6 +1985,8 @@ def _eval_vignoles2012(
                 {"key": "centerMapeMacro", "label": "5-Preform Center MAPE (δ_macro)", "value": c_mape_mac, "unit": "%"},
                 *primary_metrics_v,
             ]
+        if overcoat_mode != "off":
+            summary_entry["overcoatModel"] = overcoat_mode
         model_summaries.append(summary_entry)
     return {
         "sourceId": "vignoles2012-lcts-propane",
@@ -1965,6 +2034,7 @@ def _eval_park1994(
 
         micro_model = preset["microstructureModel"]
         wall_mode = preset.get("wallReactionMode", "off")
+        overcoat_mode = preset.get("overcoatModel", "off")
         case_rows: list[dict[str, Any]] = []
         display_cases: list[dict[str, Any]] = []
         rho_errs: list[float] = []
@@ -2007,6 +2077,7 @@ def _eval_park1994(
                 microstructureModel=micro_model,
                 kineticsModel=preset["kineticsModel"],
                 wallReactionMode=wall_mode,
+                overcoatModel=overcoat_mode,
                 **_M1_FROZEN_KWARGS,
             )
             cfg = base_cfg.model_copy(update={
@@ -2091,6 +2162,12 @@ def _eval_park1994(
                 if is_m9_propane_2tier_kinetics(preset["kineticsModel"]):
                     park_row["outletLightPahPpm"] = round(float(na.get("outletLightPahPpm") or 0.0), 4)
                 park_row["sootCarbonLossPct"] = round(float(na.get("sootCarbonLossPct") or 0.0), 4)
+            if overcoat_mode == "external-crust":
+                oc = res["diagnostics"].get("overcoat") or {}
+                park_row["bottomOvercoatUm"] = round(float(oc.get("bottomThicknessUm") or 0.0), 4)
+                park_row["topOvercoatUm"] = round(float(oc.get("topThicknessUm") or 0.0), 4)
+                park_row["overcoatMeanUm"] = round(float(oc.get("meanThicknessUm") or 0.0), 4)
+                park_row["sealedExternalAreaFractionPct"] = round(float(oc.get("sealedExternalAreaFractionPct") or 0.0), 2)
             case_rows.append(park_row)
             err_txt = (
                 f"{rho_pred - r['bulkDensityExp']:+.4f} g/cm³ ({rel_drho:+.0f}% Δρ)"
@@ -2119,7 +2196,13 @@ def _eval_park1994(
         dsc_rmse = round(float(np.sqrt(np.mean(np.square(grad_errs)))), 4)
         total_failed = sum(r["failedSteps"] for r in case_rows)
         total_elapsed = round(sum(r["elapsedSec"] for r in case_rows), 3)
-        model_summaries.append({
+        park_primary_metrics = [
+            {"key": "all8RhoRmse", "label": "All-8 ρ RMSE", "value": all_rmse, "unit": "g/cm³"},
+            {"key": "all8RhoMae", "label": "All-8 ρ MAE", "value": all_mae, "unit": "g/cm³"},
+            {"key": "spearmanR", "label": "Spearman Rank r", "value": sp_r if sp_r is not None else "—", "unit": ""},
+            {"key": "dScRmse", "label": "64-Slice Δρ_S-C RMSE", "value": dsc_rmse, "unit": "g/cm³"},
+        ]
+        park_summary: dict[str, Any] = {
             "modelPreset": preset["id"],
             "microstructureModel": micro_model,
             "kineticsModel": preset["kineticsModel"],
@@ -2134,18 +2217,23 @@ def _eval_park1994(
             "surfMinusCoreRmseGcm3": dsc_rmse,
             "cases": case_rows,
             "displaySummary": {
-                "primaryMetrics": [
-                    {"key": "all8RhoRmse", "label": "All-8 ρ RMSE", "value": all_rmse, "unit": "g/cm³"},
-                    {"key": "all8RhoMae", "label": "All-8 ρ MAE", "value": all_mae, "unit": "g/cm³"},
-                    {"key": "spearmanR", "label": "Spearman Rank r", "value": sp_r if sp_r is not None else "—", "unit": ""},
-                    {"key": "dScRmse", "label": "64-Slice Δρ_S-C RMSE", "value": dsc_rmse, "unit": "g/cm³"},
-                ],
+                "primaryMetrics": park_primary_metrics,
                 "failedSteps": total_failed,
                 "maxCarbonImbalancePct": _max_finite(c_imbs),
                 "elapsedSec": total_elapsed,
             },
             "displayCases": display_cases,
-        })
+        }
+        if overcoat_mode == "external-crust":
+            exp_bot_vec = np.array([float(r.get("crustBottomUm") or 0.0) for r in _PARK1994_RUNS], dtype=np.float64)
+            pred_bot_vec = np.array([float(c.get("bottomOvercoatUm") or 0.0) for c in case_rows], dtype=np.float64)
+            bot_sp_r = _spearman_rank_corr(exp_bot_vec, pred_bot_vec)
+            park_summary["overcoatModel"] = overcoat_mode
+            park_summary["table4BottomSpearmanR"] = bot_sp_r
+            park_primary_metrics.append(
+                {"key": "table4BottomSpearmanR", "label": "Table 4 Bottom Crust Spearman r", "value": bot_sp_r if bot_sp_r is not None else "—", "unit": ""}
+            )
+        model_summaries.append(park_summary)
     return {
         "sourceId": "park1994-krict-propane",
         "split": "blind",
@@ -2406,6 +2494,7 @@ def _eval_sohda1997(
             model_summaries.append(_make_skipped_preset_row(preset, "methane"))
             continue
         wall_mode = preset.get("wallReactionMode", "off")
+        overcoat_mode = preset.get("overcoatModel", "off")
         axial_bundle = _run_axial_and_speciation(preset["kineticsModel"], preset["microstructureModel"], wall_mode)
 
         felt_rows: list[dict[str, Any]] = []
@@ -2463,6 +2552,7 @@ def _eval_sohda1997(
                     microstructureModel=preset["microstructureModel"],
                     kineticsModel=preset["kineticsModel"],
                     wallReactionMode=wall_mode,
+                    overcoatModel=overcoat_mode,
                     **_M1_FROZEN_KWARGS,
                 )
                 cfg = base_cfg.model_copy(update={"initialDensity": rho0})
@@ -2478,6 +2568,7 @@ def _eval_sohda1997(
                     microstructureModel=preset["microstructureModel"],
                     kineticsModel=preset["kineticsModel"],
                     wallReactionMode=wall_mode,
+                    overcoatModel=overcoat_mode,
                     **_M1_FROZEN_KWARGS,
                 )
                 cfg = base_cfg.model_copy(update={"initialDensity": rho0, "temperature": t_c})
@@ -2507,7 +2598,7 @@ def _eval_sohda1997(
                 pah_ppms.append(float(na.get("outletPahPpm") or 0.0))
             if is_m9_methane_preset:
                 light_pah_ppms.append(float(na.get("outletLightPahPpm") or 0.0))
-            felt_rows.append({
+            felt_entry: dict[str, Any] = {
                 "caseId": c["id"],
                 "subBenchmark": "3B-rayon-felt",
                 "T_C": t_c,
@@ -2523,7 +2614,12 @@ def _eval_sohda1997(
                 "failedSteps": failed_steps,
                 "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
-            })
+            }
+            if overcoat_mode == "external-crust":
+                oc = res["diagnostics"].get("overcoat") or {}
+                felt_entry["overcoatMeanUm"] = round(float(oc.get("meanThicknessUm") or 0.0), 4)
+                felt_entry["sealedExternalAreaFractionPct"] = round(float(oc.get("sealedExternalAreaFractionPct") or 0.0), 2)
+            felt_rows.append(felt_entry)
             display_cases.append({
                 "caseId": c["id"],
                 "condition": f"{t_c:.0f} °C, 20 Torr, 0.27 SLM CH4, {hrs:.0f} h{' (OOW)' if c['outOfWindow'] else ''}",
@@ -2601,6 +2697,12 @@ def _eval_sohda1997(
             sohda_summary["maxOutletPahPpm"] = max_pah_ppm
         if is_m9_methane_preset and max_light_pah_ppm is not None:
             sohda_summary["maxOutletLightPahPpm"] = max_light_pah_ppm
+        if overcoat_mode == "external-crust":
+            sohda_summary["overcoatModel"] = overcoat_mode
+            sohda_summary["felt1400OvercoatUm"] = felt_1400["overcoatMeanUm"]
+            primary_metrics.append(
+                {"key": "felt1400OvercoatUm", "label": "Felt 1400 °C Overcoat (Exp 95.5)", "value": felt_1400["overcoatMeanUm"], "unit": "µm"}
+            )
         model_summaries.append(sohda_summary)
     return {
         "sourceId": "sohda1997-tanso-methane",
@@ -2650,6 +2752,7 @@ def _eval_burgio2014(
         micro_model = preset["microstructureModel"]
         kin_model = preset["kineticsModel"]
         wall_mode = preset.get("wallReactionMode", "off")
+        overcoat_mode = preset.get("overcoatModel", "off")
         eps_floor = effective_closure_porosity(micro_model, "isotropic")
         case_rows: list[dict[str, Any]] = []
         display_cases: list[dict[str, Any]] = []
@@ -2692,6 +2795,7 @@ def _eval_burgio2014(
                 microstructureModel=micro_model,
                 kineticsModel=kin_model,
                 wallReactionMode=wall_mode,
+                overcoatModel=overcoat_mode,
                 **_M1_FROZEN_KWARGS,
             )
             mesh = build_axisymmetric_grid(cfg, objs, bare_dimensions=dims)
@@ -2699,14 +2803,17 @@ def _eval_burgio2014(
             elapsed = time.perf_counter() - t0
 
             rho_grid, x_mm, y_mm = _extract_stage_density_grid(res, -1)
-            r_mask = np.abs(x_mm) <= 25.0
-            half_y = max(7.5, 0.5 * (h_tube / float(mesh.ny)) + 0.5)
-            y_mask = (y_mm >= -half_y) & (y_mm <= half_y)
-            sub_raw = rho_grid[np.ix_(y_mask, r_mask)]
-            sub = sub_raw[sub_raw > 1.0e-6]
-            if sub.size == 0:
-                sub = rho_grid[:, r_mask]
-                sub = sub[sub > 1.0e-6]
+            if overcoat_mode == "external-crust" and rho_grid.shape == (mesh.ny, 2 * mesh.nr):
+                sub = rho_grid[:, mesh.nr:][mesh.region == POROUS]
+            else:
+                r_mask = np.abs(x_mm) <= 25.0
+                half_y = max(7.5, 0.5 * (h_tube / float(mesh.ny)) + 0.5)
+                y_mask = (y_mm >= -half_y) & (y_mm <= half_y)
+                sub_raw = rho_grid[np.ix_(y_mask, r_mask)]
+                sub = sub_raw[sub_raw > 1.0e-6]
+                if sub.size == 0:
+                    sub = rho_grid[:, r_mask]
+                    sub = sub[sub > 1.0e-6]
             rho_mean = float(res["frames"][-1]["mean"])
             rho_outer = float(np.percentile(sub, 95)) if sub.size else rho_mean
             rho_inner = float(np.percentile(sub, 10)) if sub.size else rho_mean
@@ -2729,7 +2836,7 @@ def _eval_burgio2014(
             c_imb = na.get("carbonImbalancePct")
             c_imbs.append(c_imb)
             pred_ratio = round(r_out / max(r_in, 1.0e-6), 2)
-            case_rows.append({
+            burgio_case: dict[str, Any] = {
                 "caseId": r["id"],
                 "T_C": t_c,
                 "hours": hrs,
@@ -2747,7 +2854,20 @@ def _eval_burgio2014(
                 "failedSteps": failed_steps,
                 "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
-            })
+            }
+            if overcoat_mode == "external-crust":
+                oc = res["diagnostics"].get("overcoat") or {}
+                oc_mean_um = float(oc.get("meanThicknessUm") or 0.0)
+                oc_max_um = float(oc.get("maxThicknessUm") or 0.0)
+                oc_sealed_pct = float(oc.get("sealedExternalAreaFractionPct") or 0.0)
+                outer_comb_um_h = r_out + oc_mean_um / hrs
+                outer_comb_ratio = round(outer_comb_um_h / max(r_in, 1.0e-6), 2)
+                burgio_case["outerCombinedUmH"] = round(outer_comb_um_h, 4)
+                burgio_case["outerCombinedMaxUmH"] = round(r_out + oc_max_um / hrs, 4)
+                burgio_case["overcoatMeanUm"] = round(oc_mean_um, 4)
+                burgio_case["sealedExternalAreaFractionPct"] = round(oc_sealed_pct, 2)
+                burgio_case["predOuterCombinedOverInner"] = outer_comb_ratio
+            case_rows.append(burgio_case)
             display_cases.append({
                 "caseId": r["id"],
                 "condition": f"{t_c:.0f} °C, 1.8 kPa, 25% CH4/75% H2, 3.2 SLM, {hrs:.0f} h (ID 300 mm)",
@@ -2766,7 +2886,13 @@ def _eval_burgio2014(
         cvi3 = next(c for c in case_rows if c["caseId"] == "CVI3")
         total_failed = sum(c["failedSteps"] for c in case_rows)
         total_elapsed = round(sum(c["elapsedSec"] for c in case_rows), 3)
-        model_summaries.append({
+        burgio_primary_metrics = [
+            {"key": "innerMae", "label": "3-Run Inner Rate MAE", "value": inner_mae, "unit": "µm/h"},
+            {"key": "outerMae", "label": "3-Run Outer Rate MAE", "value": outer_mae, "unit": "µm/h"},
+            {"key": "cvi3Outer", "label": "CVI3 1300 °C Outer (Exp 0.70)", "value": cvi3["predOuterUmH"], "unit": "µm/h"},
+            {"key": "cvi3Ratio", "label": "CVI3 O/I Ratio (Exp 35x)", "value": cvi3["predOuterOverInner"], "unit": "x"},
+        ]
+        burgio_summary: dict[str, Any] = {
             "modelPreset": preset["id"],
             "microstructureModel": micro_model,
             "kineticsModel": kin_model,
@@ -2780,18 +2906,24 @@ def _eval_burgio2014(
             "cvi3OuterOverInnerPred": cvi3["predOuterOverInner"],
             "cases": case_rows,
             "displaySummary": {
-                "primaryMetrics": [
-                    {"key": "innerMae", "label": "3-Run Inner Rate MAE", "value": inner_mae, "unit": "µm/h"},
-                    {"key": "outerMae", "label": "3-Run Outer Rate MAE", "value": outer_mae, "unit": "µm/h"},
-                    {"key": "cvi3Outer", "label": "CVI3 1300 °C Outer (Exp 0.70)", "value": cvi3["predOuterUmH"], "unit": "µm/h"},
-                    {"key": "cvi3Ratio", "label": "CVI3 O/I Ratio (Exp 35x)", "value": cvi3["predOuterOverInner"], "unit": "x"},
-                ],
+                "primaryMetrics": burgio_primary_metrics,
                 "failedSteps": total_failed,
                 "maxCarbonImbalancePct": _max_finite(c_imbs),
                 "elapsedSec": total_elapsed,
             },
             "displayCases": display_cases,
-        })
+        }
+        if overcoat_mode == "external-crust":
+            burgio_summary["overcoatModel"] = overcoat_mode
+            burgio_summary["cvi3OuterCombinedUmH"] = cvi3["outerCombinedUmH"]
+            burgio_summary["cvi3OvercoatMeanUm"] = cvi3["overcoatMeanUm"]
+            burgio_summary["cvi3OuterCombinedOverInner"] = cvi3["predOuterCombinedOverInner"]
+            burgio_primary_metrics.extend([
+                {"key": "cvi3OuterCombined", "label": "CVI3 Outer Combined (Exp 0.70)", "value": cvi3["outerCombinedUmH"], "unit": "µm/h"},
+                {"key": "cvi3OvercoatMean", "label": "CVI3 Overcoat Mean", "value": cvi3["overcoatMeanUm"], "unit": "µm"},
+                {"key": "cvi3CombinedRatio", "label": "CVI3 Combined O/I (Exp 35x)", "value": cvi3["predOuterCombinedOverInner"], "unit": "x"},
+            ])
+        model_summaries.append(burgio_summary)
     return {
         "sourceId": "burgio2014-enea-pilot-methane",
         "split": "blind",
@@ -2966,6 +3098,7 @@ def _eval_sohda1998(
             model_summaries.append(_make_skipped_preset_row(preset, "methane"))
             continue
         wall_mode = preset.get("wallReactionMode", "off")
+        overcoat_mode = preset.get("overcoatModel", "off")
         bundle = _run_gap_sweep(preset["kineticsModel"], preset["microstructureModel"], wall_mode)
         case_rows = bundle["cases"]
         display_cases = [
@@ -2990,7 +3123,7 @@ def _eval_sohda1998(
         c_imbs = [c["carbonImbalancePct"] for c in case_rows]
         max_soot = round(max(float(c["sootCarbonLossPct"]) for c in case_rows), 4)
         max_wall = round(max(float(c["wallDepositionPct"]) for c in case_rows), 4)
-        model_summaries.append({
+        sohda98_summary: dict[str, Any] = {
             "modelPreset": preset["id"],
             "microstructureModel": preset["microstructureModel"],
             "kineticsModel": preset["kineticsModel"],
@@ -3017,7 +3150,10 @@ def _eval_sohda1998(
                 "elapsedSec": total_elapsed,
             },
             "displayCases": display_cases,
-        })
+        }
+        if overcoat_mode != "off":
+            sohda98_summary["overcoatModel"] = overcoat_mode
+        model_summaries.append(sohda98_summary)
     return {
         "sourceId": "sohda1998-tanso-part2-gap-flow",
         "split": "blind",

@@ -34,6 +34,9 @@ KineticsModel = Literal[
     "m9-propane-2tier-pah",
 ]
 WallReactionMode = Literal["off", "graphite-wall"]
+BuoyancyMode = Literal["legacy", "off", "boussinesq", "variable-density"]
+AxialWallProfileMode = Literal["off", "preheat-ramp", "trapezoid", "tabulated"]
+OvercoatModel = Literal["off", "external-crust"]
 METHANE_KINETICS_MODELS: frozenset[str] = frozenset({
     "m3-lh-saturated",
     "m3-lh-pathway",
@@ -229,6 +232,15 @@ class Config(BaseModel):
     microstructureModel: MicrostructureModel = "legacy"
     kineticsModel: KineticsModel = "legacy"
     wallReactionMode: WallReactionMode = "off"
+    buoyancyMode: BuoyancyMode = "legacy"
+    axialWallProfileMode: AxialWallProfileMode = "off"
+    inletGasTempC: float = Field(default=26.85, ge=20.0, le=1450.0, allow_inf_nan=False)
+    inletPreheatLengthMm: float = Field(default=0.0, ge=0.0, le=1600.0, allow_inf_nan=False)
+    outletCooldownLengthMm: float = Field(default=0.0, ge=0.0, le=1600.0, allow_inf_nan=False)
+    wallInletTempC: Optional[float] = Field(default=None, ge=20.0, le=1450.0, allow_inf_nan=False)
+    wallOutletTempC: Optional[float] = Field(default=None, ge=20.0, le=1450.0, allow_inf_nan=False)
+    axialWallProfilePts: list[list[float]] = Field(default_factory=list, max_length=64)
+    overcoatModel: OvercoatModel = "off"
     assemblyParts: list[AssemblyPart] = Field(default_factory=list, max_length=32, repr=False)
     openfoamParallelProcs: int = Field(default=4, ge=1, le=64)
     openfoamMeshTargetCells: int = Field(default=250_000, ge=10_000, le=5_000_000)
@@ -363,6 +375,46 @@ class Config(BaseModel):
             or self.gas == "argon"
         ):
             raise ValueError("高温石墨壁面反应模式 (graphite-wall) 仅支持 Python FVM 双向耦合内置甲烷或丙烷机理")
+        if self.buoyancyMode != "legacy" and (
+            self.solverEngine != "python-fvm" or self.couplingMode != "coupled"
+        ):
+            raise ValueError("M10 热浮力对流模式 (buoyancyMode) 仅支持 Python FVM 双向耦合求解器")
+        if (self.axialWallProfileMode != "off" or abs(self.inletGasTempC - 26.85) > 1.0e-6) and (
+            self.solverEngine != "python-fvm" or self.couplingMode != "coupled"
+        ):
+            raise ValueError("M10 轴向壁温分布与进气预热模式仅支持 Python FVM 双向耦合求解器")
+        if self.axialWallProfileMode == "preheat-ramp":
+            if not (0.0 < self.inletPreheatLengthMm <= 0.8 * self.height):
+                raise ValueError("预热斜坡模式 (preheat-ramp) 要求 0 < inletPreheatLengthMm <= 0.8 × 炉膛高度")
+        elif self.axialWallProfileMode == "trapezoid":
+            if (self.inletPreheatLengthMm <= 0.0 and self.outletCooldownLengthMm <= 0.0) or (
+                self.inletPreheatLengthMm + self.outletCooldownLengthMm > 0.9 * self.height
+            ):
+                raise ValueError("梯形壁温模式 (trapezoid) 要求预热段与冷却段至少一项大于 0 且之和不超过 0.9 × 炉膛高度")
+        elif self.axialWallProfileMode == "tabulated":
+            if len(self.axialWallProfilePts) < 2:
+                raise ValueError("查表壁温模式 (tabulated) 至少需要 2 组 [y_mm, T_C] 测温点")
+            prev_y = -1.0
+            for pt in self.axialWallProfilePts:
+                if len(pt) != 2:
+                    raise ValueError("查表壁温模式 (tabulated) 每个测温点必须包含 [y_mm, T_C] 两个数值")
+                y_mm, t_c = float(pt[0]), float(pt[1])
+                if not (math.isfinite(y_mm) and math.isfinite(t_c)):
+                    raise ValueError("查表壁温模式 (tabulated) 测温点必须为有限数值")
+                if not (0.0 <= y_mm <= self.height):
+                    raise ValueError("查表壁温模式 (tabulated) 高度坐标 y_mm 必须在 [0, 炉膛高度] 范围内")
+                if not (20.0 <= t_c <= 1450.0):
+                    raise ValueError("查表壁温模式 (tabulated) 温度 T_C 必须在 [20, 1450] °C 范围内")
+                if prev_y >= 0.0 and y_mm <= prev_y:
+                    raise ValueError("查表壁温模式 (tabulated) 高度坐标 y_mm 必须严格递增")
+                prev_y = y_mm
+        if self.overcoatModel == "external-crust" and (
+            self.solverEngine != "python-fvm"
+            or self.couplingMode != "coupled"
+            or bool(self.mechanismYaml)
+            or self.gas == "argon"
+        ):
+            raise ValueError("M10 闭孔后外表面结壳模型 (external-crust) 仅支持 Python FVM 双向耦合内置甲烷或丙烷机理")
         if self.kineticsModel not in EXTENDED_TP_KINETICS_MODELS:
             if self.temperature > 1300.0:
                 raise ValueError("炉温超过 1300 °C 仅支持 M6/M7/M8/M9 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah / m9-methane-creck-pah / m9-propane-2tier-pah)，当前模型须满足 800–1300 °C")
@@ -445,6 +497,10 @@ class Config(BaseModel):
             or self.substepConservationMode != "legacy-frozen"
             or self.textureDensityModel != "legacy"
             or self.molarExpansionFlow
+            or self.buoyancyMode != "legacy"
+            or self.axialWallProfileMode != "off"
+            or abs(self.inletGasTempC - 26.85) > 1.0e-6
+            or self.overcoatModel != "off"
         ) and self.kineticScaleSource in ("calibrated", "multi-calibrated"):
             self.kineticScaleSource = "manual"
         if self.initialDensity / self.fiberDensity >= 0.92:

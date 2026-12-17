@@ -16,11 +16,13 @@ from .acceptance import fixed_scorecard
 from .boundary_audit import slm_to_actual_volumetric_flow, velocity_to_slm
 from .config import (
     ArrangementObject,
+    BuoyancyMode,
     Config,
     FiberOrientation,
     InletControlMode,
     KineticsModel,
     MicrostructureModel,
+    OvercoatModel,
     PROPANE_KINETICS_MODELS,
     SiteSaturation,
     SpeciesConvergenceMode,
@@ -533,6 +535,8 @@ class BenchmarkRunRequest(BaseModel):
     textureDensityCoupling: bool = False
     textureDensityModel: TextureDensityModel = "legacy"
     molarExpansionFlow: bool = False
+    buoyancyMode: BuoyancyMode = "legacy"
+    overcoatModel: OvercoatModel = "off"
     locale: Optional[Literal["en", "zh-CN"]] = None
 
     @model_validator(mode="after")
@@ -665,6 +669,8 @@ def _evaluate_case_row(
     texture_density_coupling: bool = False,
     texture_density_model: TextureDensityModel = "legacy",
     molar_expansion_flow: bool = False,
+    buoyancy_mode: BuoyancyMode = "legacy",
+    overcoat_model: OvercoatModel = "off",
 ) -> dict[str, Any]:
     meta = next(case for case in QUANTITATIVE_BENCHMARKS if case["id"] == case_id)
     config = _benchmark_config(case_id)
@@ -692,6 +698,8 @@ def _evaluate_case_row(
     data["textureDensityCoupling"] = texture_density_coupling
     data["textureDensityModel"] = texture_density_model
     data["molarExpansionFlow"] = molar_expansion_flow
+    data["buoyancyMode"] = buoyancy_mode
+    data["overcoatModel"] = overcoat_model
     config = Config(**data)
     arrangement = _benchmark_arrangement(case_id, config)
     if inlet_control_mode == "velocity":
@@ -827,6 +835,8 @@ def _evaluate_case_worker(payload: CasePayload) -> dict[str, Any]:
         texture_density_coupling=req.textureDensityCoupling,
         texture_density_model=req.textureDensityModel,
         molar_expansion_flow=req.molarExpansionFlow,
+        buoyancy_mode=req.buoyancyMode,
+        overcoat_model=req.overcoatModel,
     )
 
 
@@ -912,6 +922,8 @@ def run_li2008_transfer(
     texture_density_coupling: bool = False,
     texture_density_model: TextureDensityModel = "legacy",
     molar_expansion_flow: bool = False,
+    buoyancy_mode: BuoyancyMode = "legacy",
+    overcoat_model: OvercoatModel = "off",
 ) -> dict:
     """Separate forward solves: never feed these errors back into the shared fit."""
     if kinetics_model in PROPANE_KINETICS_MODELS:
@@ -944,6 +956,8 @@ def run_li2008_transfer(
             "textureDensityCoupling": texture_density_coupling,
             "textureDensityModel": texture_density_model,
             "molarExpansionFlow": molar_expansion_flow,
+            "buoyancyMode": buoyancy_mode,
+            "overcoatModel": overcoat_model,
         })
         config, objects, mesh = _li2008_reactor(config, boundary)
         if inlet_control_mode == "velocity":
@@ -1001,6 +1015,8 @@ def run_li2008_transfer(
             "textureDensityCoupling": texture_density_coupling,
             "textureDensityModel": texture_density_model,
             "molarExpansionFlow": molar_expansion_flow,
+            "buoyancyMode": buoyancy_mode,
+            "overcoatModel": overcoat_model,
             "hydrogenSiteSaturation": site_model, "cases": cases}
 
 
@@ -1162,6 +1178,10 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         ((row.get("prediction") or {}).get("boundaryAudit") or {}).get("controlMode") not in (None, "flow")
         for row in rows
     )
+    is_m10_trial = (
+        req.buoyancyMode != "legacy"
+        or req.overcoatModel != "off"
+    )
     is_m9_trial = req.kineticsModel in ("m9-methane-creck-pah", "m9-propane-2tier-pah")
     is_m8_trial = (
         req.microstructureModel == "m8-laminate-crack"
@@ -1207,10 +1227,40 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         or is_m7_trial
         or is_m8_trial
         or is_m9_trial
+        or is_m10_trial
     )
     score = fixed_scorecard(rows, mean_abs) if fixed_suite else None
     interpretation_params: dict[str, Any] = {}
-    if is_m9_trial:
+    if is_m10_trial:
+        m10_parts: list[str] = []
+        if req.buoyancyMode != "legacy":
+            m10_parts.append(f"浮力对流={req.buoyancyMode}")
+        if req.overcoatModel != "off":
+            m10_parts.append(f"外表面结壳={req.overcoatModel}")
+        if req.microstructureModel != "legacy":
+            m10_parts.append(f"微结构={req.microstructureModel}")
+        if req.kineticsModel != "legacy":
+            m10_parts.append(f"动力学={req.kineticsModel}")
+        if req.wallReactionMode != "off":
+            m10_parts.append(f"炉壁反应={req.wallReactionMode}")
+        if req.fiberOrientation != "isotropic":
+            m10_parts.append(f"纤维取向={req.fiberOrientation}")
+        if req.thermalBoundaryMode != "legacy":
+            m10_parts.append(f"热边界={req.thermalBoundaryMode}")
+        if req.substepConservationMode != "legacy-frozen":
+            m10_parts.append(f"子步守恒={req.substepConservationMode}")
+        if req.textureDensityModel != "legacy":
+            m10_parts.append(f"织构密度={req.textureDensityModel}")
+        elif req.textureDensityCoupling:
+            m10_parts.append("织构密度耦合=legacy")
+        if req.molarExpansionFlow:
+            m10_parts.append("摩尔膨胀流=on")
+        interpretation_code = "BENCHMARK_INTERP_M10_TRIAL"
+        interpretation = (
+            f"M10 物理候选试算（{'，'.join(m10_parts)}），不计入固定 CVI-7/1 验收；"
+            "仅在 developmentMetrics 中汇报对照指标。"
+        )
+    elif is_m9_trial:
         m9_parts: list[str] = []
         if req.microstructureModel != "legacy":
             m9_parts.append(f"微结构={req.microstructureModel}")
@@ -1385,7 +1435,9 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         "textureDensityCoupling": req.textureDensityCoupling,
         "textureDensityModel": req.textureDensityModel,
         "molarExpansionFlow": req.molarExpansionFlow,
-        # Never publish in-sample, velocity-controlled, adaptive convergence, or M3/M4/M6 trials as a nominal CVI-7/1 acceptance score.
+        "buoyancyMode": req.buoyancyMode,
+        "overcoatModel": req.overcoatModel,
+        # Never publish in-sample, velocity-controlled, adaptive convergence, or M3/M4/M6/M10 trials as a nominal CVI-7/1 acceptance score.
         "scorecard": None if is_trial else score,
         "developmentMetrics": score["metrics"] if is_trial and score else None,
         "timeScaleStatus": time_scale_status,
@@ -1418,6 +1470,8 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
             texture_density_coupling=req.textureDensityCoupling,
             texture_density_model=req.textureDensityModel,
             molar_expansion_flow=req.molarExpansionFlow,
+            buoyancy_mode=req.buoyancyMode,
+            overcoat_model=req.overcoatModel,
         ) if req.includeLi2008 else None,
         "interpretation": interpretation,
         "interpretationCode": interpretation_code,
@@ -1463,6 +1517,8 @@ def run_sealed2mm_ablation(
     texture_density_coupling: bool = False,
     texture_density_model: TextureDensityModel = "legacy",
     molar_expansion_flow: bool = False,
+    buoyancy_mode: BuoyancyMode = "legacy",
+    overcoat_model: OvercoatModel = "off",
 ) -> dict[str, Any]:
     """Execute the M2 single-variable sealed-2mm ablation matrix (A0–A6 + H0) on fixed M1 adaptive settings."""
     if kinetics_model in PROPANE_KINETICS_MODELS:
@@ -1521,6 +1577,8 @@ def run_sealed2mm_ablation(
                     "textureDensityCoupling": texture_density_coupling,
                     "textureDensityModel": texture_density_model,
                     "molarExpansionFlow": molar_expansion_flow,
+                    "buoyancyMode": buoyancy_mode,
+                    "overcoatModel": overcoat_model,
                 }
                 if spec.get("proxy"):
                     cfg = Config(**common)
@@ -1605,6 +1663,8 @@ def run_sealed2mm_ablation(
                     "textureDensityCoupling": texture_density_coupling,
                     "textureDensityModel": texture_density_model,
                     "molarExpansionFlow": molar_expansion_flow,
+                    "buoyancyMode": buoyancy_mode,
+                    "overcoatModel": overcoat_model,
                     "fiberVolumeFractionPct": fiber_pct,
                     "gridResolution": spec["grid"],
                     "macroSteps": macro_steps,
@@ -1635,6 +1695,8 @@ def run_sealed2mm_ablation(
             "textureDensityCoupling": texture_density_coupling,
             "textureDensityModel": texture_density_model,
             "molarExpansionFlow": molar_expansion_flow,
+            "buoyancyMode": buoyancy_mode,
+            "overcoatModel": overcoat_model,
         },
         "rows": rows,
     }

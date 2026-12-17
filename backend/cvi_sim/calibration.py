@@ -492,6 +492,24 @@ def simulation_validation_metadata(
         _add_issue("WINDOW_M4_TEXTURE_ZHANG2002", "已启用 M4 Zhang (2002) 织构-密度耦合模型 (zhang2002-h2-ch4)：仅验证适用于 ~1050–1120 °C、15–35 kPa 的中温中压甲烷 ICVI 窗口（Jeong 2019 盲测在 1200 °C / 1.33 kPa 低压高温下存在 HT/LT 织构反转），不计入固定 CVI-7/1 验收。")
     if config.molarExpansionFlow:
         _add_issue("WINDOW_M4_MOLAR_EXPANSION", "已启用实验性 M4 化学摩尔膨胀 / Stefan 流 (molarExpansionFlow)：在连续性方程注入 Darcy-逾渗门控的净摩尔源项并执行外层流场-组分 Picard 耦合（耗时约增加 3.5×，且停留时间缩短可能改变 7.1% Vf 轴向拟合），不计入固定 CVI-7/1 验收。")
+    if config.buoyancyMode != "legacy":
+        _add_issue(
+            "WINDOW_M10_BUOYANCY",
+            f"已启用 M10 热浮力对流模式 ({config.buoyancyMode})：在动量方程引入体积加权参考密度重力浮升源项与双向 (u, T) 阻尼外耦合，不计入固定 CVI-7/1 验收。",
+            {"mode": config.buoyancyMode},
+        )
+    if config.axialWallProfileMode != "off" or abs(config.inletGasTempC - 26.85) > 1.0e-6:
+        _add_issue(
+            "WINDOW_M10_AXIAL_WALL_PROFILE",
+            f"已启用 M10 显式入口预热 / 轴向炉壁温场剖面 ({config.axialWallProfileMode}，入口气温度 {config.inletGasTempC:g} °C)，不计入固定 CVI-7/1 验收。",
+            {"mode": config.axialWallProfileMode, "inletGasTempC": round(float(config.inletGasTempC), 2)},
+        )
+    if config.overcoatModel != "off":
+        _add_issue(
+            "WINDOW_M10_OVERCOAT_CRUST",
+            f"已启用 M10 闭孔后外表面结壳覆层追踪 ({config.overcoatModel})：基于切分单元外表面积、W1 闭孔暴露权重及气-孔扩散窒息门控追踪外表面热解碳覆层，不计入固定 CVI-7/1 验收。",
+            {"model": config.overcoatModel},
+        )
     if config.kineticsModel != "legacy" and config.textureDensityCoupling:
         if config.textureDensityModel == "zhang2002-h2-ch4":
             _add_issue("WINDOW_M3_KINETICS_PLUS_M4_TEXTURE", "已显式叠加 M3 动力学与 M4 Zhang (2002) 织构-密度耦合（探索性试算，仅限 ~1050–1120 °C, 15–35 kPa 甲烷 ICVI 窗口）。")

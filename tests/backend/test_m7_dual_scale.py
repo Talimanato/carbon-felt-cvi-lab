@@ -450,7 +450,7 @@ def test_m7_dual_scale_bit_exact_invariance_and_bilingual_api():
     body_cat_en = cat_en.json()
     _assert_no_cjk(body_cat_en, context="GET /api/validation/blind-catalog en")
     preset_ids = {p["id"] for p in body_cat_en["frozenModelPresets"]}
-    assert len(preset_ids) == 23
+    assert len(preset_ids) == 26
     assert {
         "m7-dual-scale-propane",
         "m7-dual-scale-methane",

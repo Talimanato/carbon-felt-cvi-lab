@@ -75,6 +75,59 @@ def _zone_heater_temperature_k(config: Config, ny: int) -> np.ndarray:
     return np.full(ny, config.temperature + 273.15 + 18.0, dtype=np.float64)
 
 
+def _uses_m10_thermal_profile(config: Config) -> bool:
+    return config.axialWallProfileMode != "off" or abs(config.inletGasTempC - 26.85) > 1.0e-6
+
+
+def build_axial_wall_temperature_k(
+    config: Config,
+    y_centers_m: np.ndarray,
+    height_m: float,
+) -> np.ndarray:
+    """Evaluate explicit axial wall temperature profile T_wall(y) [K] of shape (ny,).
+
+    Coordinates:
+      y_from_bottom_mm = (y_centers_m + height_m / 2) * 1000 in [0, H_mm].
+      Flow-aligned distance s_mm = y_from_bottom_mm for route in ('bottom', 'side'),
+      H_mm - y_from_bottom_mm for route == 'top'.
+    """
+    ny = y_centers_m.size
+    t_set_c = float(config.temperature)
+    h_mm = height_m * 1000.0
+    y_bot_mm = (y_centers_m + 0.5 * height_m) * 1000.0
+
+    mode = config.axialWallProfileMode
+    if mode == "off":
+        return _zone_heater_temperature_k(config, ny) - 18.0
+
+    if mode == "tabulated":
+        if len(config.axialWallProfilePts) < 2:
+            raise ValueError("axialWallProfileMode='tabulated' requires >= 2 [y_mm, T_C] points")
+        pts = sorted(config.axialWallProfilePts, key=lambda p: p[0])
+        xp = np.array([p[0] for p in pts], dtype=np.float64)
+        tp = np.array([p[1] for p in pts], dtype=np.float64)
+        t_c = np.interp(y_bot_mm, xp, tp)
+        return np.clip(t_c + 273.15, 285.0, 2400.0)
+
+    s_mm = (h_mm - y_bot_mm) if config.route == "top" else y_bot_mm
+    t_in_wall_c = float(config.wallInletTempC) if config.wallInletTempC is not None else float(config.inletGasTempC)
+    t_out_wall_c = float(config.wallOutletTempC) if config.wallOutletTempC is not None else t_in_wall_c
+    l_pre = max(0.0, float(config.inletPreheatLengthMm))
+    l_out = max(0.0, float(config.outletCooldownLengthMm)) if mode == "trapezoid" else 0.0
+
+    t_c = np.full(ny, t_set_c, dtype=np.float64)
+    if l_pre > 1.0e-6:
+        xi = np.clip(s_mm / l_pre, 0.0, 1.0)
+        w = 0.5 * (1.0 - np.cos(math.pi * xi))
+        t_c = np.where(s_mm < l_pre, t_in_wall_c + (t_set_c - t_in_wall_c) * w, t_c)
+    if l_out > 1.0e-6:
+        dist_out = np.maximum(h_mm - s_mm, 0.0)
+        xi_o = np.clip(dist_out / l_out, 0.0, 1.0)
+        w_o = 0.5 * (1.0 - np.cos(math.pi * xi_o))
+        t_c = np.where(dist_out < l_out, t_out_wall_c + (t_c - t_out_wall_c) * w_o, t_c)
+    return np.clip(t_c + 273.15, 285.0, 2400.0)
+
+
 def solve_thermal_2d(
     config: Config,
     grid: CylindricalGrid,
@@ -95,14 +148,20 @@ def solve_thermal_2d(
     idx_g = (n_tot + np.arange(n_tot, dtype=np.int32)).reshape(ny, nr)
 
     use_danckwerts = config.thermalBoundaryMode != "legacy"
+    use_m10_thermal = _uses_m10_thermal_profile(config)
     t_set_k = config.temperature + 273.15
-    t_in_k = 300.0
+    t_in_k = (float(config.inletGasTempC) + 273.15) if use_m10_thermal else 300.0
     t_amb_k = 300.0
+    t_wall_prof = build_axial_wall_temperature_k(config, grid.y_centers, grid.height) if use_m10_thermal else None
+    t_heater_2d = np.broadcast_to((t_wall_prof + 18.0)[:, None], (ny, nr)) if t_wall_prof is not None else None
 
     if initial_T_k is not None and initial_T_k.shape == (ny, nr):
         T = np.clip(initial_T_k.copy(), 285.0, 2400.0)
     else:
-        T = np.full((ny, nr), t_set_k - 15.0, dtype=np.float64)
+        if t_wall_prof is not None:
+            T = np.broadcast_to(t_wall_prof[:, None], (ny, nr)).copy()
+        else:
+            T = np.full((ny, nr), t_set_k - 15.0, dtype=np.float64)
         if not use_danckwerts:
             T[grid.inlet_mask] = t_in_k
 
@@ -169,9 +228,13 @@ def solve_thermal_2d(
 
     heater_fixed = (grid.region == HEATER) if config.heatingMode == "resistance" else np.zeros((ny, nr), dtype=bool)
     bare_wall_heated = config.heatingMode == "resistance" and not np.any(heater_fixed)
-    t_heater_profile = _zone_heater_temperature_k(config, ny)
-    t_heater = float(np.mean(t_heater_profile))
-    t_bare_wall_profile = t_heater_profile - 18.0
+    if t_wall_prof is not None:
+        t_heater = float(np.mean(t_wall_prof)) + 18.0
+        t_bare_wall_profile = t_wall_prof
+    else:
+        t_heater_profile = _zone_heater_temperature_k(config, ny)
+        t_heater = float(np.mean(t_heater_profile))
+        t_bare_wall_profile = t_heater_profile - 18.0
     fixed_t = heater_fixed if use_danckwerts else (heater_fixed | grid.inlet_mask)
 
     h_in_conv = np.zeros((ny, nr), dtype=np.float64)
@@ -275,7 +338,10 @@ def solve_thermal_2d(
 
         ap_t_m = np.where(fixed_t, 1.0, ap_t)
         rhs_t = np.where(fixed_t, T, rhs_t)
-        rhs_t[heater_fixed] = t_heater
+        if t_heater_2d is not None:
+            rhs_t[heater_fixed] = t_heater_2d[heater_fixed]
+        else:
+            rhs_t[heater_fixed] = t_heater
         if not use_danckwerts:
             rhs_t[grid.inlet_mask] = t_in_k
 
@@ -404,10 +470,16 @@ def _solve_thermal_3d_danckwerts_pid(
     n_tot = nz * ny * nx
     idx = np.arange(n_tot, dtype=np.int32).reshape(nz, ny, nx)
 
+    use_m10_thermal = _uses_m10_thermal_profile(config)
+    use_m10_bare_wall = use_m10_thermal or (config.buoyancyMode != "legacy")
+    use_danckwerts = config.thermalBoundaryMode != "legacy"
+
     t_set_k = config.temperature + 273.15
-    t_in_k = 300.0
+    t_in_k = (float(config.inletGasTempC) + 273.15) if use_m10_thermal else 300.0
     t_amb_k = 300.0
     out_mask = grid.region == OUTSIDE
+    t_wall_prof = build_axial_wall_temperature_k(config, grid.y_centers, grid.height) if use_m10_bare_wall else None
+    t_wall_3d = np.broadcast_to(t_wall_prof[None, :, None], (nz, ny, nx)) if t_wall_prof is not None else None
 
     q_src = q_em.copy() if q_em is not None else np.zeros((nz, ny, nx), dtype=np.float64)
     if q_rxn is not None and config.includeReactionEnthalpy:
@@ -433,18 +505,40 @@ def _solve_thermal_3d_danckwerts_pid(
         u_wall = float(config.wallInsulationU)
         t_wall_ext = t_amb_k
 
+    heater_fixed = (grid.region == HEATER) if config.heatingMode == "resistance" else np.zeros((nz, ny, nx), dtype=bool)
+    bare_wall_heated = use_m10_bare_wall and config.heatingMode == "resistance" and not np.any(heater_fixed)
+
     lat_corr = float(np.pi / 4.0)
-    ua_wall = np.zeros((nz, ny, nx), dtype=np.float64)
-    ua_wall[:, :, :-1] += np.where((~out_mask[:, :, :-1]) & out_mask[:, :, 1:], u_wall * ax * lat_corr, 0.0)
-    ua_wall[:, :, 1:] += np.where((~out_mask[:, :, 1:]) & out_mask[:, :, :-1], u_wall * ax * lat_corr, 0.0)
-    ua_wall[:-1, :, :] += np.where((~out_mask[:-1, :, :]) & out_mask[1:, :, :], u_wall * az * lat_corr, 0.0)
-    ua_wall[1:, :, :] += np.where((~out_mask[1:, :, :]) & out_mask[:-1, :, :], u_wall * az * lat_corr, 0.0)
-    ua_wall[:, :, 0] += np.where((~out_mask[:, :, 0]) & (~grid.inlet_mask[:, :, 0]) & (~grid.outlet_mask[:, :, 0]), u_wall * ax * lat_corr, 0.0)
-    ua_wall[:, :, -1] += np.where((~out_mask[:, :, -1]) & (~grid.inlet_mask[:, :, -1]) & (~grid.outlet_mask[:, :, -1]), u_wall * ax * lat_corr, 0.0)
-    ua_wall[0, :, :] += np.where(~out_mask[0, :, :], u_wall * az * lat_corr, 0.0)
-    ua_wall[-1, :, :] += np.where(~out_mask[-1, :, :], u_wall * az * lat_corr, 0.0)
-    ua_wall[:, 0, :] += np.where((~out_mask[:, 0, :]) & (~grid.outlet_mask[:, 0, :]), u_wall * ay, 0.0)
-    ua_wall[:, -1, :] += np.where((~out_mask[:, -1, :]) & (~grid.outlet_mask[:, -1, :]), u_wall * ay, 0.0)
+    if bare_wall_heated:
+        lat_wall_area = np.zeros((nz, ny, nx), dtype=np.float64)
+        lat_wall_area[:, :, :-1] += np.where((~out_mask[:, :, :-1]) & out_mask[:, :, 1:], ax * lat_corr, 0.0)
+        lat_wall_area[:, :, 1:] += np.where((~out_mask[:, :, 1:]) & out_mask[:, :, :-1], ax * lat_corr, 0.0)
+        lat_wall_area[:-1, :, :] += np.where((~out_mask[:-1, :, :]) & out_mask[1:, :, :], az * lat_corr, 0.0)
+        lat_wall_area[1:, :, :] += np.where((~out_mask[1:, :, :]) & out_mask[:-1, :, :], az * lat_corr, 0.0)
+        lat_wall_area[:, :, 0] += np.where((~out_mask[:, :, 0]) & (~grid.inlet_mask[:, :, 0]) & (~grid.outlet_mask[:, :, 0]), ax * lat_corr, 0.0)
+        lat_wall_area[:, :, -1] += np.where((~out_mask[:, :, -1]) & (~grid.inlet_mask[:, :, -1]) & (~grid.outlet_mask[:, :, -1]), ax * lat_corr, 0.0)
+        lat_wall_area[0, :, :] += np.where(~out_mask[0, :, :], az * lat_corr, 0.0)
+        lat_wall_area[-1, :, :] += np.where(~out_mask[-1, :, :], az * lat_corr, 0.0)
+        cap_wall_ua = np.zeros((nz, ny, nx), dtype=np.float64)
+        cap_wall_ua[:, 0, :] += np.where((~out_mask[:, 0, :]) & (~grid.inlet_mask[:, 0, :]) & (~grid.outlet_mask[:, 0, :]), u_wall * ay, 0.0)
+        cap_wall_ua[:, -1, :] += np.where((~out_mask[:, -1, :]) & (~grid.inlet_mask[:, -1, :]) & (~grid.outlet_mask[:, -1, :]), u_wall * ay, 0.0)
+        ua_lat_base = (k_base / (0.5 * min(grid.dx, grid.dz))) * lat_wall_area
+        ua_wall = cap_wall_ua
+    else:
+        lat_wall_area = None
+        cap_wall_ua = None
+        ua_lat_base = None
+        ua_wall = np.zeros((nz, ny, nx), dtype=np.float64)
+        ua_wall[:, :, :-1] += np.where((~out_mask[:, :, :-1]) & out_mask[:, :, 1:], u_wall * ax * lat_corr, 0.0)
+        ua_wall[:, :, 1:] += np.where((~out_mask[:, :, 1:]) & out_mask[:, :, :-1], u_wall * ax * lat_corr, 0.0)
+        ua_wall[:-1, :, :] += np.where((~out_mask[:-1, :, :]) & out_mask[1:, :, :], u_wall * az * lat_corr, 0.0)
+        ua_wall[1:, :, :] += np.where((~out_mask[1:, :, :]) & out_mask[:-1, :, :], u_wall * az * lat_corr, 0.0)
+        ua_wall[:, :, 0] += np.where((~out_mask[:, :, 0]) & (~grid.inlet_mask[:, :, 0]) & (~grid.outlet_mask[:, :, 0]), u_wall * ax * lat_corr, 0.0)
+        ua_wall[:, :, -1] += np.where((~out_mask[:, :, -1]) & (~grid.inlet_mask[:, :, -1]) & (~grid.outlet_mask[:, :, -1]), u_wall * ax * lat_corr, 0.0)
+        ua_wall[0, :, :] += np.where(~out_mask[0, :, :], u_wall * az * lat_corr, 0.0)
+        ua_wall[-1, :, :] += np.where(~out_mask[-1, :, :], u_wall * az * lat_corr, 0.0)
+        ua_wall[:, 0, :] += np.where((~out_mask[:, 0, :]) & (~grid.outlet_mask[:, 0, :]), u_wall * ay, 0.0)
+        ua_wall[:, -1, :] += np.where((~out_mask[:, -1, :]) & (~grid.outlet_mask[:, -1, :]), u_wall * ay, 0.0)
 
     flow_slm = (
         float(effective_flow_slm)
@@ -455,8 +549,7 @@ def _solve_thermal_3d_danckwerts_pid(
     n_in = max(int(np.sum(grid.inlet_mask)), 1)
     h_in_conv = np.where(grid.inlet_mask, (m_dot_total / n_in) * gas.cp, 0.0)
 
-    heater_fixed = (grid.region == HEATER) if config.heatingMode == "resistance" else np.zeros((nz, ny, nx), dtype=bool)
-    fixed_t = heater_fixed | out_mask
+    fixed_t = (heater_fixed | out_mask) if use_danckwerts else (heater_fixed | grid.inlet_mask | out_mask)
 
     heater_scale = 1.0
     if surface_radiation is None and np.any(heater_fixed):
@@ -504,6 +597,8 @@ def _solve_thermal_3d_danckwerts_pid(
     def _solve_once(t_heater_field: np.ndarray, init_t: Optional[np.ndarray]) -> ThermalResult:
         if init_t is not None and init_t.shape == (nz, ny, nx):
             T = np.clip(init_t.copy(), 285.0, 2400.0)
+        elif t_wall_3d is not None and use_m10_thermal:
+            T = t_wall_3d.copy()
         else:
             T = np.full((nz, ny, nx), t_set_k, dtype=np.float64)
         T[out_mask] = t_amb_k
@@ -552,9 +647,17 @@ def _solve_thermal_3d_danckwerts_pid(
             ap[:, 1:, :] += as_
             ap[:-1, :, :] += af
             ap[1:, :, :] += ab
-            ap += ua_wall + h_in_conv
-
-            rhs_t = q_src * grid.cell_vol + ua_wall * t_wall_ext + h_in_conv * t_in_k
+            if bare_wall_heated and lat_wall_area is not None and ua_lat_base is not None and t_wall_3d is not None:
+                h_lat_rad = 4.0 * 0.85 * SIGMA_SB * ((0.5 * (T + t_wall_3d)) ** 3) * lat_wall_area
+                ua_lat_it = ua_lat_base + h_lat_rad
+                ap += ua_lat_it + ua_wall
+                rhs_t = q_src * grid.cell_vol + ua_lat_it * t_wall_3d + ua_wall * t_wall_ext
+            else:
+                ap += ua_wall
+                rhs_t = q_src * grid.cell_vol + ua_wall * t_wall_ext
+            if use_danckwerts:
+                ap += h_in_conv
+                rhs_t = rhs_t + h_in_conv * t_in_k
             if surface_radiation is not None:
                 coefficient, source, radiation_residual = surface_radiation.linearize(T, t_set_k)
                 ap += coefficient
@@ -569,6 +672,8 @@ def _solve_thermal_3d_danckwerts_pid(
 
             rhs_t = np.where(fixed_t, T, rhs_t)
             rhs_t[heater_fixed] = t_heater_field[heater_fixed]
+            if not use_danckwerts:
+                rhs_t[grid.inlet_mask] = t_in_k
             rhs_t[out_mask] = t_amb_k
 
             vals = np.concatenate([ap_m.ravel(), -ae_m.ravel(), -aw_m.ravel(), -an_m.ravel(), -as_m.ravel(), -af_m.ravel(), -ab_m.ravel()])
@@ -613,6 +718,8 @@ def _solve_thermal_3d_danckwerts_pid(
         )
 
     if config.heatingMode != "resistance" or not np.any(heater_fixed):
+        if t_wall_3d is not None and use_m10_thermal:
+            return _solve_once(t_wall_3d + 18.0, initial_T_k)
         t_h_field = np.full((nz, ny, nx), t_set_k + 18.0, dtype=np.float64)
         return _solve_once(t_h_field, initial_T_k)
 
@@ -625,18 +732,24 @@ def _solve_thermal_3d_danckwerts_pid(
     if not np.any(hot_zone_mask):
         hot_zone_mask = (grid.region == POROUS) | (grid.region == GAS)
 
-    if len(config.zoneTemperatures) == 3:
-        z_prof = _zone_heater_temperature_k(config, ny)
-        t_target_k = float(np.mean(z_prof)) - 18.0
-        z_delta = (z_prof - 18.0) - t_target_k
-    else:
-        t_target_k = t_set_k
-        z_delta = None
+    if use_m10_thermal and t_wall_3d is not None:
+        t_target_k = float(np.mean(t_wall_3d[hot_zone_mask]))
 
-    def _heater_field(off: float) -> np.ndarray:
-        if z_delta is not None:
-            return np.broadcast_to((t_target_k + z_delta + off)[None, :, None], (nz, ny, nx)).copy()
-        return np.full((nz, ny, nx), t_target_k + off, dtype=np.float64)
+        def _heater_field(off: float) -> np.ndarray:
+            return t_wall_3d + off
+    else:
+        if len(config.zoneTemperatures) == 3:
+            z_prof = _zone_heater_temperature_k(config, ny)
+            t_target_k = float(np.mean(z_prof)) - 18.0
+            z_delta = (z_prof - 18.0) - t_target_k
+        else:
+            t_target_k = t_set_k
+            z_delta = None
+
+        def _heater_field(off: float) -> np.ndarray:
+            if z_delta is not None:
+                return np.broadcast_to((t_target_k + z_delta + off)[None, :, None], (nz, ny, nx)).copy()
+            return np.full((nz, ny, nx), t_target_k + off, dtype=np.float64)
 
     offset = 105.0 if surface_radiation is None else 18.0
     res = _solve_once(_heater_field(offset), initial_T_k)
@@ -667,7 +780,7 @@ def solve_thermal_3d(
     arrangement: Optional[list[ArrangementObject]] = None,
 ) -> ThermalResult:
     """3D implicit FVM energy solver with Rosseland or surface exchange in the cavity."""
-    if config.thermalBoundaryMode != "legacy":
+    if config.thermalBoundaryMode != "legacy" or _uses_m10_thermal_profile(config):
         return _solve_thermal_3d_danckwerts_pid(
             config,
             grid,

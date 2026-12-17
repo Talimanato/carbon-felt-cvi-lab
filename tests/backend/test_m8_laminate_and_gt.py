@@ -350,7 +350,7 @@ def test_m8_laminate_guards_cvi7_exclusion_and_bit_exact_baseline():
 
 def test_m8_blind_catalog_17_presets_burgio_sohda98_and_bilingual_api():
     assert len(BLIND_DATASETS) == 8
-    assert len(FROZEN_BLIND_MODEL_PRESETS) == 23
+    assert len(FROZEN_BLIND_MODEL_PRESETS) == 26
 
     # BlindValidationRequest accepts all 23 presets cleanly (no 422 max_length error)
     req_all = BlindValidationRequest(
@@ -358,7 +358,7 @@ def test_m8_blind_catalog_17_presets_burgio_sohda98_and_bilingual_api():
         modelPresets=list(FROZEN_BLIND_MODEL_PRESETS.keys()),
         grid="fast",
     )
-    assert len(req_all.modelPresets or []) == 23
+    assert len(req_all.modelPresets or []) == 26
 
     client = TestClient(app)
 
@@ -369,7 +369,7 @@ def test_m8_blind_catalog_17_presets_burgio_sohda98_and_bilingual_api():
     cat_en = cat_en_resp.json()
     _assert_no_cjk(cat_en, context="m8-blind-catalog-en")
     assert cat_en["datasetCount"] == 8
-    assert len(cat_en["frozenModelPresets"]) == 23
+    assert len(cat_en["frozenModelPresets"]) == 26
 
     ds_map = {d["sourceId"]: d for d in cat_en["datasets"]}
     assert "burgio2014-enea-pilot-methane" in ds_map

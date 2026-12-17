@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+import math
+from typing import Any, Optional
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 from .boundary_audit import resolve_inlet_flow_slm, slm_to_mass_flow
-from .config import Config
+from .config import BuoyancyMode, Config
 from .geometry import (
     CONDUCTIVE_SPACER,
     DISTRIBUTOR,
+    GAS,
     GRATE,
     ELECTRODE_BOT,
     ELECTRODE_TOP,
@@ -104,6 +106,129 @@ def _cylindrical_projection_weights_3d(grid: CartesianGrid3D) -> tuple[np.ndarra
     return cos2, sin2
 
 
+def _compute_buoyancy_force_y(
+    rho: np.ndarray,
+    T_K: np.ndarray,
+    vol: np.ndarray | float,
+    opaque: np.ndarray,
+    gravity: float,
+    buoyancy_mode: BuoyancyMode,
+) -> tuple[np.ndarray, float, float]:
+    """Compute vertical buoyancy force density f_buoy_y [N/m^3] (+y upward) and volume-weighted (rho_ref, T_ref)."""
+    fluid = ~opaque
+    if not np.any(fluid):
+        return np.zeros_like(rho), 0.03, 1300.0
+
+    if np.ndim(vol) == 0:
+        rho_ref = float(np.mean(rho[fluid]))
+        t_ref = float(np.mean(T_K[fluid]))
+    else:
+        v_fl = np.asarray(vol, dtype=np.float64)[fluid]
+        v_sum = max(float(np.sum(v_fl)), 1.0e-30)
+        rho_ref = float(np.sum(rho[fluid] * v_fl) / v_sum)
+        t_ref = float(np.sum(T_K[fluid] * v_fl) / v_sum)
+
+    if buoyancy_mode == "off" or gravity <= 0.0:
+        return np.zeros_like(rho), rho_ref, t_ref
+
+    if (
+        float(np.max(T_K[fluid]) - np.min(T_K[fluid])) <= 1.0e-12
+        and float(np.max(rho[fluid]) - np.min(rho[fluid])) <= 1.0e-15
+    ):
+        return np.zeros_like(rho), rho_ref, t_ref
+
+    if buoyancy_mode == "boussinesq":
+        beta_ref = 1.0 / max(t_ref, 250.0)
+        f_buoy_y = rho_ref * gravity * beta_ref * (T_K - t_ref)
+    else:
+        # Exact hydrostatic-subtracted variable-density buoyancy: f_y = -(rho - rho_ref) * g
+        f_buoy_y = (rho_ref - rho) * gravity
+    f_buoy_y = np.where(opaque, 0.0, f_buoy_y)
+    return f_buoy_y, rho_ref, t_ref
+
+
+def compute_buoyancy_diagnostics(
+    config: Config,
+    grid: CylindricalGrid | CartesianGrid3D,
+    gas: GasMixtureFields,
+    T_K: np.ndarray,
+    flow: FlowResult2D | FlowResult3D,
+    *,
+    buoyancy_mode: BuoyancyMode,
+    outer_iters: int,
+    outer_converged: bool,
+) -> dict[str, Any]:
+    """Compute additive diagnostics.buoyancy telemetry block for M10-A."""
+    use_rz = isinstance(grid, CylindricalGrid)
+    opaque = _opaque_mask(grid.region)
+    fluid = ~opaque
+    gas_mask = grid.region == GAS
+    active = gas_mask if np.any(gas_mask) else fluid
+    vol = grid.vol if use_rz else np.full(grid.region.shape, grid.cell_vol, dtype=np.float64)
+
+    v_act = vol[active]
+    v_sum = max(float(np.sum(v_act)), 1.0e-30)
+    rho_ref = float(np.sum(gas.rho[active] * v_act) / v_sum)
+    mu_ref = float(np.sum(gas.mu[active] * v_act) / v_sum)
+    k_ref = float(np.sum(gas.k_g[active] * v_act) / v_sum)
+    cp_ref = float(np.sum(gas.cp[active] * v_act) / v_sum)
+    nu_ref = mu_ref / max(rho_ref, 1.0e-12)
+    alpha_ref = k_ref / max(rho_ref * cp_ref, 1.0e-12)
+    pr_ref = nu_ref / max(alpha_ref, 1.0e-12)
+
+    t_act = T_K[active]
+    rho_act = gas.rho[active]
+    t_min_k = float(np.min(t_act))
+    t_max_k = float(np.max(t_act))
+    dT_strat = t_max_k - t_min_k
+    rho_min = float(np.min(rho_act))
+    rho_max = float(np.max(rho_act))
+    drho_over_rho = (rho_max - rho_min) / max(rho_ref, 1.0e-12)
+
+    L_char = 2.0 * grid.r_furnace
+    u_char = flow.inlet_mass_flow_kg_s / max(rho_ref * math.pi * (grid.r_furnace ** 2), 1.0e-12)
+    re_num = rho_ref * u_char * L_char / max(mu_ref, 1.0e-12)
+    pe_num = re_num * pr_ref
+
+    g_eff = 0.0 if buoyancy_mode == "off" else float(config.gravity)
+    if buoyancy_mode == "boussinesq":
+        t_ref = float(np.sum(t_act * v_act) / v_sum)
+        beta_dt = dT_strat / max(t_ref, 250.0)
+        gr_num = g_eff * beta_dt * (L_char ** 3) / max(nu_ref ** 2, 1.0e-20)
+    else:
+        gr_num = g_eff * drho_over_rho * (L_char ** 3) / max(nu_ref ** 2, 1.0e-20)
+    ra_num = gr_num * pr_ref
+    ri_num = gr_num / max(re_num ** 2, 1.0e-20)
+    stokes_buoy = gr_num / max(re_num, 1.0e-20)
+
+    uy = flow.uy
+    if config.route == "bottom":
+        counter = active & (uy < -max(1.0e-5, 0.02 * u_char))
+    elif config.route == "top":
+        counter = active & (uy > max(1.0e-5, 0.02 * u_char))
+    else:
+        ux_arr = flow.ux if not use_rz else np.zeros_like(uy)
+        counter = active & (ux_arr < -max(1.0e-5, 0.02 * u_char))
+    recirc_pct = float(np.sum(vol[counter]) / v_sum * 100.0)
+    max_uy_mag = float(np.max(np.abs(uy[active]))) if np.any(active) else 0.0
+
+    return {
+        "mode": buoyancy_mode,
+        "grashofNumber": round(gr_num, 4),
+        "reynoldsNumber": round(re_num, 4),
+        "richardsonNumber": round(ri_num, 4),
+        "rayleighNumber": round(ra_num, 4),
+        "pecletNumber": round(pe_num, 4),
+        "stokesBuoyancyNumber": round(stokes_buoy, 4),
+        "maxBuoyancyVelocityMs": round(max_uy_mag, 5),
+        "recirculationFractionPct": round(recirc_pct, 2),
+        "thermalStratificationC": round(dT_strat, 2),
+        "densityContrastRatio": round(rho_max / max(rho_min, 1.0e-12), 4),
+        "outerCouplingIterations": int(outer_iters),
+        "converged": bool(outer_converged),
+    }
+
+
 def solve_flow_2d(
     config: Config,
     grid: CylindricalGrid,
@@ -116,6 +241,7 @@ def solve_flow_2d(
     kappa_radial: Optional[np.ndarray] = None,
     kappa_axial: Optional[np.ndarray] = None,
     molar_source_mol_m3_s: Optional[np.ndarray] = None,
+    buoyancy_mode: Optional[BuoyancyMode] = None,
 ) -> FlowResult2D:
     """Solve axisymmetric Navier-Stokes + Darcy-Brinkman + Boussinesq on a staggered MAC grid via Oseen-Picard."""
     if not np.any(grid.inlet_mask) or grid.inlet_area <= 0.0:
@@ -185,10 +311,18 @@ def solve_flow_2d(
     face_op_r = opaque[:, :-1] | opaque[:, 1:]
     face_op_y = opaque[:-1, :] | opaque[1:, :]
 
-    # Exact variable-density buoyancy force [N/m^3] (accurate across 300 K -> 1350 K)
-    rho_ref = float(np.mean(rho[~opaque])) if np.any(~opaque) else 0.03
-    f_buoy_y = (rho_ref - rho) * config.gravity
-    f_buoy_y[opaque] = 0.0
+    b_mode: BuoyancyMode = config.buoyancyMode if buoyancy_mode is None else buoyancy_mode
+    use_m10a = b_mode != "legacy"
+
+    if use_m10a:
+        f_buoy_y, rho_ref, _ = _compute_buoyancy_force_y(
+            rho, T_K, grid.vol, opaque, config.gravity, b_mode
+        )
+    else:
+        # Pre-M10 bit-exact legacy path (MAX_ABS_DIFF == 0.0 on CVI-7/1 and test_flow.py)
+        rho_ref = float(np.mean(rho[~opaque])) if np.any(~opaque) else 0.03
+        f_buoy_y = (rho_ref - rho) * config.gravity
+        f_buoy_y[opaque] = 0.0
     buoy_face_y = 0.5 * (f_buoy_y[:-1, :] + f_buoy_y[1:, :]) * vol_y
     if config.forchheimerBeta > 0.0 and initial_guess is not None and initial_guess.speed.shape == (ny, nr):
         forch = np.where(grid.region == POROUS, grid.porous_frac * rho * config.forchheimerBeta * initial_guess.speed, 0.0)
@@ -214,7 +348,22 @@ def solve_flow_2d(
     diff_uy_s = mu[:-1, :] * area_yc_n / grid.dy
 
     # Initialize Oseen advection field
-    if initial_guess is not None and initial_guess.ur.shape == (ny, nr):
+    has_warm_guess = False
+    if use_m10a:
+        if (
+            initial_guess is not None
+            and initial_guess.ur_face.shape == (ny, nr - 1)
+            and initial_guess.uy_face.shape == (ny - 1, nr)
+        ):
+            ur_f = initial_guess.ur_face.copy()
+            uy_f = initial_guess.uy_face.copy()
+            has_warm_guess = (
+                float(np.max(np.abs(uy_f))) > 1.0e-9 or float(np.max(np.abs(ur_f))) > 1.0e-9
+            )
+        else:
+            ur_f = np.zeros((ny, nr - 1), dtype=np.float64)
+            uy_f = np.zeros((ny - 1, nr), dtype=np.float64)
+    elif initial_guess is not None and initial_guess.ur.shape == (ny, nr):
         ur_f = 0.5 * (initial_guess.ur[:, :-1] + initial_guess.ur[:, 1:])
         uy_f = 0.5 * (initial_guess.uy[:-1, :] + initial_guess.uy[1:, :])
     else:
@@ -285,6 +434,16 @@ def solve_flow_2d(
         rhs_p_view += s_eq
         sum_s_exp = float(np.sum(s_eq))
 
+    mu_ref_est = float(np.mean(mu[~opaque])) if np.any(~opaque) else 4.0e-5
+    f_buoy_max = float(np.max(np.abs(f_buoy_y))) if (use_m10a and f_buoy_y.size) else 0.0
+    gr_est = (
+        rho_ref * f_buoy_max * ((2.0 * grid.r_furnace) ** 3) / max(mu_ref_est ** 2, 1.0e-20)
+        if use_m10a
+        else 0.0
+    )
+    omega_u = 0.55 if gr_est > 1.0e5 else 0.70
+    prev_diff = float("inf")
+
     p = np.zeros((ny, nr), dtype=np.float64)
     iters_done = 0
 
@@ -292,8 +451,8 @@ def solve_flow_2d(
     for it in range(max_iters):
         iters_done = it + 1
 
-        # Build advective mass fluxes on staggered ur faces (use 0 on iter 0 for pure Stokes-Darcy initial solve)
-        if it == 0:
+        # Build advective mass fluxes on staggered ur faces
+        if it == 0 and (not use_m10a or not has_warm_guess):
             ur_adv = np.zeros_like(ur_f)
             uy_adv = np.zeros_like(uy_f)
         else:
@@ -406,6 +565,8 @@ def solve_flow_2d(
 
         rhs_iter = rhs_full.copy()
         rhs_uy_it = rhs_iter[n_ur : n_ur + n_uy].reshape(ny - 1, nr)
+        if use_m10a and it == 0 and not has_warm_guess and gr_est > 1.0e5:
+            rhs_uy_it[:, :] *= 0.25
         if config.route == "bottom":
             inlet_src = (
                 mu[0, inlet_r_mask] * grid.area_y[0, inlet_r_mask] / (0.5 * grid.dy)
@@ -432,7 +593,29 @@ def solve_flow_2d(
         uy_new = sol[n_ur : n_ur + n_uy].reshape(ny - 1, nr)
         p = sol[n_ur + n_uy :].reshape(ny, nr)
 
-        if it > 0:
+        if use_m10a:
+            if it == 0 and not has_warm_guess:
+                ur_f = ur_new
+                uy_f = uy_new
+            else:
+                u_scale = max(
+                    u_in_mag,
+                    float(np.max(np.abs(uy_new))),
+                    float(np.max(np.abs(ur_new))),
+                    1.0e-4,
+                )
+                diff_u = max(
+                    float(np.max(np.abs(ur_new - ur_f))),
+                    float(np.max(np.abs(uy_new - uy_f))),
+                ) / u_scale
+                if diff_u > prev_diff * 1.05 and omega_u > 0.35:
+                    omega_u = max(0.35, omega_u * 0.85)
+                prev_diff = diff_u
+                ur_f = omega_u * ur_new + (1.0 - omega_u) * ur_f
+                uy_f = omega_u * uy_new + (1.0 - omega_u) * uy_f
+                if it >= 1 and diff_u < 2.0e-3:
+                    break
+        elif it > 0:
             diff_u = max(
                 float(np.max(np.abs(ur_new - ur_f))),
                 float(np.max(np.abs(uy_new - uy_f))),
@@ -528,6 +711,7 @@ def solve_flow_3d(
     kappa_axial: Optional[np.ndarray] = None,
     kappa_theta: Optional[np.ndarray] = None,
     molar_source_mol_m3_s: Optional[np.ndarray] = None,
+    buoyancy_mode: Optional[BuoyancyMode] = None,
 ) -> FlowResult3D:
     """Solve 3D Navier-Stokes + Darcy-Brinkman + Boussinesq on a staggered MAC grid via SIMPLE."""
     if not np.any(grid.inlet_mask) or grid.inlet_area <= 0.0:
@@ -591,9 +775,17 @@ def solve_flow_3d(
     drag_y = 0.5 * (drag_axial[:, :-1, :] + drag_axial[:, 1:, :])
     drag_z = 0.5 * (drag_z_cell[:-1, :, :] + drag_z_cell[1:, :, :])
 
-    rho_ref = float(np.mean(rho[~opaque])) if np.any(~opaque) else 0.03
-    f_buoy_y = (rho_ref - rho) * config.gravity
-    f_buoy_y[opaque] = 0.0
+    b_mode: BuoyancyMode = config.buoyancyMode if buoyancy_mode is None else buoyancy_mode
+    use_m10a = b_mode != "legacy"
+
+    if use_m10a:
+        f_buoy_y, rho_ref, _ = _compute_buoyancy_force_y(
+            rho, T_K, vol, opaque, config.gravity, b_mode
+        )
+    else:
+        rho_ref = float(np.mean(rho[~opaque])) if np.any(~opaque) else 0.03
+        f_buoy_y = (rho_ref - rho) * config.gravity
+        f_buoy_y[opaque] = 0.0
     buoy_y = 0.5 * (f_buoy_y[:, :-1, :] + f_buoy_y[:, 1:, :]) * vol
     if config.forchheimerBeta > 0.0 and initial_guess is not None and initial_guess.speed.shape == (nz, ny, nx):
         forch = np.where(grid.region == POROUS, grid.porous_frac * rho * config.forchheimerBeta * initial_guess.speed, 0.0)
@@ -601,7 +793,12 @@ def solve_flow_3d(
         drag_y = drag_y + 0.5 * (forch[:, :-1, :] + forch[:, 1:, :])
         drag_z = drag_z + 0.5 * (forch[:-1, :, :] + forch[1:, :, :])
 
-    if initial_guess is not None and initial_guess.ux.shape == (nz, ny, nx):
+    if use_m10a and initial_guess is not None and initial_guess.ux_face.shape == (nz, ny, nx - 1):
+        ux_f = initial_guess.ux_face.copy()
+        uy_f = initial_guess.uy_face.copy()
+        uz_f = initial_guess.uz_face.copy()
+        p = initial_guess.p.copy()
+    elif initial_guess is not None and initial_guess.ux.shape == (nz, ny, nx):
         ux_f = 0.5 * (initial_guess.ux[:, :, :-1] + initial_guess.ux[:, :, 1:])
         uy_f = 0.5 * (initial_guess.uy[:, :-1, :] + initial_guess.uy[:, 1:, :])
         uz_f = 0.5 * (initial_guess.uz[:-1, :, :] + initial_guess.uz[1:, :, :])
@@ -654,20 +851,34 @@ def solve_flow_3d(
 
     residuals: list[dict[str, float]] = []
 
+    cg_maxiter = 280 if use_m10a else 250
+    bicg_maxiter = 160 if use_m10a else 140
+
     def solve_sparse_jacobi(n_s, r_i, c_i, ap, ae, aw, an, as_, af, ab, rhs, x0, equation, symmetric=False) -> np.ndarray:
         vals = np.concatenate([ap.ravel(), -ae.ravel(), -aw.ravel(), -an.ravel(), -as_.ravel(), -af.ravel(), -ab.ravel()])
         mat = sp.coo_matrix((vals, (r_i, c_i)), shape=(n_s, n_s)).tocsr()
         inv_d = 1.0 / np.maximum(ap.ravel(), 1.0e-18)
         m_pre = spla.LinearOperator((n_s, n_s), matvec=lambda v: inv_d * v)
         if symmetric:
-            sol, _ = spla.cg(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=1e-4, maxiter=250)
+            sol, _ = spla.cg(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=1e-4, maxiter=cg_maxiter)
         else:
-            sol, _ = spla.bicgstab(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=1e-4, maxiter=140)
+            sol, _ = spla.bicgstab(mat, rhs.ravel(), x0=x0.ravel(), M=m_pre, rtol=1e-4, maxiter=bicg_maxiter)
         residuals[-1][equation] = relative_residual(mat @ sol, rhs.ravel())
         return sol.reshape(ap.shape)
 
-    alpha_u = 0.60
-    alpha_p = 0.45
+    if use_m10a:
+        mu_ref_3d = float(np.mean(mu[~opaque])) if np.any(~opaque) else 4.0e-5
+        f_buoy_max_3d = float(np.max(np.abs(f_buoy_y))) if f_buoy_y.size else 0.0
+        gr_est_3d = rho_ref * f_buoy_max_3d * ((2.0 * grid.r_furnace) ** 3) / max(mu_ref_3d ** 2, 1.0e-20)
+        if gr_est_3d > 1.0e6:
+            alpha_u, alpha_p = 0.45, 0.25
+        elif gr_est_3d > 1.0e4:
+            alpha_u, alpha_p = 0.52, 0.32
+        else:
+            alpha_u, alpha_p = 0.60, 0.45
+    else:
+        alpha_u = 0.60
+        alpha_p = 0.45
     p_fixed = opaque | grid.outlet_mask
     s_exp_3d = (
         np.where(~p_fixed, gas.molar_mass * molar_source_mol_m3_s * grid.cell_vol, 0.0)
@@ -693,6 +904,10 @@ def solve_flow_3d(
     for it in range(max_iters):
         iters_done = it + 1
         residuals.append({})
+        if use_m10a:
+            ux_old = ux_f.copy()
+            uy_old = uy_f.copy()
+            uz_old = uz_f.copy()
 
         # ---- 1) ux_f momentum (nz, ny, nx - 1) ----
         ux_c = np.zeros((nz, ny, nx), dtype=np.float64)
@@ -888,7 +1103,22 @@ def solve_flow_3d(
         p[p_fix_it] = 0.0
 
         rel_res = float(np.max(np.abs(mass_res[~p_fix_it]))) / max(m_dot_in_actual, 1.0e-15) if np.any(~p_fix_it) else 0.0
-        if it >= 10 and rel_res < 2.0e-3:
+        if use_m10a:
+            u_scale = max(
+                u_in_mag,
+                float(np.max(np.abs(uy_f))),
+                float(np.max(np.abs(ux_f))),
+                float(np.max(np.abs(uz_f))),
+                1.0e-4,
+            )
+            du_rel = max(
+                float(np.max(np.abs(ux_f - ux_old))),
+                float(np.max(np.abs(uy_f - uy_old))),
+                float(np.max(np.abs(uz_f - uz_old))),
+            ) / u_scale
+            if it >= 10 and rel_res < 2.0e-3 and du_rel < 5.0e-3:
+                break
+        elif it >= 10 and rel_res < 2.0e-3:
             break
 
     # Final outlet mass conservation check: net mass flux entering outlet_mask from interior faces

@@ -238,6 +238,9 @@ class SimulationRuntime:
             "substepConservationMode": config.substepConservationMode,
             "textureDensityModel": config.textureDensityModel,
             "molarExpansionFlow": config.molarExpansionFlow,
+            "buoyancyMode": config.buoyancyMode,
+            "axialWallProfileMode": config.axialWallProfileMode,
+            "overcoatModel": config.overcoatModel,
         }
         self.cache.put(key, result)
         elapsed_ms = float(result.get("elapsedMs") or 0.0)

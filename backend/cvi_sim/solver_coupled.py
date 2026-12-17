@@ -20,6 +20,7 @@ from .boundary_audit import (
 )
 from .config import ArrangementObject, Config, generate_arrangement, layer_count, loading_height
 from .geometry import (
+    GAS,
     OUTSIDE,
     POROUS,
     CartesianGrid3D,
@@ -64,7 +65,7 @@ from .preform import Preform, build_preforms, preform_rates
 from .process import flip_loading_state, process_steps
 from .runtime import SimulationCancelledError
 from .solver_em import EMResult, solve_em_2d, solve_em_3d
-from .solver_flow import FlowResult2D, FlowResult3D, solve_flow_2d, solve_flow_3d
+from .solver_flow import FlowResult2D, FlowResult3D, compute_buoyancy_diagnostics, solve_flow_2d, solve_flow_3d
 from .solver_species import (
     M_CARBON,
     SpeciesResult,
@@ -73,7 +74,21 @@ from .solver_species import (
     solve_species_2d,
     solve_species_3d,
 )
-from .solver_thermal import ThermalResult, solve_thermal_2d, solve_thermal_3d
+from .solver_thermal import ThermalResult, build_axial_wall_temperature_k, solve_thermal_2d, solve_thermal_3d
+from .m10_overcoat import (
+    OvercoatInterface,
+    build_gas_porous_choke_scales,
+    build_overcoat_interface_2d,
+    build_overcoat_interface_3d,
+    compute_open_pore_gate,
+    compute_sv_ext,
+    flip_overcoat_state,
+    is_cylindrical_3d_load,
+    overcoat_exposure_weight,
+    overcoat_frame_snapshot,
+    strip_overcoat_first,
+    summarize_overcoat_state,
+)
 from .species_convergence import (
     finite_or_none,
     make_no_reaction_record,
@@ -855,6 +870,23 @@ def run_simulation(
     sub_layer_stats: list[list[dict[str, float]]] = []
     sub_diagnostics: list[dict[str, float]] = []
 
+    use_overcoat = config.overcoatModel == "external-crust"
+    is_cyl_3d = False if use_rz else is_cylindrical_3d_load(config, objects)
+    overcoat_iface: Optional[OvercoatInterface] = (
+        (build_overcoat_interface_2d(grid) if use_rz else build_overcoat_interface_3d(grid, is_cylindrical=is_cyl_3d))
+        if use_overcoat
+        else None
+    )
+    h_face_m: Optional[np.ndarray] = (
+        np.zeros((overcoat_iface.n_dirs, *shape), dtype=np.float64) if (use_overcoat and overcoat_iface is not None) else None
+    )
+    m_face_kg: Optional[np.ndarray] = (
+        np.zeros((overcoat_iface.n_dirs, *shape), dtype=np.float64) if (use_overcoat and overcoat_iface is not None) else None
+    )
+    sub_oc_mean: list[float] = [0.0] if use_overcoat else []
+    sub_oc_max: list[float] = [0.0] if use_overcoat else []
+    sub_oc_mass: list[float] = [0.0] if use_overcoat else []
+
     def compute_layer_stats(
         rho_g: np.ndarray,
         temp_c: np.ndarray,
@@ -1084,6 +1116,13 @@ def run_simulation(
     byproduct_formed_g = 0.0
     byproduct_outlet_g = 0.0
     cumulative_removed_g = 0.0
+    cumulative_overcoat_g = 0.0
+    cumulative_overcoat_removed_g = 0.0
+    last_buoyancy_diag: Optional[dict[str, Any]] = None
+    u_mix_r: Optional[np.ndarray] = None
+    u_mix_x: Optional[np.ndarray] = None
+    u_mix_y: Optional[np.ndarray] = None
+    u_mix_z: Optional[np.ndarray] = None
     stage_operations = []
     effective_flow_slm = 0.0
     last_boundary_audit: Optional[dict[str, Any]] = None
@@ -1102,65 +1141,97 @@ def run_simulation(
         if stage.flip or stage.strip_depth_mm:
             # Remove visibly resolved near-surface deposit, then rotate the retained material.
             removed_g = 0.0
+            removed_ext_g = 0.0
             if stage.strip_depth_mm:
-                if stage.regeometry_strip:
-                    spacing_m = (grid.dy, grid.dr) if use_rz else (grid.dz, grid.dy, grid.dx)
-                    cell_vol_arr = grid.vol if use_rz else np.full_like(rho_felt_kg, grid.cell_vol)
-                    stripped = apply_geometric_strip(
-                        porous_mask, grid.porous_frac, rho_felt_kg, grid.owner_layer,
-                        cell_vol_arr, spacing_m, stage.strip_depth_mm, rho0_kg, regeometry=True,
+                req_strip_mm = float(stage.strip_depth_mm)
+                if use_overcoat and overcoat_iface is not None and h_face_m is not None and m_face_kg is not None:
+                    removed_ext_g, req_strip_mm = strip_overcoat_first(
+                        overcoat_iface, h_face_m, m_face_kg, req_strip_mm,
                     )
-                    if stripped["strippedCellCount"] == 0:
-                        raise ValueError("去积碳深度小于当前网格能分辨的范围，请细化网格或增大深度")
-                    porous_mask = stripped["porousMask"]
-                    if is_dual and eps_micro is not None and eps_macro is not None:
-                        eps_micro[~porous_mask] = 0.0
-                        eps_macro[~porous_mask] = 1.0
-                        eps = eps_micro + eps_macro
-                    else:
-                        eps[~porous_mask] = 1.0
-                    grid.porous_frac[:] = stripped["porousFrac"]
-                    grid.owner_layer[:] = stripped["ownerLayer"]
-                    rho_felt_kg = stripped["densityKgM3"]
-                    felt_vol = cell_vol_arr * grid.porous_frac
-                    total_felt_vol_m3 = max(float(np.sum(felt_vol)), 1.0e-12)
-                    removed_g = float(stripped["removedCarbonG"])
-                    cumulative_removed_g += removed_g
-                elif strip_depth_mm is not None:
-                    strip = porous_mask & (strip_depth_mm <= stage.strip_depth_mm)
-                    if np.any(strip):
-                        removed_g = float(np.sum((rho_felt_kg[strip] - rho0_kg) * felt_vol[strip]) * 1000.0)
-                        rho_felt_kg[strip] = rho0_kg
-                        if is_dual and dual_part is not None and eps_micro is not None and eps_macro is not None:
-                            eps_micro[strip] = dual_part.eps_micro0
-                            eps_macro[strip] = dual_part.eps_macro0
-                            eps = eps_micro + eps_macro
-                        else:
-                            eps[strip] = eps0
-                        cumulative_removed_g += removed_g
-                    elif np.any(porous_mask):
-                        # Sub-cell proportional surface stripping when requested machining depth
-                        # is thinner than half a voxel (e.g. 2 mm crust removal on standard 3D grid).
-                        min_dist = float(np.min(strip_depth_mm[porous_mask]))
-                        surface = porous_mask & (strip_depth_mm <= min_dist + 1.0e-6)
-                        frac = min(1.0, stage.strip_depth_mm / max(2.0 * min_dist, 1.0e-6))
-                        delta_rho = frac * (rho_felt_kg[surface] - rho0_kg)
-                        removed_g = float(np.sum(delta_rho * felt_vol[surface]) * 1000.0)
-                        rho_felt_kg[surface] -= delta_rho
-                        if is_dual and dual_part is not None and eps_micro is not None and eps_macro is not None:
-                            eps_micro[surface] += frac * (dual_part.eps_micro0 - eps_micro[surface])
-                            eps_macro[surface] += frac * (dual_part.eps_macro0 - eps_macro[surface])
-                            eps = eps_micro + eps_macro
-                        else:
-                            eps[surface] += frac * (eps0 - eps[surface])
-                        cumulative_removed_g += removed_g
-                        _add_solver_warning(
-                            "SOLVER_SUBCELL_STRIP",
-                            f"表层去积碳深度 {stage.strip_depth_mm:g} mm 小于网格分辨尺度，已按表层单元体积比例等效剥离",
-                            {"depthMm": float(stage.strip_depth_mm)},
+                    cumulative_overcoat_removed_g += removed_ext_g
+                if req_strip_mm > 1.0e-9:
+                    if stage.regeometry_strip:
+                        spacing_m = (grid.dy, grid.dr) if use_rz else (grid.dz, grid.dy, grid.dx)
+                        cell_vol_arr = grid.vol if use_rz else np.full_like(rho_felt_kg, grid.cell_vol)
+                        old_pyc_g = (
+                            float(np.sum(np.where(porous_mask, (rho_felt_kg - rho0_kg) * felt_vol, 0.0)) * 1000.0)
+                            if use_overcoat
+                            else 0.0
                         )
-                    else:
-                        raise ValueError("去积碳深度小于当前网格能分辨的范围，请细化网格或增大深度")
+                        stripped = apply_geometric_strip(
+                            porous_mask, grid.porous_frac, rho_felt_kg, grid.owner_layer,
+                            cell_vol_arr, spacing_m, req_strip_mm, rho0_kg, regeometry=True,
+                        )
+                        if stripped["strippedCellCount"] == 0:
+                            if not (use_overcoat and removed_ext_g > 0.0):
+                                raise ValueError("去积碳深度小于当前网格能分辨的范围，请细化网格或增大深度")
+                        else:
+                            newly_removed_cells = porous_mask & (~stripped["porousMask"])
+                            if use_overcoat and h_face_m is not None and m_face_kg is not None and np.any(newly_removed_cells):
+                                extra_ext_g = float(np.sum(m_face_kg[:, newly_removed_cells]) * 1000.0)
+                                removed_ext_g += extra_ext_g
+                                cumulative_overcoat_removed_g += extra_ext_g
+                                h_face_m[:, newly_removed_cells] = 0.0
+                                m_face_kg[:, newly_removed_cells] = 0.0
+                                grid.region[newly_removed_cells] = GAS
+                            porous_mask = stripped["porousMask"]
+                            if is_dual and eps_micro is not None and eps_macro is not None:
+                                eps_micro[~porous_mask] = 0.0
+                                eps_macro[~porous_mask] = 1.0
+                                eps = eps_micro + eps_macro
+                            else:
+                                eps[~porous_mask] = 1.0
+                            grid.porous_frac[:] = stripped["porousFrac"]
+                            grid.owner_layer[:] = stripped["ownerLayer"]
+                            rho_felt_kg = stripped["densityKgM3"]
+                            felt_vol = cell_vol_arr * grid.porous_frac
+                            total_felt_vol_m3 = max(float(np.sum(felt_vol)), 1.0e-12)
+                            if use_overcoat:
+                                new_pyc_g = float(np.sum(np.where(porous_mask, (rho_felt_kg - rho0_kg) * felt_vol, 0.0)) * 1000.0)
+                                removed_g = old_pyc_g - new_pyc_g
+                                overcoat_iface = (
+                                    build_overcoat_interface_2d(grid)
+                                    if use_rz
+                                    else build_overcoat_interface_3d(grid, is_cylindrical=is_cyl_3d)
+                                )
+                            else:
+                                removed_g = float(stripped["removedCarbonG"])
+                            cumulative_removed_g += removed_g
+                    elif strip_depth_mm is not None:
+                        strip = porous_mask & (strip_depth_mm <= req_strip_mm)
+                        if np.any(strip):
+                            removed_g = float(np.sum((rho_felt_kg[strip] - rho0_kg) * felt_vol[strip]) * 1000.0)
+                            rho_felt_kg[strip] = rho0_kg
+                            if is_dual and dual_part is not None and eps_micro is not None and eps_macro is not None:
+                                eps_micro[strip] = dual_part.eps_micro0
+                                eps_macro[strip] = dual_part.eps_macro0
+                                eps = eps_micro + eps_macro
+                            else:
+                                eps[strip] = eps0
+                            cumulative_removed_g += removed_g
+                        elif np.any(porous_mask):
+                            # Sub-cell proportional surface stripping when requested machining depth
+                            # is thinner than half a voxel (e.g. 2 mm crust removal on standard 3D grid).
+                            min_dist = float(np.min(strip_depth_mm[porous_mask]))
+                            surface = porous_mask & (strip_depth_mm <= min_dist + 1.0e-6)
+                            frac = min(1.0, req_strip_mm / max(2.0 * min_dist, 1.0e-6))
+                            delta_rho = frac * (rho_felt_kg[surface] - rho0_kg)
+                            removed_g = float(np.sum(delta_rho * felt_vol[surface]) * 1000.0)
+                            rho_felt_kg[surface] -= delta_rho
+                            if is_dual and dual_part is not None and eps_micro is not None and eps_macro is not None:
+                                eps_micro[surface] += frac * (dual_part.eps_micro0 - eps_micro[surface])
+                                eps_macro[surface] += frac * (dual_part.eps_macro0 - eps_macro[surface])
+                                eps = eps_micro + eps_macro
+                            else:
+                                eps[surface] += frac * (eps0 - eps[surface])
+                            cumulative_removed_g += removed_g
+                            _add_solver_warning(
+                                "SOLVER_SUBCELL_STRIP",
+                                f"表层去积碳深度 {stage.strip_depth_mm:g} mm 小于网格分辨尺度，已按表层单元体积比例等效剥离",
+                                {"depthMm": float(stage.strip_depth_mm)},
+                            )
+                        elif not (use_overcoat and removed_ext_g > 0.0):
+                            raise ValueError("去积碳深度小于当前网格能分辨的范围，请细化网格或增大深度")
             if stage.flip:
                 rho_felt_kg = flip_loading_state(rho_felt_kg).copy()
                 if is_dual and eps_micro is not None and eps_macro is not None:
@@ -1169,10 +1240,20 @@ def run_simulation(
                     eps = eps_micro + eps_macro
                 else:
                     eps = flip_loading_state(eps).copy()
+                if use_overcoat and h_face_m is not None and m_face_kg is not None:
+                    h_face_m, m_face_kg = flip_overcoat_state(h_face_m, m_face_kg, is_3d=not use_rz)
             allocation_thiele = None
-            stage_operations.append({"timeHours": stage.start, "flipped": stage.flip,
-                                     "stripDepthMm": stage.strip_depth_mm, "removedG": removed_g,
-                                     "regeometryStrip": stage.regeometry_strip})
+            op_entry: dict[str, Any] = {
+                "timeHours": stage.start,
+                "flipped": stage.flip,
+                "stripDepthMm": stage.strip_depth_mm,
+                "removedG": removed_g + removed_ext_g if use_overcoat else removed_g,
+                "regeometryStrip": stage.regeometry_strip,
+            }
+            if use_overcoat:
+                op_entry["removedInternalG"] = removed_g
+                op_entry["removedOvercoatG"] = removed_ext_g
+            stage_operations.append(op_entry)
         if stage.discontinuity:
             mean, uniformity, gain, porosity = compute_scalar_summary(rho_felt_kg / 1000)
             sub_times.append(stage.start)
@@ -1182,6 +1263,11 @@ def run_simulation(
             sub_porosities.append(porosity)
             sub_supplied.append(cumulative_supplied_g)
             sub_consumed.append(cumulative_deposited_g)
+            if use_overcoat and overcoat_iface is not None and h_face_m is not None and m_face_kg is not None:
+                oc_m, oc_x, oc_g = overcoat_frame_snapshot(overcoat_iface, h_face_m, m_face_kg)
+                sub_oc_mean.append(oc_m)
+                sub_oc_max.append(oc_x)
+                sub_oc_mass.append(oc_g)
         active = stage.config
         p_pa = active.pressure * 1000.0
         dt_macro_s = (stage.end - stage.start) * 3600.0
@@ -1194,93 +1280,324 @@ def run_simulation(
         # 2 outer buoyancy-thermal coupling passes on step 0 and on schedule discontinuities
         # so temperature/pressure/flow jumps re-sync flow density with the new thermal field.
         solve_reactor = not two_scale or step_idx == 0
-        n_outer = (2 if step_idx == 0 or stage.discontinuity else 1) if solve_reactor else 0
-        for _ in range(n_outer):
-            _check_cancel()
+        use_m10_buoyancy_outer = active.buoyancyMode in ("boussinesq", "variable-density")
+        use_m10_thermal_kw = (
+            active.thermalBoundaryMode != "legacy"
+            or active.axialWallProfileMode != "off"
+            or abs(active.inletGasTempC - 26.85) > 1.0e-6
+            or active.buoyancyMode != "legacy"
+        )
+        outer_done = 0
+        outer_conv = True
+
+        if solve_reactor and use_m10_buoyancy_outer:
+            # Phase M10-A stabilized joint (u, T) damped outer Picard coupling
+            if step_idx == 0 or stage.discontinuity or u_mix_y is None:
+                _check_cancel()
+                t_in_stats = inlet_temperature_stats(active, grid, T_k)
+                t_in_curr = t_in_stats["inletTempHarmonicK"] if t_in_stats["inletTempHarmonicK"] is not None else 300.0
+                effective_flow_slm, _ = resolve_inlet_flow_slm(active, grid, t_in_curr)
+                if use_rz:
+                    em_res = solve_em_2d(active, grid, micro.sigma)
+                    f0 = solve_flow_2d(
+                        active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
+                        max_iters=8, effective_flow_slm=effective_flow_slm,
+                        kappa_radial=micro.kappa_radial, kappa_axial=micro.kappa_axial,
+                        buoyancy_mode="off",
+                    )
+                    if isothermal_grid is not None:
+                        t_iso = active.temperature
+                        th0 = ThermalResult(
+                            temperature_k=T_k, radiation_g=np.zeros_like(T_k),
+                            mean_c=t_iso, min_c=t_iso, max_c=t_iso, felt_mean_c=t_iso, felt_delta_c=0.0,
+                            thermal_power_w=0.0, iterations=0,
+                        )
+                    else:
+                        th0 = solve_thermal_2d(
+                            active, grid, gas_props, micro.k_eff, f0.ur, f0.uy,
+                            q_em=em_res.q_em, initial_T_k=T_k,
+                            effective_flow_slm=effective_flow_slm,
+                        )
+                    u_mix_r, u_mix_y = f0.ur.copy(), f0.uy.copy()
+                else:
+                    em_res = solve_em_3d(active, grid, micro.sigma)
+                    f0 = solve_flow_3d(
+                        active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
+                        max_iters=24, effective_flow_slm=effective_flow_slm,
+                        kappa_radial=micro.kappa_radial, kappa_axial=micro.kappa_axial,
+                        kappa_theta=micro.kappa_theta,
+                        buoyancy_mode="off",
+                    )
+                    th0 = solve_thermal_3d(
+                        active, grid, gas_props, micro.k_eff, f0.ux, f0.uy, f0.uz,
+                        q_em=em_res.q_em, initial_T_k=T_k, surface_radiation=surface_radiation,
+                        effective_flow_slm=effective_flow_slm, arrangement=objects,
+                    )
+                    u_mix_x, u_mix_y, u_mix_z = f0.ux.copy(), f0.uy.copy(), f0.uz.copy()
+                flow_prev = f0
+                T_k = th0.temperature_k
+                therm_res = th0
+                gas_props = mixture_gas_properties(T_k, p_pa, active.gas, active.carrier, active.fraction)
+                micro = _build_micro(eps, eps_micro, eps_macro, T_k, gas_props)
+
+            omega_outer = 0.45 if use_rz else 0.35
+            max_o = (16 if use_rz else 10) if (step_idx == 0 or stage.discontinuity) else (8 if use_rz else 5)
+            active_gas = grid.region == GAS
+            has_active_gas = bool(np.any(active_gas))
+            w_vol = vol[active_gas] if (use_rz and has_active_gas) else np.ones(int(np.sum(active_gas)), dtype=np.float64)
+            w_vol_sum = max(float(np.sum(w_vol)), 1.0e-30)
+            outer_conv = False
+
+            for o_it in range(max_o):
+                _check_cancel()
+                outer_done = o_it + 1
+                t_in_stats = inlet_temperature_stats(active, grid, T_k)
+                t_in_curr = t_in_stats["inletTempHarmonicK"] if t_in_stats["inletTempHarmonicK"] is not None else 300.0
+                effective_flow_slm, _ = resolve_inlet_flow_slm(active, grid, t_in_curr)
+                if use_rz:
+                    assert u_mix_r is not None and u_mix_y is not None
+                    em_res = solve_em_2d(active, grid, micro.sigma)
+                    f_new = solve_flow_2d(
+                        active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
+                        max_iters=25, effective_flow_slm=effective_flow_slm,
+                        kappa_radial=micro.kappa_radial, kappa_axial=micro.kappa_axial,
+                        buoyancy_mode=active.buoyancyMode,
+                    )
+                    u_scale = max(f_new.inlet_velocity_ms, float(np.max(f_new.speed)), 1.0e-4)
+                    du_rms = (
+                        math.sqrt(float(np.sum(((f_new.uy[active_gas] - u_mix_y[active_gas]) ** 2) * w_vol) / w_vol_sum)) / u_scale
+                        if has_active_gas
+                        else 0.0
+                    )
+                    u_mix_r = omega_outer * f_new.ur + (1.0 - omega_outer) * u_mix_r
+                    u_mix_y = omega_outer * f_new.uy + (1.0 - omega_outer) * u_mix_y
+                    if isothermal_grid is not None:
+                        t_iso = active.temperature
+                        th_new = ThermalResult(
+                            temperature_k=T_k, radiation_g=np.zeros_like(T_k),
+                            mean_c=t_iso, min_c=t_iso, max_c=t_iso, felt_mean_c=t_iso, felt_delta_c=0.0,
+                            thermal_power_w=0.0, iterations=0,
+                        )
+                    else:
+                        th_new = solve_thermal_2d(
+                            active, grid, gas_props, micro.k_eff, u_mix_r, u_mix_y,
+                            q_em=em_res.q_em, initial_T_k=T_k,
+                            effective_flow_slm=effective_flow_slm,
+                        )
+                else:
+                    assert u_mix_x is not None and u_mix_y is not None and u_mix_z is not None
+                    em_res = solve_em_3d(active, grid, micro.sigma)
+                    f_new = solve_flow_3d(
+                        active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
+                        max_iters=50, effective_flow_slm=effective_flow_slm,
+                        kappa_radial=micro.kappa_radial, kappa_axial=micro.kappa_axial,
+                        kappa_theta=micro.kappa_theta,
+                        buoyancy_mode=active.buoyancyMode,
+                    )
+                    u_scale = max(f_new.inlet_velocity_ms, float(np.max(f_new.speed)), 1.0e-4)
+                    du_rms = (
+                        math.sqrt(float(np.mean((f_new.uy[active_gas] - u_mix_y[active_gas]) ** 2))) / u_scale
+                        if has_active_gas
+                        else 0.0
+                    )
+                    u_mix_x = omega_outer * f_new.ux + (1.0 - omega_outer) * u_mix_x
+                    u_mix_y = omega_outer * f_new.uy + (1.0 - omega_outer) * u_mix_y
+                    u_mix_z = omega_outer * f_new.uz + (1.0 - omega_outer) * u_mix_z
+                    th_new = solve_thermal_3d(
+                        active, grid, gas_props, micro.k_eff, u_mix_x, u_mix_y, u_mix_z,
+                        q_em=em_res.q_em, initial_T_k=T_k, surface_radiation=surface_radiation,
+                        effective_flow_slm=effective_flow_slm, arrangement=objects,
+                    )
+                assert therm_res is not None
+                dT_felt = abs(th_new.felt_mean_c - therm_res.felt_mean_c)
+                dT_rms = (
+                    math.sqrt(float(np.sum(((th_new.temperature_k[active_gas] - T_k[active_gas]) ** 2) * w_vol) / w_vol_sum))
+                    if has_active_gas
+                    else 0.0
+                )
+                if isothermal_grid is None:
+                    T_k = omega_outer * th_new.temperature_k + (1.0 - omega_outer) * T_k
+                flow_prev = f_new
+                therm_res = replace(th_new, temperature_k=T_k) if isothermal_grid is None else th_new
+                gas_props = mixture_gas_properties(T_k, p_pa, active.gas, active.carrier, active.fraction)
+                micro = _build_micro(eps, eps_micro, eps_macro, T_k, gas_props)
+
+                if dT_rms < 2.0 and dT_felt < 0.25 and du_rms < 1.5e-2:
+                    outer_conv = True
+                    break
+                outer_conv = dT_rms < 5.0 and dT_felt < 0.5 and du_rms < 3.0e-2
+
+            # Final synchronized flow pass matching final damped T_k
             t_in_stats = inlet_temperature_stats(active, grid, T_k)
             t_in_curr = t_in_stats["inletTempHarmonicK"] if t_in_stats["inletTempHarmonicK"] is not None else 300.0
             effective_flow_slm, _ = resolve_inlet_flow_slm(active, grid, t_in_curr)
             if use_rz:
-                em_res = solve_em_2d(active, grid, micro.sigma)
-                flow_res = solve_flow_2d(
+                flow_prev = solve_flow_2d(
                     active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
-                    max_iters=4 if flow_prev is None else 2,
-                    effective_flow_slm=effective_flow_slm,
-                    kappa_radial=micro.kappa_radial,
-                    kappa_axial=micro.kappa_axial,
+                    max_iters=15, effective_flow_slm=effective_flow_slm,
+                    kappa_radial=micro.kappa_radial, kappa_axial=micro.kappa_axial,
+                    buoyancy_mode=active.buoyancyMode,
                 )
-                if isothermal_grid is not None:
-                    # Fixed hot inlet as well as hot zone. Flow, species and
-                    # surface kinetics all see the same absolute temperature.
-                    t = active.temperature
-                    therm_res = ThermalResult(
-                        temperature_k=T_k, radiation_g=np.zeros_like(T_k),
-                        mean_c=t, min_c=t, max_c=t, felt_mean_c=t, felt_delta_c=0.0,
-                        thermal_power_w=0.0, iterations=0,
-                    )
-                else:
-                    if active.thermalBoundaryMode != "legacy":
-                        therm_res = solve_thermal_2d(
-                            active, grid, gas_props, micro.k_eff, flow_res.ur, flow_res.uy,
-                            q_em=em_res.q_em, initial_T_k=T_k,
+            else:
+                flow_prev = solve_flow_3d(
+                    active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
+                    max_iters=35, effective_flow_slm=effective_flow_slm,
+                    kappa_radial=micro.kappa_radial, kappa_axial=micro.kappa_axial,
+                    kappa_theta=micro.kappa_theta,
+                    buoyancy_mode=active.buoyancyMode,
+                )
+        else:
+            n_outer = (2 if step_idx == 0 or stage.discontinuity else 1) if solve_reactor else 0
+            outer_done = n_outer
+            for _ in range(n_outer):
+                _check_cancel()
+                t_in_stats = inlet_temperature_stats(active, grid, T_k)
+                t_in_curr = t_in_stats["inletTempHarmonicK"] if t_in_stats["inletTempHarmonicK"] is not None else 300.0
+                effective_flow_slm, _ = resolve_inlet_flow_slm(active, grid, t_in_curr)
+                if use_rz:
+                    em_res = solve_em_2d(active, grid, micro.sigma)
+                    if active.buoyancyMode == "off":
+                        flow_res = solve_flow_2d(
+                            active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
+                            max_iters=10 if flow_prev is None else 6,
                             effective_flow_slm=effective_flow_slm,
+                            kappa_radial=micro.kappa_radial,
+                            kappa_axial=micro.kappa_axial,
+                            buoyancy_mode="off",
                         )
                     else:
-                        therm_res = solve_thermal_2d(
-                            active, grid, gas_props, micro.k_eff, flow_res.ur, flow_res.uy,
-                            q_em=em_res.q_em, initial_T_k=T_k,
+                        flow_res = solve_flow_2d(
+                            active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
+                            max_iters=4 if flow_prev is None else 2,
+                            effective_flow_slm=effective_flow_slm,
+                            kappa_radial=micro.kappa_radial,
+                            kappa_axial=micro.kappa_axial,
                         )
-            else:
-                em_res = solve_em_3d(active, grid, micro.sigma)
-                flow_res = solve_flow_3d(
-                    active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
-                    max_iters=22 if flow_prev is None else 14,
-                    effective_flow_slm=effective_flow_slm,
-                    kappa_radial=micro.kappa_radial,
-                    kappa_axial=micro.kappa_axial,
-                    kappa_theta=micro.kappa_theta,
-                )
-                if active.thermalBoundaryMode != "legacy":
-                    therm_res = solve_thermal_3d(
-                        active, grid, gas_props, micro.k_eff, flow_res.ux, flow_res.uy, flow_res.uz,
-                        q_em=em_res.q_em, initial_T_k=T_k, surface_radiation=surface_radiation,
-                        effective_flow_slm=effective_flow_slm,
-                        arrangement=objects,
-                    )
+                    if isothermal_grid is not None:
+                        # Fixed hot inlet as well as hot zone. Flow, species and
+                        # surface kinetics all see the same absolute temperature.
+                        t = active.temperature
+                        therm_res = ThermalResult(
+                            temperature_k=T_k, radiation_g=np.zeros_like(T_k),
+                            mean_c=t, min_c=t, max_c=t, felt_mean_c=t, felt_delta_c=0.0,
+                            thermal_power_w=0.0, iterations=0,
+                        )
+                    else:
+                        if use_m10_thermal_kw:
+                            therm_res = solve_thermal_2d(
+                                active, grid, gas_props, micro.k_eff, flow_res.ur, flow_res.uy,
+                                q_em=em_res.q_em, initial_T_k=T_k,
+                                effective_flow_slm=effective_flow_slm,
+                            )
+                        else:
+                            therm_res = solve_thermal_2d(
+                                active, grid, gas_props, micro.k_eff, flow_res.ur, flow_res.uy,
+                                q_em=em_res.q_em, initial_T_k=T_k,
+                            )
                 else:
-                    therm_res = solve_thermal_3d(
-                        active, grid, gas_props, micro.k_eff, flow_res.ux, flow_res.uy, flow_res.uz,
-                        q_em=em_res.q_em, initial_T_k=T_k, surface_radiation=surface_radiation,
-                    )
-            flow_prev = flow_res
-            T_k = therm_res.temperature_k
-            gas_props = mixture_gas_properties(T_k, p_pa, active.gas, active.carrier, active.fraction)
-            micro = _build_micro(eps, eps_micro, eps_macro, T_k, gas_props)
+                    em_res = solve_em_3d(active, grid, micro.sigma)
+                    if active.buoyancyMode == "off":
+                        flow_res = solve_flow_3d(
+                            active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
+                            max_iters=24 if flow_prev is None else 16,
+                            effective_flow_slm=effective_flow_slm,
+                            kappa_radial=micro.kappa_radial,
+                            kappa_axial=micro.kappa_axial,
+                            kappa_theta=micro.kappa_theta,
+                            buoyancy_mode="off",
+                        )
+                    else:
+                        flow_res = solve_flow_3d(
+                            active, grid, gas_props, micro.kappa, T_k, initial_guess=flow_prev,
+                            max_iters=22 if flow_prev is None else 14,
+                            effective_flow_slm=effective_flow_slm,
+                            kappa_radial=micro.kappa_radial,
+                            kappa_axial=micro.kappa_axial,
+                            kappa_theta=micro.kappa_theta,
+                        )
+                    if use_m10_thermal_kw:
+                        therm_res = solve_thermal_3d(
+                            active, grid, gas_props, micro.k_eff, flow_res.ux, flow_res.uy, flow_res.uz,
+                            q_em=em_res.q_em, initial_T_k=T_k, surface_radiation=surface_radiation,
+                            effective_flow_slm=effective_flow_slm,
+                            arrangement=objects,
+                        )
+                    else:
+                        therm_res = solve_thermal_3d(
+                            active, grid, gas_props, micro.k_eff, flow_res.ux, flow_res.uy, flow_res.uz,
+                            q_em=em_res.q_em, initial_T_k=T_k, surface_radiation=surface_radiation,
+                        )
+                flow_prev = flow_res
+                T_k = therm_res.temperature_k
+                gas_props = mixture_gas_properties(T_k, p_pa, active.gas, active.carrier, active.fraction)
+                micro = _build_micro(eps, eps_micro, eps_macro, T_k, gas_props)
+
+        if solve_reactor and active.buoyancyMode != "legacy":
+            last_buoyancy_diag = compute_buoyancy_diagnostics(
+                active, grid, gas_props, T_k, flow_prev,
+                buoyancy_mode=active.buoyancyMode,
+                outer_iters=outer_done,
+                outer_converged=outer_conv,
+            )
+            if last_buoyancy_diag["rayleighNumber"] > 1.0e6 and not last_buoyancy_diag["converged"]:
+                _add_solver_warning(
+                    "SOLVER_BUOYANCY_HIGH_RA_UNSTEADY",
+                    f"高瑞利数热浮力对流 (Ra={last_buoyancy_diag['rayleighNumber']:.2e} > 1e6) 呈非定常倾向，稳态外循环未完全收敛",
+                    {
+                        "rayleighNumber": float(last_buoyancy_diag["rayleighNumber"]),
+                        "outerIterations": int(outer_done),
+                    },
+                )
 
         last_micro_final = micro
         assert em_res is not None and therm_res is not None
         _check_cancel()
 
         if solve_reactor:
+            if use_overcoat and overcoat_iface is not None:
+                g_open_step, _ = compute_open_pore_gate(
+                    micro,
+                    active.microstructureModel,
+                    fiber_orientation=active.fiberOrientation,
+                    eps=eps,
+                    eps_macro=eps_macro,
+                    eps_micro=eps_micro,
+                )
+                w_ext_step = overcoat_exposure_weight(g_open_step)
+                sv_ext_step: Optional[np.ndarray] = compute_sv_ext(overcoat_iface, grid, w_ext_step)
+                choke_scales_step: Optional[dict[str, np.ndarray]] = build_gas_porous_choke_scales(
+                    overcoat_iface, g_open_step, floor=1.0e-6,
+                )
+            else:
+                sv_ext_step = None
+                choke_scales_step = None
+
             if use_rz:
                 spec_res = solve_species_2d(
                     active, grid, gas_props, micro, T_k, flow_prev.ur_face, flow_prev.uy_face, em_res.j_mag,
                     picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
                     effective_flow_slm=effective_flow_slm,
+                    sv_ext=sv_ext_step,
+                    choke_scales=choke_scales_step,
                 )
             else:
                 spec_res = solve_species_3d(
                     active, grid, gas_props, micro, T_k, flow_prev.ux_face, flow_prev.uy_face, flow_prev.uz_face, em_res.j_mag,
                     picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
                     effective_flow_slm=effective_flow_slm,
+                    sv_ext=sv_ext_step,
+                    choke_scales=choke_scales_step,
                 )
             if active.molarExpansionFlow and mechanism is None:
                 # M4-P1 damped outer flow-species Stefan Picard coupling (max 4 passes, omega=0.7, rtol=1.5e-2)
                 n_dot = np.zeros_like(T_k, dtype=np.float64)
                 stefan_omega = 0.7
+                stefan_b_kw = {"buoyancy_mode": active.buoyancyMode} if active.buoyancyMode != "legacy" else {}
                 for p_idx in range(4):
                     _check_cancel()
-                    n_dot_new = compute_net_molar_source(active, grid, micro, T_k, em_res.j_mag, spec_res)
+                    n_dot_new = compute_net_molar_source(
+                        active, grid, micro, T_k, em_res.j_mag, spec_res, sv_ext=sv_ext_step,
+                    )
                     if p_idx == 0:
                         n_dot = n_dot_new
                     else:
@@ -1293,33 +1610,39 @@ def run_simulation(
                         flow_prev = solve_flow_2d(
                             active, grid, gas_props, micro.kappa, T_k,
                             initial_guess=flow_prev,
-                            max_iters=3,
+                            max_iters=3 if active.buoyancyMode == "legacy" else 15,
                             effective_flow_slm=effective_flow_slm,
                             kappa_radial=micro.kappa_radial,
                             kappa_axial=micro.kappa_axial,
                             molar_source_mol_m3_s=n_dot,
+                            **stefan_b_kw,
                         )
                         spec_res = solve_species_2d(
                             active, grid, gas_props, micro, T_k, flow_prev.ur_face, flow_prev.uy_face, em_res.j_mag,
                             picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
                             effective_flow_slm=effective_flow_slm,
+                            sv_ext=sv_ext_step,
+                            choke_scales=choke_scales_step,
                         )
                     else:
                         flow_prev = solve_flow_3d(
                             active, grid, gas_props, micro.kappa, T_k,
                             initial_guess=flow_prev,
-                            max_iters=16 if p_idx == 0 else 10,
+                            max_iters=(16 if p_idx == 0 else 10) if active.buoyancyMode == "legacy" else 30,
                             effective_flow_slm=effective_flow_slm,
                             kappa_radial=micro.kappa_radial,
                             kappa_axial=micro.kappa_axial,
                             kappa_theta=micro.kappa_theta,
                             molar_source_mol_m3_s=n_dot,
+                            **stefan_b_kw,
                         )
                         spec_res = solve_species_3d(
                             active, grid, gas_props, micro, T_k,
                             flow_prev.ux_face, flow_prev.uy_face, flow_prev.uz_face, em_res.j_mag,
                             picard_iters=species_iterations, mechanism=mechanism, cancel_event=cancel_event,
                             effective_flow_slm=effective_flow_slm,
+                            sv_ext=sv_ext_step,
+                            choke_scales=choke_scales_step,
                         )
             step_expansion_ratios.append(float(flow_prev.expansion_ratio))
             step_peak_soot_areas.append(float(spec_res.peak_soot_area_m_inv))
@@ -1432,14 +1755,30 @@ def run_simulation(
             "peakSootAreaMInv": float(spec_res.peak_soot_area_m_inv),
             "removedG": cumulative_removed_g,
             "imbalanceG": (
-                cumulative_supplied_g
-                - cumulative_outlet_g
-                - cumulative_deposited_g
-                - cumulative_wall_deposited_g
-                - cumulative_soot_g
+                (
+                    cumulative_supplied_g
+                    - cumulative_outlet_g
+                    - cumulative_deposited_g
+                    - cumulative_overcoat_g
+                    - cumulative_wall_deposited_g
+                    - cumulative_soot_g
+                )
+                if use_overcoat
+                else (
+                    cumulative_supplied_g
+                    - cumulative_outlet_g
+                    - cumulative_deposited_g
+                    - cumulative_wall_deposited_g
+                    - cumulative_soot_g
+                )
             ),
             "instantaneousImbalancePct": spec_res.instantaneous_carbon_imbalance_pct if solve_reactor else None,
         }
+        if use_overcoat:
+            cb_entry["overcoatG"] = cumulative_overcoat_g
+            cb_entry["overcoatRateGps"] = spec_res.overcoat_c_rate * rate_factor
+            cb_entry["overcoatDepositionPct"] = float(spec_res.overcoat_deposition_pct)
+            cb_entry["overcoatRemovedG"] = cumulative_overcoat_removed_g
         if has_heavy_pah:
             cb_entry["pahFluxMolS"] = float(spec_res.pah_flux_mol_s)
             cb_entry["pahCarbonFluxMolS"] = float(spec_res.pah_c_flux)
@@ -1580,6 +1919,15 @@ def run_simulation(
             r_c_micro_base = r_c_macro_base = sv_mic_base = sv_mac_base = has_mic_base = has_mac_base = None
             r_fiber_0_sub = 4.5e-6
 
+        if use_overcoat and overcoat_iface is not None and overcoat_iface.host_flat.size > 0 and spec_res.r_wall_flux_m2 is not None:
+            dep_rho_arr_oc = np.broadcast_to(deposit_density, shape)
+            j_face_mol_m2_s: Optional[np.ndarray] = spec_res.r_wall_flux_m2.ravel()[overcoat_iface.host_flat]
+            rho_face_pyc: Optional[np.ndarray] = dep_rho_arr_oc.ravel()[overcoat_iface.host_flat]
+            p_coords_oc = np.unravel_index(overcoat_iface.porous_flat, shape)
+            f_key_oc: Optional[tuple[Any, ...]] = (overcoat_iface.face_dir, *p_coords_oc)
+        else:
+            j_face_mol_m2_s = rho_face_pyc = f_key_oc = None
+
         for sub in range(n_sub):
             cumulative_supplied_g += inlet_c_rate_g_s * dt_sub
             step_outlet_g = spec_res.outlet_c_flux * rate_factor * dt_sub
@@ -1588,13 +1936,27 @@ def run_simulation(
             step_soot_formed_g = spec_res.soot_c_rate * rate_factor * dt_sub
             sub_t = stage.end if sub + 1 == n_sub else stage_t + ((sub + 1) / n_sub) * (stage.end - stage.start)
             base_dep_g = spec_res.total_c_rate * rate_factor * dt_sub
+            step_ext_g = 0.0
 
-            if (
+            if use_overcoat:
+                base_ext_g = spec_res.overcoat_c_rate * rate_factor * dt_sub
+                budget_g = max(
+                    0.0,
+                    cumulative_supplied_g
+                    - cumulative_deposited_g
+                    - cumulative_overcoat_g
+                    - cumulative_wall_deposited_g
+                    - cumulative_soot_g
+                    - step_wall_g
+                    - step_soot_g,
+                )
+            elif (
                 step_wall_g > 0.0
                 or step_soot_g > 0.0
                 or cumulative_wall_deposited_g > 0.0
                 or cumulative_soot_g > 0.0
             ):
+                base_ext_g = 0.0
                 budget_g = max(
                     0.0,
                     cumulative_supplied_g
@@ -1605,9 +1967,136 @@ def run_simulation(
                     - step_soot_g,
                 )
             else:
+                base_ext_g = 0.0
                 budget_g = max(0.0, cumulative_supplied_g - cumulative_deposited_g)
 
-            if (
+            if use_overcoat and overcoat_iface is not None and h_face_m is not None and m_face_kg is not None and not two_scale:
+                # 1) Internal felt potential increment
+                if (
+                    is_dual
+                    and dual_part is not None
+                    and eps_micro is not None
+                    and eps_macro is not None
+                    and r_c_micro_base is not None
+                    and r_c_macro_base is not None
+                    and sv_mic_base is not None
+                    and sv_mac_base is not None
+                    and has_mic_base is not None
+                    and has_mac_base is not None
+                ):
+                    g_sub = dual_scale_geometry(eps_micro, eps_macro, dual_part, r_fiber_0_sub)
+                    r_mic_sub = np.where(porous_mask & has_mic_base, r_c_micro_base * (g_sub["sv_micro_open"] / sv_mic_base), 0.0)
+                    r_mac_sub = np.where(porous_mask & has_mac_base, r_c_macro_base * (g_sub["sv_macro_open"] / sv_mac_base), 0.0)
+                    if substep_mode == "pfr-damped":
+                        cell_vol_arr = grid.vol if use_rz else grid.cell_vol
+                        base_rc_g = float(np.sum(r_c_base * cell_vol_arr) * rate_factor * dt_sub)
+                        raw_pot_mass_g = float(np.sum((r_mic_sub + r_mac_sub) * cell_vol_arr) * rate_factor * dt_sub)
+                        gamma = raw_pot_mass_g / max(base_rc_g, 1.0e-18)
+                        eta0 = float(np.clip(spec_res.carbon_efficiency, 0.0, 0.9999))
+                        if gamma > 1.0e-9 and eta0 > 1.0e-9:
+                            pfr_mult = (1.0 - (1.0 - eta0) ** gamma) / (gamma * eta0)
+                            r_mic_sub = r_mic_sub * pfr_mult
+                            r_mac_sub = r_mac_sub * pfr_mult
+                    fill_frac = np.maximum(grid.porous_frac, 1.0e-9)
+                    d_rho_mic = np.minimum(
+                        np.where(porous_mask, r_mic_sub * M_CARBON * dt_sub / fill_frac, 0.0),
+                        np.maximum(0.0, eps_micro - dual_part.eps_micro_closed) * deposit_density,
+                    )
+                    d_rho_mac = np.minimum(
+                        np.where(porous_mask, r_mac_sub * M_CARBON * dt_sub / fill_frac, 0.0),
+                        np.maximum(0.0, eps_macro - dual_part.eps_macro_closed) * deposit_density,
+                    )
+                    d_rho = d_rho_mic + d_rho_mac
+                else:
+                    _, s_v_curve = felt_surface_area(
+                        eps, eps0, config.fiberRadiusUm * 1.0e-6,
+                        model=config.microstructureModel,
+                        fiber_orientation=config.fiberOrientation,
+                    )
+                    s_v_sub = np.where(porous_mask, s_v_curve, 0.0)
+                    r_c_sub = r_c_base * (s_v_sub / s_v_base)
+                    if substep_mode == "pfr-damped":
+                        cell_vol_arr = grid.vol if use_rz else grid.cell_vol
+                        base_rc_g = float(np.sum(r_c_base * cell_vol_arr) * rate_factor * dt_sub)
+                        raw_pot_mass_g = float(np.sum(r_c_sub * cell_vol_arr) * rate_factor * dt_sub)
+                        gamma = raw_pot_mass_g / max(base_rc_g, 1.0e-18)
+                        eta0 = float(np.clip(spec_res.carbon_efficiency, 0.0, 0.9999))
+                        if gamma > 1.0e-9 and eta0 > 1.0e-9:
+                            r_c_sub = r_c_sub * ((1.0 - (1.0 - eta0) ** gamma) / (gamma * eta0))
+                    fill_frac = np.maximum(grid.porous_frac, 1.0e-9)
+                    d_rho_pot = np.where(porous_mask, r_c_sub * M_CARBON * dt_sub / fill_frac, 0.0)
+                    cap = np.maximum(0.0, eps - eps_close_cap) * deposit_density
+                    d_rho = np.minimum(d_rho_pot, cap)
+                    d_rho_mic = d_rho_mac = None
+
+                step_mass_g = float(np.sum(d_rho * felt_vol) * 1000.0)
+
+                # 2) External overcoat potential increment with sub-step w_ext(eps_sub) feedback
+                if j_face_mol_m2_s is not None and rho_face_pyc is not None and f_key_oc is not None:
+                    g_open_sub, _ = compute_open_pore_gate(
+                        micro,
+                        active.microstructureModel,
+                        fiber_orientation=active.fiberOrientation,
+                        eps=eps,
+                        eps_macro=eps_macro,
+                        eps_micro=eps_micro,
+                    )
+                    w_face_sub = overcoat_exposure_weight(g_open_sub).ravel()[overcoat_iface.porous_flat]
+                    dm_face_kg = overcoat_iface.area_m2 * w_face_sub * j_face_mol_m2_s * M_CARBON * dt_sub
+                    dh_face_sub = dm_face_kg / np.maximum(overcoat_iface.area_m2 * rho_face_pyc, 1.0e-30)
+                    step_ext_g = float(np.sum(dm_face_kg) * 1000.0)
+                else:
+                    dm_face_kg = dh_face_sub = None
+                    step_ext_g = 0.0
+
+                # 3) Joint reconciliation across internal felt + external overcoat
+                step_preform_g = step_mass_g + step_ext_g
+                scale_all = 1.0
+                if substep_mode != "legacy-frozen":
+                    sub_avail_g = max(0.0, step_outlet_g + base_dep_g + base_ext_g)
+                    if step_preform_g > sub_avail_g and step_preform_g > 0.0:
+                        scale_all *= sub_avail_g / step_preform_g
+                        step_preform_g = sub_avail_g
+                    if step_preform_g > budget_g and step_preform_g > 0.0:
+                        scale_all *= budget_g / step_preform_g
+                        step_preform_g = budget_g
+                    step_mass_g *= scale_all
+                    step_ext_g *= scale_all
+                    step_outlet_g = max(0.0, step_outlet_g + (base_dep_g + base_ext_g) - (step_mass_g + step_ext_g))
+                else:
+                    if step_preform_g > budget_g and step_preform_g > 0.0:
+                        scale_all *= budget_g / step_preform_g
+                    step_mass_g *= scale_all
+                    step_ext_g *= scale_all
+
+                if scale_all != 1.0:
+                    d_rho = d_rho * scale_all
+                    if d_rho_mic is not None and d_rho_mac is not None:
+                        d_rho_mic = d_rho_mic * scale_all
+                        d_rho_mac = d_rho_mac * scale_all
+                    if dm_face_kg is not None and dh_face_sub is not None:
+                        dm_face_kg = dm_face_kg * scale_all
+                        dh_face_sub = dh_face_sub * scale_all
+
+                rho_felt_kg += d_rho
+                if is_dual and dual_part is not None and eps_micro is not None and eps_macro is not None and d_rho_mic is not None and d_rho_mac is not None:
+                    eps_micro = np.where(
+                        porous_mask, np.maximum(dual_part.eps_micro_closed, eps_micro - d_rho_mic / deposit_density), 0.0,
+                    )
+                    eps_macro = np.where(
+                        porous_mask, np.maximum(dual_part.eps_macro_closed, eps_macro - d_rho_mac / deposit_density), 1.0,
+                    )
+                    eps = eps_micro + eps_macro
+                elif eps_close_cap == EPS_CLOSED:
+                    eps = np.maximum(EPS_CLOSED, eps - d_rho / deposit_density)
+                else:
+                    eps = np.maximum(np.minimum(eps_close_cap, eps), eps - d_rho / deposit_density)
+
+                if dm_face_kg is not None and dh_face_sub is not None and f_key_oc is not None:
+                    np.add.at(m_face_kg, f_key_oc, dm_face_kg)
+                    np.add.at(h_face_m, f_key_oc, dh_face_sub)
+                cumulative_overcoat_g += step_ext_g
+            elif (
                 is_dual
                 and dual_part is not None
                 and eps_micro is not None
@@ -1763,6 +2252,11 @@ def run_simulation(
             sub_porosities.append(por)
             sub_supplied.append(cumulative_supplied_g)
             sub_consumed.append(cumulative_deposited_g)
+            if use_overcoat and overcoat_iface is not None and h_face_m is not None and m_face_kg is not None:
+                oc_m, oc_x, oc_g = overcoat_frame_snapshot(overcoat_iface, h_face_m, m_face_kg)
+                sub_oc_mean.append(oc_m)
+                sub_oc_max.append(oc_x)
+                sub_oc_mass.append(oc_g)
 
             micro_sub = _build_micro(eps, eps_micro, eps_macro, T_k, gas_props)
             last_micro_final = micro_sub
@@ -1801,6 +2295,10 @@ def run_simulation(
             por_v = sub_porosities[idx_lo] * (1 - alpha) + sub_porosities[idx_hi] * alpha
             sup_v = sub_supplied[idx_lo] * (1 - alpha) + sub_supplied[idx_hi] * alpha
             consumed_v = sub_consumed[idx_lo] * (1 - alpha) + sub_consumed[idx_hi] * alpha
+            if use_overcoat:
+                oc_mean_v = sub_oc_mean[idx_lo] * (1 - alpha) + sub_oc_mean[idx_hi] * alpha
+                oc_max_v = sub_oc_max[idx_lo] * (1 - alpha) + sub_oc_max[idx_hi] * alpha
+                oc_mass_v = sub_oc_mass[idx_lo] * (1 - alpha) + sub_oc_mass[idx_hi] * alpha
             nearest = idx_hi if alpha > 0.5 else idx_lo
         else:
             mean_v = sub_means[0]
@@ -1809,6 +2307,10 @@ def run_simulation(
             por_v = sub_porosities[0]
             sup_v = sub_supplied[0]
             consumed_v = sub_consumed[0]
+            if use_overcoat:
+                oc_mean_v = sub_oc_mean[0]
+                oc_max_v = sub_oc_max[0]
+                oc_mass_v = sub_oc_mass[0]
 
         frame_diagnostics = sub_diagnostics[nearest]
         if two_scale and frames and config.hours > 0:
@@ -1818,7 +2320,7 @@ def run_simulation(
             frame_diagnostics = {
                 **frame_diagnostics, "carbonEfficiency": 100.0 * deposited / supplied if supplied > 0 else 0.0,
             }
-        frames.append({
+        frame_entry: dict[str, Any] = {
             "time": target_t,
             "densities": [],
             "concentrations": [],
@@ -1831,7 +2333,12 @@ def run_simulation(
             "suppliedCarbon": float(sup_v),
             "layerStats": sub_layer_stats[nearest],
             "diagnostics": frame_diagnostics,
-        })
+        }
+        if use_overcoat:
+            frame_entry["overcoatMeanUm"] = float(oc_mean_v)
+            frame_entry["overcoatMaxUm"] = float(oc_max_v)
+            frame_entry["overcoatMassG"] = float(oc_mass_v)
+        frames.append(frame_entry)
 
     if not (np.all(np.isfinite(rho_felt_kg)) and np.all(np.isfinite(T_k))):
         raise RuntimeError("数值求解出现非有限值，请检查边界与网格设置")
@@ -1839,13 +2346,45 @@ def run_simulation(
     # Compute final diagnostics summary
     final_rho_g = np.where(porous_mask, rho_felt_kg / 1000.0, 0.0)
     final_mean, final_unif, final_gain, final_por = compute_scalar_summary(final_rho_g)
-    carbon_defect = (
-        cumulative_supplied_g
-        - cumulative_outlet_g
-        - cumulative_deposited_g
-        - cumulative_wall_deposited_g
-        - cumulative_soot_g
-    )
+    if use_overcoat:
+        carbon_defect = (
+            cumulative_supplied_g
+            - cumulative_outlet_g
+            - cumulative_deposited_g
+            - cumulative_overcoat_g
+            - cumulative_wall_deposited_g
+            - cumulative_soot_g
+        )
+    else:
+        carbon_defect = (
+            cumulative_supplied_g
+            - cumulative_outlet_g
+            - cumulative_deposited_g
+            - cumulative_wall_deposited_g
+            - cumulative_soot_g
+        )
+    overcoat_summary: Optional[dict[str, Any]] = None
+    if use_overcoat and overcoat_iface is not None and h_face_m is not None and m_face_kg is not None:
+        g_open_final, _ = compute_open_pore_gate(
+            last_micro_final if last_micro_final is not None else micro,
+            config.microstructureModel,
+            fiber_orientation=config.fiberOrientation,
+            eps=eps,
+            eps_macro=eps_macro,
+            eps_micro=eps_micro,
+        )
+        overcoat_summary = summarize_overcoat_state(
+            overcoat_iface,
+            h_face_m,
+            m_face_kg,
+            g_open_final,
+            cumulative_overcoat_g,
+            cumulative_overcoat_removed_g,
+            cumulative_supplied_g,
+            float(spec_res.overcoat_c_rate),
+            inlet_c_flux=float(spec_res.inlet_c_flux),
+            model=config.overcoatModel,
+        )
     soot_carbon_loss_pct_summary = (
         100.0 * cumulative_soot_g / cumulative_supplied_g
         if cumulative_supplied_g > 0.0
@@ -1907,7 +2446,11 @@ def run_simulation(
         "sootYieldPct": float(soot_yield_pct_summary),
         "peakSootAreaMInv": float(peak_soot_area_summary),
         "carbonImbalancePct": 100 * abs(carbon_defect) / cumulative_supplied_g if cumulative_supplied_g else None,
-        "solidInventoryDefectG": final_gain + cumulative_removed_g - cumulative_deposited_g,
+        "solidInventoryDefectG": (
+            (final_gain + cumulative_removed_g - cumulative_deposited_g) + float(overcoat_summary["inventoryDefectG"])
+            if overcoat_summary is not None
+            else (final_gain + cumulative_removed_g - cumulative_deposited_g)
+        ),
         "maxAbsEnergyEquationDefectW": None if isothermal_grid is not None else max(
             abs(step["energyEquationDefectW"]) for step in residual_history
         ),
@@ -1938,6 +2481,17 @@ def run_simulation(
     if has_ch4_bypass:
         audit["ch4CarbonFluxMolS"] = float(spec_res.ch4_c_flux)
         audit["outletCh4MolPct"] = round(float(outlet_ch4_mol_pct_summary), 4)
+    if overcoat_summary is not None:
+        audit["overcoatDepositionPct"] = overcoat_summary["overcoatDepositionPct"]
+        audit["overcoatMassG"] = overcoat_summary["overcoatMassG"]
+        audit["overcoatRemovedG"] = overcoat_summary["overcoatRemovedG"]
+        audit["meanOvercoatThicknessUm"] = overcoat_summary["meanThicknessUm"]
+        audit["maxOvercoatThicknessUm"] = overcoat_summary["maxThicknessUm"]
+        audit["bottomOvercoatThicknessUm"] = overcoat_summary["bottomThicknessUm"]
+        audit["topOvercoatThicknessUm"] = overcoat_summary["topThicknessUm"]
+        audit["sideOvercoatThicknessUm"] = overcoat_summary["sideThicknessUm"]
+        audit["sealedExternalAreaFractionPct"] = overcoat_summary["sealedExternalAreaFractionPct"]
+        audit["overcoatInventoryDefectG"] = overcoat_summary["inventoryDefectG"]
     final_diag = sub_diagnostics[-1]
     assert em_res is not None and therm_res is not None
 
@@ -2056,6 +2610,8 @@ def run_simulation(
         physics_provenance["microstructure"] = M7_DUAL_SCALE_PROVENANCE
     elif is_laminate:
         physics_provenance["microstructure"] = M8_LAMINATE_PROVENANCE
+    if use_overcoat:
+        physics_provenance["overcoatModel"] = config.overcoatModel
 
     diagnostics_payload: dict[str, Any] = {
         "pressureDropPa": round(flow_prev.pressure_drop_pa, 3),
@@ -2130,6 +2686,24 @@ def run_simulation(
             porous_mask,
             felt_vol,
         )
+    if config.buoyancyMode != "legacy" and last_buoyancy_diag is not None:
+        diagnostics_payload["buoyancy"] = last_buoyancy_diag
+    if config.axialWallProfileMode != "off" or abs(config.inletGasTempC - 26.85) > 1.0e-6:
+        t_wall_prof_k = build_axial_wall_temperature_k(config, grid.y_centers, grid.height)
+        diagnostics_payload["axialWallProfile"] = {
+            "mode": config.axialWallProfileMode,
+            "inletGasTempC": round(float(config.inletGasTempC), 3),
+            "wallTempMinC": round(float(np.min(t_wall_prof_k) - 273.15), 2),
+            "wallTempMaxC": round(float(np.max(t_wall_prof_k) - 273.15), 2),
+            "inletPreheatLengthMm": round(float(config.inletPreheatLengthMm), 2),
+            "outletCooldownLengthMm": round(float(config.outletCooldownLengthMm), 2),
+        }
+    if overcoat_summary is not None:
+        diagnostics_payload["overcoat"] = overcoat_summary
+        diagnostics_payload["overcoatDepositionPct"] = overcoat_summary["overcoatDepositionPct"]
+        diagnostics_payload["overcoatMassG"] = overcoat_summary["overcoatMassG"]
+        diagnostics_payload["meanOvercoatThicknessUm"] = overcoat_summary["meanThicknessUm"]
+        diagnostics_payload["maxOvercoatThicknessUm"] = overcoat_summary["maxThicknessUm"]
     if physics_provenance:
         diagnostics_payload["provenance"] = physics_provenance
 
