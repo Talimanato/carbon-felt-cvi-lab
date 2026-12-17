@@ -1,4 +1,4 @@
-# CVI Lab Research Milestone History & Technical Notes (M0–M7)
+# CVI Lab Research Milestone History & Technical Notes (M0–M8)
 
 This archive preserves the detailed milestone-by-milestone engineering evolution, numerical ablation tables, and extended solver modeling notes moved out of the top-level `README.md` / `README.zh-CN.md` so that the project landing page stays concise and user-focused.
 
@@ -14,7 +14,7 @@ For full independent-journal blind ground-truth cards and excluded-candidate rec
   - Li 2006 Max Radial RMSE: `0.2852 g/cm³` (feed H₂ dual-site trial `0.0829`; local temp–H₂ saturation trial `0.0468`, development-split only)
   - Max Cumulative Carbon Imbalance / Inlet Carbon: `0.547%`
 - **Li 2008 Cross-Condition Transfer**: Two initial fiber volume fractions (`7.1%`, `14.2%`), 11 mean-density readings, 28 axial slice readings across 5 boundary configurations (`proxy`, `sealed-2mm`, etc.). Local temp–H₂ trial yields `30 / 90 h` profile RMSEs of `0.1971 / 0.0844 g/cm³` on `standard` 8-step runs.
-- **Bit-exact baseline guarantee**: All M1–M7 extensions are strictly opt-in; default `CVI-7/1` (`fixed, nominal, legacy`) remains bit-exact (`MAX_ABS_DIFF = 0.0`).
+- **Bit-exact baseline guarantee**: All M1–M8 extensions are strictly opt-in; default `CVI-7/1` (`fixed, nominal, legacy`) remains bit-exact (`MAX_ABS_DIFF = 0.0`).
 
 ---
 
@@ -90,6 +90,22 @@ For full independent-journal blind ground-truth cards and excluded-candidate rec
   - Adds pyrene (`c6 = C₁₆H₁₀`) from static CRECK `CVICVD_2210` + GRI-3.0 + Norinaga + ABF 2000 + LLJ 1991 + Li 2007/2008 tables (`max |Eν| = 0.0` across 15 reactions, acyclic M-matrix DAG, 2D C/H balance `≤ 5.95e-11%`, 3D `≤ 2.06e-5%`), replacing empirical `C₂H₂` soot nucleation with verbatim neutral pyrene dimerization (`2 C₁₆H₁₀ → 32 C_soot + 10 H₂`).
   - Blind results (`graphite-wall`): Sohda 3A 45-pt RMSE drops another `-17.2%` (`2.431 → 2.013 μm/h`, `-47.8%` vs. M5), 3C `τ = 0.12 s` matches `X_C6H6` within `0.4%` (`5.32e-4` vs. `5.30e-4`), `τ = 0.43 s` lowers `X_C6H6` `2.92×` (`2.40e-3 → 8.23e-4`, matching full 452-species CRECK `7.49e-4`); Nam 2020 improves to `0.0394 / 0.0401 g/cm³` (`Open MAPE 24.52%`); 3D `Tang 2018` improves `4.37% → 3.57%` (`0.0%` soot).
 - **12 Frozen Blind Presets**: Expands the read-only blind runner to 12 presets with symmetric `PRESET_METHANE_ONLY` / `PRESET_PROPANE_ONLY` auto-skip routing.
+
+---
+
+## M8 — Propane Heavy-PAH/CH₄-Bypass Kinetics, Pre-Carbonized Laminate Crack Microstructure & Pilot Large-Tube GT
+
+*(Zero blind fitting; zero runtime Cantera dependency; bit-exact M0–M7 invariance `MAX_ABS_DIFF = 0.0`)*
+
+- **M8-A — 7-Species Propane Heavy-PAH ($\text{C}_{16}\text{H}_{10}$) + Slow-$\text{CH}_4$ Bypass + Soot (`kineticsModel="m8-propane-pah"`, `m8_propane_pah_kinetics.py`)**:
+  - Solves 7 gas species (`C₃H₈, CH₄, C₂H₄, C₂H₂, C₆H₆, C₁₆H₁₀, H₂`) + 2-eq soot aerosol in a strictly acyclic M-matrix DAG from static `12 × 10` (`800–1450 °C`, `0.25–100 kPa`) CRECK `CVICVD_2210` + GRI-3.0 + frozen M7-B PAH/HACA + verbatim neutral pyrene dimerization (`k_dim = 1.1206e3·T^0.5`, `use_llj_nuc=False`) + CRECK Group 10/8 `k_s6/k_s3` (`163.2×` at `950 °C`, `93.0×` at `1050 °C`, `31.2×` at `1300 °C`) tables (`20` reactions, `maxAbsC = 1.11e-16`, `maxAbsH = 0.0`; 2D C/H `≤ 1.80e-10% / 1.12e-8%`; 3D `≤ 4.39e-5%`; Park `No. 6` `reconcile-outlet` `solidDefectG = -5.33e-15 g`, `cumC = 1.71e-11%`; M4-P1 Stefan `cSum/cIdeal = 0.990–1.018`; `1300 °C` 2D/3D parity `CH₄ 7.27 vs. 7.33%`, `PAH 46.42 vs. 46.40 ppm`, `soot 86.21 vs. 85.41%`).
+  - Blind results (`standard` grid): Vignoles 2012 dual-scale macro Border/Center MAPE drops `130.1/533.5% → 88.9/246.7%` (`85.1/242.0%` wall, `GradMAE 3.33 → 2.78 μm`, `P5-3` `23.8/20.2 → 14.0/8.3 μm` vs. exp `13/3`); `950 °C` foams on `ts-bosanquet` drop MAPE `66.3% → 44.4%` (`F2 = 24.2 μm`); Park 1994 All-8 RMSE drops `-35%` on `ts` (`0.1454 → 0.0946`, MAE `-45%`), `-32%` on `dual` (`0.2083 → 0.1409`, 64-slice `Δρ_S-C` `-38%` to `0.0619 / 0.0608`), and `-28%` jointly with M8-B (`0.1978 → 0.1435 / 0.1428`, `Δρ_S-C` `0.0730 / 0.0717`). Ablations confirm both `c_ch4` and PAH/soot are necessary (omitting `c_ch4` triggers unphysical `0% CH₄` and runaway soot).
+  - Honest limits: 0D mid-to-heavy soot runs `~1.5–2×` above 452-sp CRECK `BIN1+` due to `C10–C14` lumping into `C₁₆H₁₀`; Park `900 °C` (`No. 1/2`) still overshoots across all 3 microstructures (depressing Spearman $r$); short-$\tau$ foam `F1` (`0.2 s`) misses early naphthalene (`C₁₀H₈`).
+- **M8-B — Pre-Carbonized Cloth-Laminate Shrinkage-Crack Microstructure (`microstructureModel="m8-laminate-crack"`, `m8_laminate.py`)**:
+  - Anchored strictly to 4 independent primary studies (zero Park/Nam fitting): Alghamdi et al. (2013/2014/2019, char-filled intra-tow void `1.8%` vs. `18.6%` macro-cracks), Lavaggi & Advani (2025/2026, air Klinkenberg $b = 3.55\text{ kPa} \Rightarrow H_{c0} = 11.46\text{ μm}$, $f_{\text{sheet}} = 2.19$, predicted $K_\parallel = 2.54\times 10^{-13}$ vs. `2.80e-13 m²` and $K_\perp = 4.59\times 10^{-14}$ vs. `4.60e-14 m²`), Vorel/Šejnoha/Tomková (2013, residual closed porosity $\varepsilon_{\text{closed,lam}} = 0.08$, tapered-slit stereology verified to `1.71e-13`), and Wittel/DLR (2003). Exact conservation (`|solidDefectG| ≤ 5.3e-15 g`, 2D/3D parity `0.161%`, `failedSteps = 0`).
+  - Blind results & strict scope guard: Cuts Nam 2020 `≥ 60 kPa` plateau overshoot by **`70–93%`** and achieves best All-9 $\rho$ RMSE (**`0.0382`** iso / **`0.0374`** `planar-xy` vs. `0.0440` `m3-lh-pathway`); improves Park 1994 64-slice `Δρ_S-C` (`0.0730 / 0.0717` with `m8-propane-pah`; `0.0652` & Spearman $r = 0.8434$ under `legacy`). **Strictly scoped to 1st-carbonized cloth laminates (`ε₀ ~ 12–35%`)**: emits `WINDOW_M8_LAMINATE_HIGH_POROSITY_OOW` at $\varepsilon_0 > 0.45$ and MUST NOT be used on raw felts (`CVI-7/1` explodes to `49.7%`), foams (`212.7%`), or raw 2.5D tows (`m7-dual-scale-tow`).
+- **M8-GT — 8 Blind Datasets / 55 Cases / 138 Spatial Readings / 17 Frozen Presets**:
+  - Promotes **`burgio2014-enea-pilot-methane`** (ENEA Italy, `10.3221/IGF-ESIS.30.10`, Diamond OA, `digitizedFlag=false`, pilot `ID = 300 mm, H = 700 mm`, `25% CH₄/75% H₂`, 3 runs / 6 direct tabular Inner & Outer PyC rates, closing pilot `large_tube_experimental` `3/3` with explicit `preform_dims_from_ref10` & Fig. 6 He-skeletal caveats while exposing `5–30×` underprediction under `75% H₂`) and **`sohda1998-tanso-part2-gap-flow`** (`10.7209/tanso.1998.109`, `same-lab-extension`, 400-DPI Fig. 8 `9 mm @ 270 sccm` vs. `15 mm @ 450 sccm` gap scaling at `1300 °C`, 7 wall points isolating $V/S$ soot-turnover scaling). Appends `M8-EX-01`..`M8-EX-13` (34 total excluded audit entries); industrial `multilayer_furnace` (`0/3`) and `industrial_blind` (`0/10`) gaps remain honestly open.
 
 ---
 
