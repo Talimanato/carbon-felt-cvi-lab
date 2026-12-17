@@ -424,6 +424,7 @@ function solverControls(config: Config): string {
     <p class="field-hint" id="m6-physics-hint" data-i18n="solver.m6Hint">${escapeHtml(t('solver.m6Hint'))}</p>
     <p class="field-hint" id="m7-physics-hint" data-i18n="solver.m7Hint">${escapeHtml(t('solver.m7Hint'))}</p>
     <p class="field-hint" id="m8-physics-hint" data-i18n="solver.m8Hint">${escapeHtml(t('solver.m8Hint'))}</p>
+    <p class="field-hint" id="m9-physics-hint" data-i18n="solver.m9Hint">${escapeHtml(t('solver.m9Hint'))}</p>
     <label class="field"><span data-i18n="solver.thermalBoundaryLabel">${escapeHtml(t('solver.thermalBoundaryLabel'))}</span>
       <select id="thermal-boundary-mode" name="thermalBoundaryMode">${thermalBoundaryModeOptions(config.thermalBoundaryMode)}</select>
     </label>

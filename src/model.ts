@@ -40,7 +40,9 @@ export type KineticsModel =
   | 'm6-propane-pathway'
   | 'm6-high-t-soot'
   | 'm7-high-t-pah-soot'
-  | 'm8-propane-pah';
+  | 'm8-propane-pah'
+  | 'm9-methane-creck-pah'
+  | 'm9-propane-2tier-pah';
 export type WallReactionMode = 'off' | 'graphite-wall';
 
 export const METHANE_KINETICS_MODELS: ReadonlySet<KineticsModel> = new Set([
@@ -48,19 +50,24 @@ export const METHANE_KINETICS_MODELS: ReadonlySet<KineticsModel> = new Set([
   'm3-lh-pathway',
   'm6-high-t-soot',
   'm7-high-t-pah-soot',
+  'm9-methane-creck-pah',
 ]);
 export const PROPANE_KINETICS_MODELS: ReadonlySet<KineticsModel> = new Set([
   'm6-propane-pathway',
   'm8-propane-pah',
+  'm9-propane-2tier-pah',
 ]);
 export const HIGH_T_METHANE_KINETICS_MODELS: ReadonlySet<KineticsModel> = new Set([
   'm6-high-t-soot',
   'm7-high-t-pah-soot',
+  'm9-methane-creck-pah',
 ]);
 export const EXTENDED_TP_KINETICS_MODELS: ReadonlySet<KineticsModel> = new Set([
   'm6-high-t-soot',
   'm7-high-t-pah-soot',
   'm8-propane-pah',
+  'm9-methane-creck-pah',
+  'm9-propane-2tier-pah',
 ]);
 
 export function isHighTempMethaneKinetics(model?: KineticsModel): boolean {
@@ -507,6 +514,9 @@ export interface NumericalAudit {
   wallDepositionPct?: number;
   wallFluxMolS?: number;
   wallDepositedG?: number;
+  outletLightPahPpm?: number | null;
+  peakLightPahMolM3?: number | null;
+  lightPahCarbonFluxMolS?: number | null;
   outletPahPpm?: number;
   peakPahMolM3?: number;
   pahFluxMolS?: number;
@@ -536,6 +546,9 @@ export interface CarbonBalance {
   wallDepositionPct?: number;
   wallFluxMolS?: number;
   wallDepositedG?: number;
+  outletLightPahPpm?: number | null;
+  peakLightPahMolM3?: number | null;
+  lightPahCarbonFluxMolS?: number | null;
   outletPahPpm?: number;
   peakPahMolM3?: number;
   pahFluxMolS?: number;
@@ -592,6 +605,9 @@ export interface SimulationDiagnostics {
   wallDepositionPct?: number;
   wallFluxMolS?: number;
   wallDepositedG?: number;
+  outletLightPahPpm?: number | null;
+  peakLightPahMolM3?: number | null;
+  lightPahCarbonFluxMolS?: number | null;
   outletPahPpm?: number;
   peakPahMolM3?: number;
   pahFluxMolS?: number;
@@ -653,6 +669,9 @@ export interface SootRiskSummary {
   wallDepositionPct?: number;
   wallFluxMolS?: number;
   wallDepositedG?: number;
+  outletLightPahPpm?: number | null;
+  peakLightPahMolM3?: number | null;
+  lightPahCarbonFluxMolS?: number | null;
   outletPahPpm?: number;
   peakPahMolM3?: number;
   pahFluxMolS?: number;
@@ -1021,6 +1040,7 @@ export interface BlindPresetRunRow {
   gapRatio15Over9?: number | null;
   turnoverCaptured?: boolean | null;
   maxOutletCh4MolPct?: number | null;
+  maxOutletLightPahPpm?: number | null;
   maxOutletPahPpm?: number | null;
   maxHydrogenImbalancePct?: number | null;
   [key: string]: unknown;
@@ -1254,7 +1274,7 @@ export function validateConfig(value: unknown): Config {
   if (typeof config.mechanismYaml !== 'string' || config.mechanismYaml.length > 65536) throw new Error(t('validate.mechanismSize'));
   if (config.mechanismYaml && config.gas === 'argon') throw new Error(t('validate.mechanismGas'));
   const validKinetics: KineticsModel[] = [
-    'legacy', 'm3-lh-saturated', 'm3-lh-pathway', 'm6-propane-pathway', 'm6-high-t-soot', 'm7-high-t-pah-soot', 'm8-propane-pah',
+    'legacy', 'm3-lh-saturated', 'm3-lh-pathway', 'm6-propane-pathway', 'm6-high-t-soot', 'm7-high-t-pah-soot', 'm8-propane-pah', 'm9-methane-creck-pah', 'm9-propane-2tier-pah',
   ];
   const isExtendedTp = isExtendedTpKinetics(config.kineticsModel);
   const [minTempC, maxTempC] = temperatureBoundsForKinetics(isExtendedTp ? config.kineticsModel : 'legacy');
@@ -1327,20 +1347,24 @@ export function validateConfig(value: unknown): Config {
     && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled'
       || config.gas !== 'methane' || Boolean(config.mechanismYaml))) {
     throw new Error(t(
-      config.kineticsModel === 'm7-high-t-pah-soot'
-        ? 'validate.m7HighTPahSootEngine'
-        : config.kineticsModel === 'm6-high-t-soot'
-          ? 'validate.m6HighTSootEngine'
-          : 'validate.m3KineticsEngine',
+      config.kineticsModel === 'm9-methane-creck-pah'
+        ? 'validate.m9MethaneCreckPahEngine'
+        : config.kineticsModel === 'm7-high-t-pah-soot'
+          ? 'validate.m7HighTPahSootEngine'
+          : config.kineticsModel === 'm6-high-t-soot'
+            ? 'validate.m6HighTSootEngine'
+            : 'validate.m3KineticsEngine',
     ));
   }
   if (PROPANE_KINETICS_MODELS.has(config.kineticsModel)
     && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled'
       || config.gas !== 'propane' || Boolean(config.mechanismYaml))) {
     throw new Error(t(
-      config.kineticsModel === 'm8-propane-pah'
-        ? 'validate.m8PropanePahEngine'
-        : 'validate.m6PropaneKineticsEngine',
+      config.kineticsModel === 'm9-propane-2tier-pah'
+        ? 'validate.m9Propane2TierPahEngine'
+        : config.kineticsModel === 'm8-propane-pah'
+          ? 'validate.m8PropanePahEngine'
+          : 'validate.m6PropaneKineticsEngine',
     ));
   }
   if (config.kineticsModel !== 'legacy' && Boolean(config.hydrogenSiteSaturation)) {

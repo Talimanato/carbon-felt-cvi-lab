@@ -30,6 +30,8 @@ KineticsModel = Literal[
     "m6-high-t-soot",
     "m7-high-t-pah-soot",
     "m8-propane-pah",
+    "m9-methane-creck-pah",
+    "m9-propane-2tier-pah",
 ]
 WallReactionMode = Literal["off", "graphite-wall"]
 METHANE_KINETICS_MODELS: frozenset[str] = frozenset({
@@ -37,19 +39,24 @@ METHANE_KINETICS_MODELS: frozenset[str] = frozenset({
     "m3-lh-pathway",
     "m6-high-t-soot",
     "m7-high-t-pah-soot",
+    "m9-methane-creck-pah",
 })
 HIGH_T_METHANE_KINETICS_MODELS: frozenset[str] = frozenset({
     "m6-high-t-soot",
     "m7-high-t-pah-soot",
+    "m9-methane-creck-pah",
 })
 PROPANE_KINETICS_MODELS: frozenset[str] = frozenset({
     "m6-propane-pathway",
     "m8-propane-pah",
+    "m9-propane-2tier-pah",
 })
 EXTENDED_TP_KINETICS_MODELS: frozenset[str] = frozenset({
     "m6-high-t-soot",
     "m7-high-t-pah-soot",
     "m8-propane-pah",
+    "m9-methane-creck-pah",
+    "m9-propane-2tier-pah",
 })
 RadiationModel = Literal["auto", "p1", "surface", "fvDOM"]
 TurbulenceModel = Literal["laminar", "kOmegaSST"]
@@ -316,12 +323,16 @@ class Config(BaseModel):
                 or self.gas != "methane"
                 or bool(self.mechanismYaml)
             ):
+                if self.kineticsModel == "m9-methane-creck-pah":
+                    raise ValueError("M9 甲烷双层多环芳烃与 CRECK 表面动力学模型 (m9-methane-creck-pah) 仅支持 Python FVM 双向耦合内置甲烷机理")
                 if self.kineticsModel == "m7-high-t-pah-soot":
                     raise ValueError("M7 高温多环芳烃炭黑动力学模型 (m7-high-t-pah-soot) 仅支持 Python FVM 双向耦合内置甲烷机理")
                 if self.kineticsModel == "m6-high-t-soot":
                     raise ValueError("M6 高温炭黑动力学模型 (m6-high-t-soot) 仅支持 Python FVM 双向耦合内置甲烷机理")
                 raise ValueError("M3 动力学模型仅支持 Python FVM 双向耦合内置甲烷机理")
             if bool(self.hydrogenSiteSaturation):
+                if self.kineticsModel == "m9-methane-creck-pah":
+                    raise ValueError("M9 甲烷双层多环芳烃与 CRECK 表面动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
                 if self.kineticsModel == "m7-high-t-pah-soot":
                     raise ValueError("M7 高温多环芳烃炭黑动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
                 if self.kineticsModel == "m6-high-t-soot":
@@ -334,10 +345,14 @@ class Config(BaseModel):
                 or self.gas != "propane"
                 or bool(self.mechanismYaml)
             ):
+                if self.kineticsModel == "m9-propane-2tier-pah":
+                    raise ValueError("M9 丙烷双层多环芳烃烟炱动力学模型 (m9-propane-2tier-pah) 仅支持 Python FVM 双向耦合内置丙烷机理")
                 if self.kineticsModel == "m8-propane-pah":
                     raise ValueError("M8 丙烷重芳烃烟炱动力学模型 (m8-propane-pah) 仅支持 Python FVM 双向耦合内置丙烷机理")
                 raise ValueError("M6 丙烷动力学模型 (m6-propane-pathway) 仅支持 Python FVM 双向耦合内置丙烷机理")
             if bool(self.hydrogenSiteSaturation):
+                if self.kineticsModel == "m9-propane-2tier-pah":
+                    raise ValueError("M9 丙烷双层多环芳烃烟炱动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
                 if self.kineticsModel == "m8-propane-pah":
                     raise ValueError("M8 丙烷重芳烃烟炱动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
                 raise ValueError("M6 丙烷动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
@@ -350,13 +365,13 @@ class Config(BaseModel):
             raise ValueError("高温石墨壁面反应模式 (graphite-wall) 仅支持 Python FVM 双向耦合内置甲烷或丙烷机理")
         if self.kineticsModel not in EXTENDED_TP_KINETICS_MODELS:
             if self.temperature > 1300.0:
-                raise ValueError("炉温超过 1300 °C 仅支持 M6/M7/M8 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah)，当前模型须满足 800–1300 °C")
+                raise ValueError("炉温超过 1300 °C 仅支持 M6/M7/M8/M9 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah / m9-methane-creck-pah / m9-propane-2tier-pah)，当前模型须满足 800–1300 °C")
             if self.pressure < 1.0:
-                raise ValueError("低于 1.0 kPa 的超低压工况仅支持 M6/M7/M8 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah)，当前模型须满足 1.0–100 kPa")
+                raise ValueError("低于 1.0 kPa 的超低压工况仅支持 M6/M7/M8/M9 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah / m9-methane-creck-pah / m9-propane-2tier-pah)，当前模型须满足 1.0–100 kPa")
             if any(seg.temperature > 1300.0 for seg in self.schedule):
-                raise ValueError("工艺时间表温度超过 1300 °C 仅支持 M6/M7/M8 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah)，当前模型须满足 800–1300 °C")
+                raise ValueError("工艺时间表温度超过 1300 °C 仅支持 M6/M7/M8/M9 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah / m9-methane-creck-pah / m9-propane-2tier-pah)，当前模型须满足 800–1300 °C")
             if any(seg.pressure < 1.0 for seg in self.schedule):
-                raise ValueError("工艺时间表压力低于 1.0 kPa 仅支持 M6/M7/M8 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah)，当前模型须满足 1.0–100 kPa")
+                raise ValueError("工艺时间表压力低于 1.0 kPa 仅支持 M6/M7/M8/M9 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah / m9-methane-creck-pah / m9-propane-2tier-pah)，当前模型须满足 1.0–100 kPa")
         if self.microstructureModel != "m8-laminate-crack" and self.initialDensity > 0.60:
             raise ValueError("初始密度超过 0.60 g/cm³ 仅支持 M8 预碳化碳布层合板裂纹模型 (m8-laminate-crack)，当前模型须满足 0.10–0.60 g/cm³")
         if self.thermalBoundaryMode != "legacy" and (

@@ -540,9 +540,13 @@ class BenchmarkRunRequest(BaseModel):
         if self.speciesConvergenceMode == "fixed" and self.speciesRelaxation != 1.0:
             raise ValueError("固定迭代模式不支持自定义欠松弛系数，请切换到自适应组分收敛模式")
         if self.kineticsModel in PROPANE_KINETICS_MODELS:
+            if self.kineticsModel == "m9-propane-2tier-pah":
+                raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m9-propane-2tier-pah)")
             if self.kineticsModel == "m8-propane-pah":
                 raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m8-propane-pah)")
             raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m6-propane-pathway)")
+        if self.kineticsModel == "m9-methane-creck-pah" and bool(self.hydrogenSiteSaturation):
+            raise ValueError("M9 甲烷双层多环芳烃与 CRECK 表面动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
         if self.kineticsModel == "m7-high-t-pah-soot" and bool(self.hydrogenSiteSaturation):
             raise ValueError("M7 高温多环芳烃炭黑动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
         if self.kineticsModel == "m6-high-t-soot" and bool(self.hydrogenSiteSaturation):
@@ -911,6 +915,8 @@ def run_li2008_transfer(
 ) -> dict:
     """Separate forward solves: never feed these errors back into the shared fit."""
     if kinetics_model in PROPANE_KINETICS_MODELS:
+        if kinetics_model == "m9-propane-2tier-pah":
+            raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m9-propane-2tier-pah)")
         if kinetics_model == "m8-propane-pah":
             raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m8-propane-pah)")
         raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m6-propane-pathway)")
@@ -1156,6 +1162,7 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         ((row.get("prediction") or {}).get("boundaryAudit") or {}).get("controlMode") not in (None, "flow")
         for row in rows
     )
+    is_m9_trial = req.kineticsModel in ("m9-methane-creck-pah", "m9-propane-2tier-pah")
     is_m8_trial = (
         req.microstructureModel == "m8-laminate-crack"
         or req.kineticsModel == "m8-propane-pah"
@@ -1170,7 +1177,16 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
     )
     is_m3_trial = (
         req.microstructureModel not in ("legacy", "m7-dual-scale-tow", "m8-laminate-crack")
-        or (req.kineticsModel not in ("legacy", "m6-high-t-soot", "m7-high-t-pah-soot", "m8-propane-pah"))
+        or (
+            req.kineticsModel not in (
+                "legacy",
+                "m6-high-t-soot",
+                "m7-high-t-pah-soot",
+                "m8-propane-pah",
+                "m9-methane-creck-pah",
+                "m9-propane-2tier-pah",
+            )
+        )
         or req.fiberOrientation != "isotropic"
     )
     is_m4_trial = (
@@ -1190,10 +1206,36 @@ def run_quantitative_benchmarks(req: BenchmarkRunRequest) -> dict[str, Any]:
         or is_m6_trial
         or is_m7_trial
         or is_m8_trial
+        or is_m9_trial
     )
     score = fixed_scorecard(rows, mean_abs) if fixed_suite else None
     interpretation_params: dict[str, Any] = {}
-    if is_m8_trial:
+    if is_m9_trial:
+        m9_parts: list[str] = []
+        if req.microstructureModel != "legacy":
+            m9_parts.append(f"微结构={req.microstructureModel}")
+        if req.kineticsModel != "legacy":
+            m9_parts.append(f"动力学={req.kineticsModel}")
+        if req.wallReactionMode != "off":
+            m9_parts.append(f"炉壁反应={req.wallReactionMode}")
+        if req.fiberOrientation != "isotropic":
+            m9_parts.append(f"纤维取向={req.fiberOrientation}")
+        if req.thermalBoundaryMode != "legacy":
+            m9_parts.append(f"热边界={req.thermalBoundaryMode}")
+        if req.substepConservationMode != "legacy-frozen":
+            m9_parts.append(f"子步守恒={req.substepConservationMode}")
+        if req.textureDensityModel != "legacy":
+            m9_parts.append(f"织构密度={req.textureDensityModel}")
+        elif req.textureDensityCoupling:
+            m9_parts.append("织构密度耦合=legacy")
+        if req.molarExpansionFlow:
+            m9_parts.append("摩尔膨胀流=on")
+        interpretation_code = "BENCHMARK_INTERP_M9_TRIAL"
+        interpretation = (
+            f"M9 物理候选试算（{'，'.join(m9_parts)}），不计入固定 CVI-7/1 验收；"
+            "仅在 developmentMetrics 中汇报对照指标。"
+        )
+    elif is_m8_trial:
         m8_parts: list[str] = []
         if req.microstructureModel != "legacy":
             m8_parts.append(f"微结构={req.microstructureModel}")
@@ -1424,6 +1466,8 @@ def run_sealed2mm_ablation(
 ) -> dict[str, Any]:
     """Execute the M2 single-variable sealed-2mm ablation matrix (A0–A6 + H0) on fixed M1 adaptive settings."""
     if kinetics_model in PROPANE_KINETICS_MODELS:
+        if kinetics_model == "m9-propane-2tier-pah":
+            raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m9-propane-2tier-pah)")
         if kinetics_model == "m8-propane-pah":
             raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m8-propane-pah)")
         raise ValueError("CVI-7/1 文献基准仅包含甲烷工况，不支持丙烷动力学模型 (m6-propane-pathway)")
@@ -1431,6 +1475,8 @@ def run_sealed2mm_ablation(
     unknown = [cid for cid in selected_ids if cid not in SEALED2MM_ABLATION_SPECS]
     if unknown:
         raise ValueError("未知 sealed-2mm 消融算例: " + ", ".join(unknown))
+    if kinetics_model == "m9-methane-creck-pah" and any(bool(sm) for sm in site_models):
+        raise ValueError("M9 甲烷双层多环芳烃与 CRECK 表面动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
     if kinetics_model == "m7-high-t-pah-soot" and any(bool(sm) for sm in site_models):
         raise ValueError("M7 高温多环芳烃炭黑动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
     if kinetics_model == "m6-high-t-soot" and any(bool(sm) for sm in site_models):

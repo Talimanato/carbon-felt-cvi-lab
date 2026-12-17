@@ -19,6 +19,7 @@ import {
   isM6KineticsModel,
   isM7KineticsModel,
   isM8KineticsModel,
+  isM9KineticsModel,
   isSpeciesConvergenceFailed,
 } from './acceptance.ts';
 
@@ -200,10 +201,15 @@ export function generateEngineeringReportHtml(
   const isExtendedTp = isExtendedTpKinetics(kineticsModel);
   const isM7Pah = isM7KineticsModel(kineticsModel);
   const isM8PropanePah = isM8KineticsModel(kineticsModel);
-  const isPahKinetics = isM7Pah || isM8PropanePah;
+  const isM9 = isM9KineticsModel(kineticsModel);
+  const isM9Propane = kineticsModel === 'm9-propane-2tier-pah';
+  const isPropaneCh4 = isM8PropanePah || isM9Propane;
+  const isPahKinetics = isM7Pah || isM8PropanePah || isM9;
   const sootLossPct = diag?.numericalAudit?.sootCarbonLossPct ?? diag?.sootCarbonLossPct ?? result.sootRisk?.sootCarbonLossPct;
   const sootYieldPct = diag?.numericalAudit?.sootYieldPct ?? diag?.sootYieldPct ?? result.sootRisk?.sootYieldPct;
   const wallDepPct = diag?.numericalAudit?.wallDepositionPct ?? diag?.wallDepositionPct ?? result.sootRisk?.wallDepositionPct;
+  const outletLightPahPpm = diag?.numericalAudit?.outletLightPahPpm ?? diag?.outletLightPahPpm ?? result.sootRisk?.outletLightPahPpm;
+  const peakLightPahMolM3 = diag?.numericalAudit?.peakLightPahMolM3 ?? diag?.peakLightPahMolM3 ?? result.sootRisk?.peakLightPahMolM3;
   const outletPahPpm = diag?.numericalAudit?.outletPahPpm ?? diag?.outletPahPpm ?? result.sootRisk?.outletPahPpm;
   const peakPahMolM3 = diag?.numericalAudit?.peakPahMolM3 ?? diag?.peakPahMolM3 ?? result.sootRisk?.peakPahMolM3;
   const outletCh4MolPct = diag?.numericalAudit?.outletCh4MolPct ?? diag?.outletCh4MolPct ?? result.sootRisk?.outletCh4MolPct;
@@ -211,9 +217,11 @@ export function generateEngineeringReportHtml(
   const showSootKpi = sootLossPct != null && Number.isFinite(sootLossPct) && (sootLossPct > 0 || isExtendedTp);
   const showSootYieldKpi = sootYieldPct != null && Number.isFinite(sootYieldPct) && (sootYieldPct > 0 || isExtendedTp);
   const showWallKpi = wallDepPct != null && Number.isFinite(wallDepPct) && (wallDepPct > 0 || wallReactionMode === 'graphite-wall');
+  const showLightPahKpi = outletLightPahPpm != null && Number.isFinite(outletLightPahPpm) && (outletLightPahPpm > 0 || isM9);
+  const showPeakLightPahInline = peakLightPahMolM3 != null && Number.isFinite(peakLightPahMolM3) && (peakLightPahMolM3 > 0 || isM9);
   const showPahKpi = outletPahPpm != null && Number.isFinite(outletPahPpm) && (outletPahPpm > 0 || isPahKinetics);
   const showPeakPahInline = peakPahMolM3 != null && Number.isFinite(peakPahMolM3) && (peakPahMolM3 > 0 || isPahKinetics);
-  const showCh4Kpi = outletCh4MolPct != null && Number.isFinite(outletCh4MolPct) && (outletCh4MolPct > 0 || isM8PropanePah);
+  const showCh4Kpi = outletCh4MolPct != null && Number.isFinite(outletCh4MolPct) && (outletCh4MolPct > 0 || isPropaneCh4);
   const fmtPeakPah = (v: number) => (v === 0 ? '0' : (Math.abs(v) < 1e-3 || Math.abs(v) >= 1e4 ? v.toExponential(2) : v.toPrecision(3)));
   const sootKpi = showSootKpi
     ? `<div class="kpi"><span>${escapeHtml(t('report.kpiSootLoss'))}</span><strong>${sootLossPct!.toFixed(2)}%${showSootYieldKpi ? ` · ${escapeHtml(t('report.kpiSootYieldInline', { pct: sootYieldPct!.toFixed(2) }))}` : ''}</strong></div>`
@@ -221,8 +229,17 @@ export function generateEngineeringReportHtml(
   const wallKpi = showWallKpi
     ? `<div class="kpi"><span>${escapeHtml(t('report.kpiWallDep'))}</span><strong>${wallDepPct!.toFixed(2)}%</strong></div>`
     : '';
+  const hImbalInline = maxHImbalPct != null && Number.isFinite(maxHImbalPct)
+    ? ` · ${escapeHtml(t('report.kpiHImbalInline', { pct: maxHImbalPct === 0 ? '0' : maxHImbalPct.toPrecision(3) }))}`
+    : '';
   const ch4Kpi = showCh4Kpi
-    ? `<div class="kpi"><span>${escapeHtml(t('report.kpiOutletCh4'))}</span><strong>${outletCh4MolPct!.toFixed(2)}%${maxHImbalPct != null && Number.isFinite(maxHImbalPct) ? ` · ${escapeHtml(t('report.kpiHImbalInline', { pct: maxHImbalPct === 0 ? '0' : maxHImbalPct.toPrecision(3) }))}` : ''}</strong></div>`
+    ? `<div class="kpi"><span>${escapeHtml(t('report.kpiOutletCh4'))}</span><strong>${outletCh4MolPct!.toFixed(2)}%${hImbalInline}</strong></div>`
+    : '';
+  const hImbalKpi = !showCh4Kpi && maxHImbalPct != null && Number.isFinite(maxHImbalPct)
+    ? `<div class="kpi"><span>${escapeHtml(t('acceptance.audit.dtMaxHImbal'))}</span><strong>${maxHImbalPct === 0 ? '0' : maxHImbalPct.toPrecision(3)}%</strong></div>`
+    : '';
+  const lightPahKpi = showLightPahKpi
+    ? `<div class="kpi"><span>${escapeHtml(t('report.kpiOutletLightPah'))}</span><strong>${outletLightPahPpm !== 0 && Math.abs(outletLightPahPpm!) < 0.01 ? outletLightPahPpm!.toPrecision(2) : outletLightPahPpm!.toFixed(2)} ppm${showPeakLightPahInline ? ` · ${escapeHtml(t('report.kpiPeakPahInline', { val: fmtPeakPah(peakLightPahMolM3!) }))}` : ''}</strong></div>`
     : '';
   const pahKpi = showPahKpi
     ? `<div class="kpi"><span>${escapeHtml(t('report.kpiOutletPah'))}</span><strong>${outletPahPpm !== 0 && Math.abs(outletPahPpm!) < 0.01 ? outletPahPpm!.toPrecision(2) : outletPahPpm!.toFixed(2)} ppm${showPeakPahInline ? ` · ${escapeHtml(t('report.kpiPeakPahInline', { val: fmtPeakPah(peakPahMolM3!) }))}` : ''}</strong></div>`
@@ -252,6 +269,8 @@ export function generateEngineeringReportHtml(
       m6Active: isExtendedTp,
       m7PahActive: isM7Pah,
       m8PropaneActive: isM8PropanePah,
+      m9Active: isM9,
+      m9PropaneActive: isM9Propane,
       wallActive: wallReactionMode === 'graphite-wall',
       dualScale: ds,
     })}
@@ -268,24 +287,28 @@ export function generateEngineeringReportHtml(
         : microModel !== 'legacy'
           ? `<li>${escapeHtml(t('report.bullet.m3Micro', { label: microLabel, fiber: fiberLabel, code: fiberOrientation }))}</li>`
           : ''}
-    ${kineticsModel === 'm8-propane-pah'
-      ? `<li>${escapeHtml(t('report.bullet.m8PropanePahKinetics', { label: kineticsLabel }))}</li>`
-      : kineticsModel === 'm7-high-t-pah-soot'
-        ? `<li>${escapeHtml(t('report.bullet.m7HighTPahSootKinetics', { label: kineticsLabel }))}</li>`
-        : kineticsModel === 'm6-propane-pathway'
-          ? `<li>${escapeHtml(t('report.bullet.m6PropaneKinetics', { label: kineticsLabel }))}</li>`
-          : kineticsModel === 'm6-high-t-soot'
-            ? `<li>${escapeHtml(t('report.bullet.m6HighTSootKinetics', { label: kineticsLabel }))}</li>`
-            : kineticsModel !== 'legacy'
-              ? `<li>${escapeHtml(t('report.bullet.m3Kinetics', { label: kineticsLabel }))}</li>`
-              : ''}
+    ${kineticsModel === 'm9-methane-creck-pah'
+      ? `<li>${escapeHtml(t('report.bullet.m9MethaneCreckPahKinetics', { label: kineticsLabel }))}</li>`
+      : kineticsModel === 'm9-propane-2tier-pah'
+        ? `<li>${escapeHtml(t('report.bullet.m9Propane2TierPahKinetics', { label: kineticsLabel }))}</li>`
+        : kineticsModel === 'm8-propane-pah'
+          ? `<li>${escapeHtml(t('report.bullet.m8PropanePahKinetics', { label: kineticsLabel }))}</li>`
+          : kineticsModel === 'm7-high-t-pah-soot'
+            ? `<li>${escapeHtml(t('report.bullet.m7HighTPahSootKinetics', { label: kineticsLabel }))}</li>`
+            : kineticsModel === 'm6-propane-pathway'
+              ? `<li>${escapeHtml(t('report.bullet.m6PropaneKinetics', { label: kineticsLabel }))}</li>`
+              : kineticsModel === 'm6-high-t-soot'
+                ? `<li>${escapeHtml(t('report.bullet.m6HighTSootKinetics', { label: kineticsLabel }))}</li>`
+                : kineticsModel !== 'legacy'
+                  ? `<li>${escapeHtml(t('report.bullet.m3Kinetics', { label: kineticsLabel }))}</li>`
+                  : ''}
     ${wallReactionMode !== 'off'
       ? `<li>${escapeHtml(t('report.bullet.m6GraphiteWall', { label: wallReactionLabel }))}</li>`
       : ''}
     ${microModel === 'legacy' && fiberOrientation !== 'isotropic'
       ? `<li>${escapeHtml(t('report.bullet.fiberLegacy', { fiber: fiberLabel, code: fiberOrientation }))}</li>`
       : ''}
-    ${kineticsModel !== 'legacy' && !isM6KineticsModel(kineticsModel) && !isM7KineticsModel(kineticsModel) && !isM8KineticsModel(kineticsModel) && cfg.textureDensityCoupling
+    ${kineticsModel !== 'legacy' && !isM6KineticsModel(kineticsModel) && !isM7KineticsModel(kineticsModel) && !isM8KineticsModel(kineticsModel) && !isM9KineticsModel(kineticsModel) && cfg.textureDensityCoupling
       ? `<li>${escapeHtml(t('report.bullet.m3Texture'))}</li>`
       : ''}
     ${thermalBoundaryMode !== 'legacy'
@@ -410,7 +433,9 @@ export function generateEngineeringReportHtml(
         ${sootKpi}
         ${wallKpi}
         ${ch4Kpi}
+        ${lightPahKpi}
         ${pahKpi}
+        ${hImbalKpi}
         ${dualScaleKpi}
         ${ecviMetric}
       </div>

@@ -474,6 +474,10 @@ def simulation_validation_metadata(
         _add_issue("WINDOW_M7_HIGH_T_PAH_SOOT", "已启用 M7 高温多环芳烃与炭黑动力学模型 (m7-high-t-pah-soot / P6-pure-pah)：基于 CRECK CVICVD_2210 静态查表显式追踪芘代理重芳烃 (C₁₆H₁₀)、纯 PAH 二聚成核及碳氢双守恒烟炱生长，不计入固定 CVI-7/1 验收。")
     elif config.kineticsModel == "m8-propane-pah":
         _add_issue("WINDOW_M8_PROPANE_PAH", "已启用 M8 丙烷重芳烃与慢甲烷旁路动力学模型 (m8-propane-pah)：基于 CRECK CVICVD_2210 静态 12×10 查表与 GRI-3.0 显式追踪 7 组分（含 CH₄ 慢旁路与 C₁₆H₁₀ 重芳烃）及纯 PAH 二聚炭黑成核（800–1450 °C、0.25–100 kPa），仅适用于丙烷气源，不计入固定 CVI-7/1 验收。")
+    elif config.kineticsModel == "m9-methane-creck-pah":
+        _add_issue("WINDOW_M9_METHANE_CRECK_PAH", "已启用 M9 甲烷双层多环芳烃与 CRECK 表面动力学模型 (m9-methane-creck-pah)：基于 CRECK CVICVD_2210 静态 19 组查表与原始表面机理显式追踪 7 组分（含 C₁₀H₈ 轻芳烃与 C₁₆H₁₀ 重芳烃）、直接 C1 表面沉积、热石墨壁面自由基引发及线性石墨烟炱生长（800–1450 °C、0.25–100 kPa），仅适用于甲烷气源，不计入固定 CVI-7/1 验收。")
+    elif config.kineticsModel == "m9-propane-2tier-pah":
+        _add_issue("WINDOW_M9_PROPANE_2TIER_PAH", "已启用 M9 丙烷双层多环芳烃与热解烟炱动力学模型 (m9-propane-2tier-pah)：基于 CRECK CVICVD_2210 静态 12×10 查表显式追踪 8 组分（含 CH₄ 慢旁路、C₁₀H₈ 轻芳烃与 C₁₆H₁₀ 重芳烃）、线性石墨热解烟炱生长及压力无关 Li (2008) 边位氢抑制与基面 π-π 芘沉积（800–1450 °C、0.25–100 kPa），仅适用于丙烷气源，不计入固定 CVI-7/1 验收。")
     if config.wallReactionMode == "graphite-wall":
         _add_issue("WINDOW_M6_GRAPHITE_WALL", "已启用 M6 热石墨炉壁非均相反应 (wallReactionMode=graphite-wall)：仅依据 FVM 边界几何面积引入光滑石墨壁面活化与热解碳壁面沉积竞争，不计入固定 CVI-7/1 验收。")
     if config.thermalBoundaryMode != "legacy":
