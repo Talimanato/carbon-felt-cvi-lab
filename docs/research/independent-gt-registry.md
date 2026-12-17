@@ -642,7 +642,7 @@ Phase M9 resolves the remaining first-principles kinetic frontiers diagnosed in 
 
 **Frozen Blind Re-Audit — Vignoles 2012 & Park 1994 (`standard` grid, M1 adaptive, zero fitting, `failedSteps = 0`):**
 
-| Benchmark Suite | Metric | M8-A (`m8-propane-pah` + `ts`) | M8-A (`m8-propane-pah` + `dual`) | M8-A × M8-B (`m8-laminate`) | **M9-B (`m9-propane-2tier` + `ts`)** | **M9-B (`m9-dual` `off / wall`)** | **M9-B (`m9-laminate` `off / wall`)** |
+| Benchmark Suite | Metric | M8-A (`m8-propane-pah` + `ts`) | M8-A (`m8-propane-pah` + `dual`) | M8-A × M8-B (`m8-laminate`) | **M9-B (`m9-propane-2tier` + `ts`)** | **M9-B (`m9-dual` `off / wall`)** | **M9-B (`m9-laminate` / `wall` diag.)** |
 |---|---|---:|---:|---:|---:|---:|---:|
 | **0D vs. CRECK** (20 pts) | Soot (`BIN1+`) / `x_CH4` MAE [%] | `16.30 / 1.92` | — | — | **`4.08 / 1.35`** (`4.0×` soot fix; 41-pt `A2 = 0.33%`) | — | — |
 | **Vignoles 2012** (5 fibrous) | Cyl Border / Center MAPE [%] | `45.7 / 64.2` | `51.8 / 49.3` | *(out of scope)* | `52.3 /` **`35.4`** | `54.5 /` **`28.4`** (`55.4 / 28.6`) | *(out of scope)* |

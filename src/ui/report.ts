@@ -229,8 +229,14 @@ export function generateEngineeringReportHtml(
   const wallKpi = showWallKpi
     ? `<div class="kpi"><span>${escapeHtml(t('report.kpiWallDep'))}</span><strong>${wallDepPct!.toFixed(2)}%</strong></div>`
     : '';
+  const hImbalInline = maxHImbalPct != null && Number.isFinite(maxHImbalPct)
+    ? ` · ${escapeHtml(t('report.kpiHImbalInline', { pct: maxHImbalPct === 0 ? '0' : maxHImbalPct.toPrecision(3) }))}`
+    : '';
   const ch4Kpi = showCh4Kpi
-    ? `<div class="kpi"><span>${escapeHtml(t('report.kpiOutletCh4'))}</span><strong>${outletCh4MolPct!.toFixed(2)}%${maxHImbalPct != null && Number.isFinite(maxHImbalPct) ? ` · ${escapeHtml(t('report.kpiHImbalInline', { pct: maxHImbalPct === 0 ? '0' : maxHImbalPct.toPrecision(3) }))}` : ''}</strong></div>`
+    ? `<div class="kpi"><span>${escapeHtml(t('report.kpiOutletCh4'))}</span><strong>${outletCh4MolPct!.toFixed(2)}%${hImbalInline}</strong></div>`
+    : '';
+  const hImbalKpi = !showCh4Kpi && maxHImbalPct != null && Number.isFinite(maxHImbalPct)
+    ? `<div class="kpi"><span>${escapeHtml(t('acceptance.audit.dtMaxHImbal'))}</span><strong>${maxHImbalPct === 0 ? '0' : maxHImbalPct.toPrecision(3)}%</strong></div>`
     : '';
   const lightPahKpi = showLightPahKpi
     ? `<div class="kpi"><span>${escapeHtml(t('report.kpiOutletLightPah'))}</span><strong>${outletLightPahPpm !== 0 && Math.abs(outletLightPahPpm!) < 0.01 ? outletLightPahPpm!.toPrecision(2) : outletLightPahPpm!.toFixed(2)} ppm${showPeakLightPahInline ? ` · ${escapeHtml(t('report.kpiPeakPahInline', { val: fmtPeakPah(peakLightPahMolM3!) }))}` : ''}</strong></div>`
@@ -429,6 +435,7 @@ export function generateEngineeringReportHtml(
         ${ch4Kpi}
         ${lightPahKpi}
         ${pahKpi}
+        ${hImbalKpi}
         ${dualScaleKpi}
         ${ecviMetric}
       </div>
