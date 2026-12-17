@@ -8,8 +8,6 @@
 
 [Live Demo](https://carbon-felt-cvi-lab.vercel.app/) · [Quick Start](#quick-start) · [Choosing a Physics Model](#choosing-the-right-physics-model) · [Accuracy & Limits](#quantitative-credibility--honest-limits) · [API Overview](#api-overview) · [Research Docs](#research-documentation)
 
----
-
 ## What CVI Lab Does
 
 ### 1. Furnace & Preform Setup
@@ -21,7 +19,7 @@
 - **Flow**: Variable-property staggered-grid (MAC FVM) Navier–Stokes–Brinkman + Boussinesq natural convection with evolving porous permeability.
 - **Thermal & Radiation**: Fully implicit coupled energy + P1 radiative transfer (plus optional 3D diffuse-gray surface-to-surface radiation and Danckwerts inlet thermal boundaries).
 - **Electromagnetics**: Complex magnetic vector potential Helmholtz solver for RF induction and DC electric potential solver for E-CVI Joule heating.
-- **Kinetics, Soot & Evolving Microstructure**: Multi-species gas cracking & deposition for **methane** and **propane**, optional heavy-PAH ($\text{C}_{16}\text{H}_{10}$) & carbon-conserving soot aerosol transport, hot graphite wall reactions, and single-scale random felt or **dual-scale woven/needled tow** pore evolution—all with zero runtime Cantera dependency (plus optional inline Cantera YAML import and **OpenFOAM + Cantera** case export).
+- **Kinetics, Soot & Evolving Microstructure**: Multi-species gas cracking & deposition for **methane** and **propane**, optional heavy-PAH ($\text{C}_{16}\text{H}_{10}$), slow-$\text{CH}_4$ bypass & carbon-conserving soot aerosol transport, hot graphite wall reactions, and single-scale random felt, **dual-scale woven/needled tow**, or **1st-carbonized cloth-laminate crack** pore evolution—all with zero runtime Cantera dependency (plus optional inline Cantera YAML import and **OpenFOAM + Cantera** case export).
 
 ### 3. Interactive 3D Visualization & Process Engineering (`src/`)
 - **8 Physical Field Views in Three.js**: Bulk density, open porosity, temperature, gauge pressure, gas species / Thiele modulus $\Phi$, electromagnetic field, superficial flow velocity, and volumetric deposition rate.
@@ -29,9 +27,9 @@
 - **Design Exploration & Factory Tools**: Streaming parameter sweeps, surrogate-assisted multi-objective Pareto optimization, one-way cooling residual stress & warpage analysis, factory PLC CSV replay, ParaView `.vtu` export, and bilingual (`EN / 中文`) printable HTML & editable Word (`.docx`) reports.
 
 ### 4. Verification, Calibration & Blind Testing
-- **Built-In Numerical Audits**: 4-channel carbon conservation (gas outlet + felt deposition + wall deposition + soot aerosol), flow mass balance, solid-mass inventory defect, STP inlet boundary audit, mesh/time-step studies, and Latin hypercube uncertainty bands.
+- **Built-In Numerical Audits**: 4-channel carbon conservation (gas outlet + felt deposition + wall deposition + soot aerosol), H-atom & flow mass balances, solid-mass inventory defect, STP inlet boundary audit, mesh/time-step studies, and Latin hypercube uncertainty bands.
 - **Furnace Calibration & Holdout Guardrails**: Single-parameter (`kineticScale`) or regularized multi-parameter calibration with furnace-grouped train/blind holdout splits, 95% confidence intervals, and an anti-leakage intake audit CLI (`python -m backend.cvi_sim.intake_audit`).
-- **Interactive Literature & Blind Validation**: Built-in `CVI-7/1` fixed baseline, `Li 2008` cross-condition transfer, and a read-only **6-dataset / 45-case / 125-spatial-reading** international-journal blind runner directly in **Results → Studies**.
+- **Interactive Literature & Blind Validation**: Built-in `CVI-7/1` fixed baseline, `Li 2008` cross-condition transfer, and a read-only **8-dataset / 55-case / 138-spatial-reading** (17 frozen presets) international-journal blind runner directly in **Results → Studies**.
 
 ```mermaid
 flowchart LR
@@ -39,8 +37,6 @@ flowchart LR
     B --> C["3. 3D Workbench<br/>8 Fields · Slices · Probes<br/>EN/ZH Reports · VTU"]
     B --> D["4. Engineering Loops<br/>Sweeps · Pareto · Stress<br/>Calibration · Blind GT · OpenFOAM"]
 ```
-
----
 
 ## Quick Start
 
@@ -50,8 +46,7 @@ Requires **Node.js 22+** (22.6+ for built-in TypeScript test runner) and **Pytho
 
 ```bash
 # 1. Build frontend bundle
-npm ci
-npm run build
+npm ci && npm run build
 
 # 2. Start Python FVM backend (serves both API and built UI)
 python -m venv .venv
@@ -62,31 +57,20 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m uvicorn backend.app:app --hos
 
 Open `http://localhost:8000/` (append `?lang=en` or `?lang=zh-CN` to force UI language; switch anytime via the top-bar `EN / 中文` button). For frontend hot-reload, run `npm run dev` in a second terminal (`vite.config.ts` proxies `/api` to `:8000`).
 
-### Docker Compose
+### Docker Compose & Offline Single-File HTML
 
 ```bash
-docker compose up --build -d
+docker compose up --build -d  # Exposes :8000 with /api/health; enable auth before public exposure
+npm run build:offline         # Bundles self-contained WebWorker 3D UI into dist-offline/index.html
 ```
-
-Exposes port `8000` with a `/api/health` check. Default local mode allows anonymous compute; restrict network access and enable authentication before any public deployment.
-
-### Zero-Backend Offline Single-File HTML
-
-```bash
-npm run build:offline
-```
-
-Bundles the 3D UI, bilingual dictionaries, and a lightweight WebWorker kernel into `dist-offline/index.html`—open directly in any modern browser with no server.
 
 ### Execution Modes at a Glance
 
 | Mode | Best For | Limitations |
 |---|---|---|
 | **Online Python FVM (default)** | Full 2D/3D coupled solves, schedules, sweeps, Pareto, calibration, blind validation, VTU export | Always check carbon balance, mesh/time sensitivity, and operating-window warnings |
-| **Offline Single-File** | Portable demos, furnace loading layouts, and qualitative 3D trend exploration | Simplified WebWorker kernel; cannot run acceptance, advanced M3–M7 physics, blind validation, or calibration |
+| **Offline Single-File** | Portable demos, furnace loading layouts, and qualitative 3D trend exploration | Simplified WebWorker kernel; cannot run acceptance, advanced M3–M8 physics, blind validation, or calibration |
 | **OpenFOAM + Cantera Export** | Exporting runnable OpenFOAM v2406 + Cantera case tarballs for external HPC/Docker runs | Requires external Linux/Docker/K8s solver runtime; FVM credibility tables below do not apply |
-
----
 
 ## Choosing the Right Physics Model
 
@@ -97,29 +81,26 @@ CVI Lab keeps the historical `legacy` model as default for bit-exact regression 
 | **Fixed Baseline / Quick Trend** | Default (`legacy`, `fixed` species) | Matches the frozen `CVI-7/1` baseline bit-for-bit |
 | **Random Carbon Felt · Methane ICVI** | `speciesConvergenceMode="adaptive"` (`ω=0.7`), `microstructureModel="ts-bosanquet"` (or `rikvold-stell-ts`), `kineticsModel="m3-lh-pathway"` | Standard `800–1300 °C`, `1–100 kPa`; optional `textureDensityModel="zhang2002-h2-ch4"` in `~1050–1120 °C, 15–35 kPa` |
 | **High-T / Low-P Methane · Soot & Hot Walls** | `kineticsModel="m7-high-t-pah-soot"` (6-species $\text{C}_{16}\text{H}_{10}$ + pure PAH-dimerization soot) + `wallReactionMode="graphite-wall"` | Unlocks `800–1450 °C` and `0.25–100 kPa`; also available as 5-species `m6-high-t-soot` |
-| **Propane ($\text{C}_3\text{H}_8$) CVI** | `kineticsModel="m6-propane-pathway"` (exact C & H conservation, active $\text{C}_2\text{H}_2$) | Built-in propane only (`800–1300 °C`); pairs cleanly with `m7-dual-scale-tow` |
-| **2.5D/3D Woven or Needled Tow Preforms & Cloth Laminates** | `microstructureModel="m7-dual-scale-tow"` (X-ray CMT-anchored intra-tow + inter-tow macropores) | Captures `12–24 µm` inter-tow coatings & tow choking; for random unbundled felts, keep `ts-bosanquet` |
+| **Propane ($\text{C}_3\text{H}_8$) CVI · Heavy-PAH & Soot** | `kineticsModel="m8-propane-pah"` (7-species heavy-PAH $\text{C}_{16}\text{H}_{10}$ + slow-$\text{CH}_4$ bypass + pure PAH-dimerization soot) | Built-in propane (`800–1450 °C`, `0.25–100 kPa`, exact C/H balance); 5-species `m6-propane-pathway` (`800–1300 °C`) also retained |
+| **2.5D/3D Raw Woven or Needled Tow Preforms** | `microstructureModel="m7-dual-scale-tow"` (X-ray CMT-anchored intra-tow + inter-tow macropores) | Captures `12–24 µm` inter-tow coatings & tow choking; for unbundled random felts, keep `ts-bosanquet` |
+| **1st-Carbonized Cloth Laminates ($\varepsilon_0 \approx 12\text{–}35\%$)** | `microstructureModel="m8-laminate-crack"` (slit-crack aperture $H_{c0}=11.46\text{ }\mu\text{m}$, `8%` pinch-off, anisotropic permeability) | Strictly for pre-carbonized resin/pitch-char cloth laminates; **never** use on raw felts, foams, or raw 2.5D tows (auto-warns at $\varepsilon_0 > 45\%$) |
 | **Multi-Piece 3D Furnaces & Long Cycles** | `thermalBoundaryMode="danckwerts-pid"`, `substepConservationMode="reconcile-outlet"` (or `"pfr-damped"`) | Removes 3D inlet radiation sink & sub-step carbon drift; optional experimental `molarExpansionFlow` (~3.5× slower) |
-
----
 
 ## Quantitative Credibility & Honest Limits
 
-All advanced physics modules are strictly opt-in, derived from primary peer-reviewed mechanisms and synchrotron X-ray CMT data with **zero fitting to any blind dataset**.
+All advanced physics modules are strictly opt-in, derived from primary peer-reviewed mechanisms, synchrotron X-ray CMT, and independent laminate characterization with **zero fitting to any blind dataset**.
 
 | Verification Tier | Scope & Protocol | Key Quantitative Summary | Honest Limitations |
 |---|---|---|---|
 | **Fixed Baseline (`CVI-7/1`)** | 7 single-preform cases (`Benzinger 1999`, `Tang 2018`, `Li 2006`), nominal `legacy`, `standard` grid, 4 steps | Mean gain error **`9.14%`**, worst endpoint `20.36%`, Li radial RMSE `0.2852 g/cm³`, max carbon imbalance `0.547%` | Only 3 papers / 6 radial points; development trials are never scored as `CVI-7/1` |
 | **Cross-Condition Transfer (`Li 2008`)** | 2 fiber fractions (`7.1%` / `14.2%`), 11 mean densities, 28 axial slices, 5 boundary variants | Opt-in M3 cuts `14.2%` RMSE `0.151 → 0.041 g/cm³` (`p90` `0.122 → 0.073`) | Same Karlsruhe lineage; `7.1%` RMSE degrades under M3; annulus clearance flips 30 h gradient sign |
-| **Independent Blind Suite** *(read-only, zero fitting, 12 frozen presets)* | **6 international-journal datasets · 45 cases · 125 spatial readings · 15 propane cases** (`jeong2019`, `nam2020`, `benzinger23`, `vignoles2012`, `park1994`, `sohda1997`) | • **Sohda 1997** (45 wall pts): `m7-high-t-pah-soot + wall` cuts RMSE `-47.8%` (`3.86 → 2.01 µm/h`), captures `1300→1400 °C` soot turnover & matches `τ=0.12 s` $\text{C}_6\text{H}_6$ to `0.4%`<br>• **Vignoles 2012** (propane 2.5D): `m7-dual-scale-tow + m6-propane` breaks `4.5 µm` cap (`δ_macro = 12.8–23.8 µm`, `5/5` B > C gradient)<br>• **Park 1994** (64 slices): cuts $\Delta\rho_{\text{S-C}}$ RMSE `-38%` (`0.162 → 0.100`) & restores 3D `No. 5 > No. 1`<br>• **Nam 2020**: `m7-high-t-pah-soot` reaches `0.0394 g/cm³` RMSE | • **Open industrial GT gaps**: Multi-layer furnaces (`0 / 3`), large tubes (`0 / 3`), independent industrial blind campaigns (`0 / 10`)<br>• Extreme vacuum `95% H₂` (`Jeong P5`) & `1100 °C` rayon felt (`Sohda 3B`) remain underpredicted<br>• Propane `950 °C` foam & `1050 °C` absolute `δ_macro` await propane heavy-PAH kinetics<br>• Ceramic $\alpha\text{-Al}_2\text{O}_3$ (`Benzinger II/III`) lies outside carbon-felt closure assumptions |
+| **Independent Blind Suite** *(read-only, zero fitting, 17 frozen presets)* | **8 international-journal datasets · 55 cases · 138 spatial readings · 15 propane cases** (`jeong2019`, `nam2020`, `benzinger23`, `vignoles2012`, `park1994`, `sohda1997`, `burgio2014`, `sohda1998`) | • **Sohda 1997** (45 wall pts): `m7-high-t-pah-soot + wall` cuts RMSE `-47.8%` (`3.86 → 2.01 µm/h`) & matches `τ=0.12 s` $\text{C}_6\text{H}_6$ to `0.4%`<br>• **Vignoles 2012** (propane 2.5D + foams): `m8-propane-pah + dual` cuts macro B/C MAPE `130/534% → 85/242%` (`P5-3`: `13.6/8.2` vs. `13/3 µm`); `950 °C` foams on `ts` drop `66.3% → 44.4%` (`F2 = 24.2 µm`)<br>• **Park 1994** (8 runs + 64 slices): `m8-propane-pah` cuts RMSE `-28%..-35%` (`ts: 0.0946`, `dual: 0.140`, `laminate: 0.143`) & $\Delta\rho_{\text{S-C}}$ to `0.061–0.072`<br>• **Nam 2020** (laminate): `m8-laminate-crack` cuts `≥60 kPa` overshoot `70–93%` & reaches best RMSE `0.0382 g/cm³` | • **Industrial GT gaps**: `large_tube_experimental` **`3 / 3` (pilot-scale met with caveat via ENEA `ID = 300 mm` `preform_dims_from_ref10` & Fig. 6 skeletal-density caveats)**; **multi-layer (`0 / 3`)** & **industrial blind (`0 / 10`)** remain open<br>• **Park `900 °C` (`No. 1/2`)** still overshoots across all 3 microstructures (depressing Spearman $r$)<br>• **Burgio `75% H₂`** & **Jeong `95% H₂`** + `1100 °C` rayon felt (`Sohda 3B`) remain underpredicted<br>• **Sohda 1998** `9 vs. 15 mm` gap $V/S$ soot-turnover scaling, early `C₁₀H₈` foam `F1`, & ceramic $\alpha\text{-Al}_2\text{O}_3$ lie outside current closures |
 
 To validate real factory furnace campaigns without data leakage or implicit geometry defaults, prepare a JSON file modeled on [examples/furnace-campaign.synthetic.json](examples/furnace-campaign.synthetic.json) and run:
 
 ```bash
 python -m backend.cvi_sim.intake_audit path/to/campaign.json --strict
 ```
-
----
 
 ## Project Architecture
 
@@ -133,9 +114,9 @@ carbon-felt-cvi-lab/
 │       ├── solver_thermal.py    # Implicit Newton energy + P1 / 3D surface radiation
 │       ├── solver_em.py         # RF induction Helmholtz & DC E-CVI Joule heating
 │       ├── solver_species.py    # Multi-species transport, adaptive Picard convergence, soot
-│       ├── m6_propane_kinetics.py / m6_methane_kinetics.py / m7_pah_kinetics.py
-│       ├── m7_dual_scale.py     # CMT-anchored dual-scale tow + inter-tow pore evolution
-│       ├── blind_validation.py  # 6-dataset / 12-preset read-only independent blind suite
+│       ├── m6_propane_kinetics.py / m6_methane_kinetics.py / m7_pah_kinetics.py / m8_propane_pah_kinetics.py
+│       ├── m7_dual_scale.py / m8_laminate.py  # Dual-scale tow & cloth-laminate crack pore evolution
+│       ├── blind_validation.py  # 8-dataset / 17-preset read-only independent blind suite
 │       ├── calibration.py / intake_audit.py / digital_twin.py / optimizer.py / openfoam_engine.py
 │       └── persistence.py / queue_jobs.py / i18n_backend.py
 ├── src/                         # TypeScript + Three.js 3D workbench, bilingual EN/ZH UI, reports
@@ -143,8 +124,6 @@ carbon-felt-cvi-lab/
 ├── tests/                       # Frontend Node/TS tests + backend pytest/unittest V&V suites
 └── docs/                        # Research docs, GT registry, milestone history & deployment guide
 ```
-
----
 
 ## API Overview
 
@@ -159,11 +138,7 @@ Interactive Swagger documentation is served at `/docs` (OpenAPI at `/openapi.jso
 | **Artifacts, Mechanics & Twin** | `GET /api/artifacts/{id}/{meta,slice,line,vtu}`, `POST /api/mechanics/analyze`, `POST /api/twin/{parse-plc,replay}`, `POST /api/openfoam/export-case` |
 | **Health, Metrics & Auth** | `GET /api/health`, `GET /api/metrics[/prometheus]`, `GET /api/audit/logs`, `/api/auth/{me,google/login,google/callback,logout}` |
 
-### Key Environment Variables
-
-`CVI_MAX_CONCURRENT_JOBS` (`2`), `CVI_MAX_PENDING_JOBS` (`4`), `CVI_CACHE_SIZE` (`24`), `CVI_BENCHMARK_SERIAL` (set `1` in restricted environments), `CVI_REQUIRE_AUTH`, `CVI_CORS_ORIGINS`. For cloud deployment (Vercel + Google OAuth + Neon Postgres + Vercel Blob + Vercel Queues), see the [Vercel & Production Deployment Guide *(in Chinese)*](docs/deployment/vercel-and-production.md).
-
----
+**Key Environment Variables**: `CVI_MAX_CONCURRENT_JOBS` (`2`), `CVI_MAX_PENDING_JOBS` (`4`), `CVI_CACHE_SIZE` (`24`), `CVI_BENCHMARK_SERIAL` (set `1` in restricted environments), `CVI_REQUIRE_AUTH`, `CVI_CORS_ORIGINS`. For cloud deployment (Vercel + Google OAuth + Neon Postgres + Vercel Blob + Vercel Queues), see the [Vercel & Production Deployment Guide *(in Chinese)*](docs/deployment/vercel-and-production.md).
 
 ## Automated Testing
 
@@ -171,27 +146,21 @@ Interactive Swagger documentation is served at `/docs` (OpenAPI at `/openapi.jso
 # Frontend typecheck, unit & bilingual integrity tests, standard + offline builds
 npx tsc --noEmit && npm test && npm run build && npm run build:offline
 
-# Full backend pytest suite (runs real multiphysics solves)
+# Full backend pytest suite & fast P0–P3 V&V / OpenFOAM / deployment unittest suite
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 CVI_BENCHMARK_SERIAL=1 python -m pytest -q
-
-# Fast P0–P3 V&V, OpenFOAM export & platform deployment unittest suite
 python -m unittest discover -s tests/backend -p "test_p*.py" -v
 
 # Pre-flight industrial campaign intake audit dry-run
 python -m backend.cvi_sim.intake_audit examples/furnace-campaign.synthetic.json
 ```
 
----
-
 ## Research Documentation
 
-- [Independent GT Registry & Blind Validation Audit](docs/research/independent-gt-registry.md) — Complete §5 metadata cards, primary experimental tables, frozen-model re-audits, 21-entry excluded-candidate ledger, and open gap tracker.
-- [Milestone History & Extended Solver Notes (M0–M7)](docs/research/milestone-history.md) — Chronological engineering archive, ablation numbers, and extended radiation/two-scale/CAD modeling notes.
+- [Independent GT Registry & Blind Validation Audit](docs/research/independent-gt-registry.md) — Complete §5 metadata cards (8 datasets / 55 cases / 138 spatial readings), primary experimental tables, frozen-model re-audits (17 presets), 34-entry excluded-candidate ledger, and open gap tracker.
+- [Milestone History & Extended Solver Notes (M0–M8)](docs/research/milestone-history.md) — Chronological engineering archive, ablation numbers, and extended radiation/two-scale/CAD modeling notes.
 - [Validation & Calibration Notes *(in Chinese)*](docs/research/validation-and-calibration.md) — `CVI-7/1` protocol, `Li 2008` 5-boundary transfer, 3D layout audits, and industrial campaign workflow.
 - [Multiphysics Review *(in Chinese)*](docs/research/cvi-multiphysics-review.md) · [Numerical Architecture *(in Chinese)*](docs/research/numerical-architecture.md) · [R&D Handoff Spec *(in Chinese)*](docs/research/gemini-handoff.md)
 
----
-
 ## Domain Keywords
 
-`Chemical Vapor Infiltration (CVI)` · `Isothermal CVI (ICVI)` · `Pulse CVI (P-CVI)` · `Electrified CVI (E-CVI)` · `Carbon/Carbon (C/C) Composites` · `Carbon Felt` · `2.5D/3D Needled Preforms` · `Pyrolytic Carbon (PyC)` · `Methane & Propane Pyrolysis` · `Heavy-PAH & Soot Kinetics` · `Dual-Scale Tow Porosity` · `Knudsen Diffusion` · `Thiele Modulus` · `Finite Volume Method (FVM)` · `Navier–Stokes–Brinkman` · `P1 Radiative Transfer` · `RF Induction Heating` · `OpenFOAM` · `Cantera` · `Three.js` · `ParaView VTU` · `化学气相渗透` · `碳/碳复合材料` · `碳毡增密` · `热解碳` · `多物理场仿真`
+`Chemical Vapor Infiltration (CVI)` · `Isothermal CVI (ICVI)` · `Pulse CVI (P-CVI)` · `Electrified CVI (E-CVI)` · `Carbon/Carbon (C/C) Composites` · `Carbon Felt` · `2.5D/3D Needled Preforms` · `Cloth Laminate Crack Microstructure` · `Pyrolytic Carbon (PyC)` · `Methane & Propane Pyrolysis` · `Heavy-PAH & Soot Kinetics` · `Dual-Scale Tow Porosity` · `Knudsen Diffusion` · `Thiele Modulus` · `Finite Volume Method (FVM)` · `Navier–Stokes–Brinkman` · `P1 Radiative Transfer` · `RF Induction Heating` · `OpenFOAM` · `Cantera` · `Three.js` · `ParaView VTU` · `化学气相渗透` · `碳/碳复合材料` · `碳毡增密` · `热解碳` · `多物理场仿真`

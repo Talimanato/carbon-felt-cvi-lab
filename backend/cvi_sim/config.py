@@ -15,7 +15,13 @@ SensorLayout = Literal["none", "wall", "load", "distributed", "custom", "points"
 SolverMode = Literal["auto", "axisymmetric", "3d"]
 SolverEngine = Literal["python-fvm", "openfoam-cantera"]
 FiberOrientation = Literal["isotropic", "planar-xy", "axial-y", "cylindrical-radial"]
-MicrostructureModel = Literal["legacy", "ts-bosanquet", "rikvold-stell-ts", "m7-dual-scale-tow"]
+MicrostructureModel = Literal[
+    "legacy",
+    "ts-bosanquet",
+    "rikvold-stell-ts",
+    "m7-dual-scale-tow",
+    "m8-laminate-crack",
+]
 KineticsModel = Literal[
     "legacy",
     "m3-lh-saturated",
@@ -23,6 +29,7 @@ KineticsModel = Literal[
     "m6-propane-pathway",
     "m6-high-t-soot",
     "m7-high-t-pah-soot",
+    "m8-propane-pah",
 ]
 WallReactionMode = Literal["off", "graphite-wall"]
 METHANE_KINETICS_MODELS: frozenset[str] = frozenset({
@@ -37,6 +44,12 @@ HIGH_T_METHANE_KINETICS_MODELS: frozenset[str] = frozenset({
 })
 PROPANE_KINETICS_MODELS: frozenset[str] = frozenset({
     "m6-propane-pathway",
+    "m8-propane-pah",
+})
+EXTENDED_TP_KINETICS_MODELS: frozenset[str] = frozenset({
+    "m6-high-t-soot",
+    "m7-high-t-pah-soot",
+    "m8-propane-pah",
 })
 RadiationModel = Literal["auto", "p1", "surface", "fvDOM"]
 TurbulenceModel = Literal["laminar", "kOmegaSST"]
@@ -119,7 +132,7 @@ class Config(BaseModel):
     rows: int = Field(default=3, ge=2, le=4)
     columns: int = Field(default=3, ge=2, le=4)
     stagger: float = Field(default=40.0, ge=0.0, le=50.0)
-    initialDensity: float = Field(default=0.20, ge=0.10, le=0.60)
+    initialDensity: float = Field(default=0.20, ge=0.10, le=1.85)
     fiberDensity: float = Field(default=1.80, ge=1.50, le=2.30)
     pyrocarbonDensity: float = Field(default=2.10, ge=1.40, le=2.25)
     fiberRadiusUm: float = Field(default=4.5, ge=2.0, le=15.0)
@@ -291,6 +304,8 @@ class Config(BaseModel):
         if self.hydrogenSiteSaturation and (self.textureDensityCoupling or self.gas != "methane" or self.mechanismYaml):
             raise ValueError("氢气双位点模型仅支持内置甲烷机理，不能叠加原织构模型")
         if self.microstructureModel != "legacy" and (self.solverEngine != "python-fvm" or self.couplingMode != "coupled"):
+            if self.microstructureModel == "m8-laminate-crack":
+                raise ValueError("M8 碳布层合板裂纹微结构模型 (m8-laminate-crack) 仅支持 Python FVM 双向耦合求解器")
             if self.microstructureModel == "m7-dual-scale-tow":
                 raise ValueError("M7 双尺度微结构模型 (m7-dual-scale-tow) 仅支持 Python FVM 双向耦合求解器")
             raise ValueError("M3 微结构模型仅支持 Python FVM 双向耦合求解器")
@@ -319,8 +334,12 @@ class Config(BaseModel):
                 or self.gas != "propane"
                 or bool(self.mechanismYaml)
             ):
+                if self.kineticsModel == "m8-propane-pah":
+                    raise ValueError("M8 丙烷重芳烃烟炱动力学模型 (m8-propane-pah) 仅支持 Python FVM 双向耦合内置丙烷机理")
                 raise ValueError("M6 丙烷动力学模型 (m6-propane-pathway) 仅支持 Python FVM 双向耦合内置丙烷机理")
             if bool(self.hydrogenSiteSaturation):
+                if self.kineticsModel == "m8-propane-pah":
+                    raise ValueError("M8 丙烷重芳烃烟炱动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
                 raise ValueError("M6 丙烷动力学模型不能与传统氢气双位点/局部饱和模型同时启用")
         if self.wallReactionMode == "graphite-wall" and (
             self.solverEngine != "python-fvm"
@@ -329,15 +348,17 @@ class Config(BaseModel):
             or self.gas == "argon"
         ):
             raise ValueError("高温石墨壁面反应模式 (graphite-wall) 仅支持 Python FVM 双向耦合内置甲烷或丙烷机理")
-        if self.kineticsModel not in HIGH_T_METHANE_KINETICS_MODELS:
+        if self.kineticsModel not in EXTENDED_TP_KINETICS_MODELS:
             if self.temperature > 1300.0:
-                raise ValueError("炉温超过 1300 °C 仅支持 M6/M7 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot)，当前模型须满足 800–1300 °C")
+                raise ValueError("炉温超过 1300 °C 仅支持 M6/M7/M8 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah)，当前模型须满足 800–1300 °C")
             if self.pressure < 1.0:
-                raise ValueError("低于 1.0 kPa 的超低压工况仅支持 M6/M7 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot)，当前模型须满足 1.0–100 kPa")
+                raise ValueError("低于 1.0 kPa 的超低压工况仅支持 M6/M7/M8 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah)，当前模型须满足 1.0–100 kPa")
             if any(seg.temperature > 1300.0 for seg in self.schedule):
-                raise ValueError("工艺时间表温度超过 1300 °C 仅支持 M6/M7 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot)，当前模型须满足 800–1300 °C")
+                raise ValueError("工艺时间表温度超过 1300 °C 仅支持 M6/M7/M8 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah)，当前模型须满足 800–1300 °C")
             if any(seg.pressure < 1.0 for seg in self.schedule):
-                raise ValueError("工艺时间表压力低于 1.0 kPa 仅支持 M6/M7 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot)，当前模型须满足 1.0–100 kPa")
+                raise ValueError("工艺时间表压力低于 1.0 kPa 仅支持 M6/M7/M8 高温炭黑动力学模型 (m6-high-t-soot / m7-high-t-pah-soot / m8-propane-pah)，当前模型须满足 1.0–100 kPa")
+        if self.microstructureModel != "m8-laminate-crack" and self.initialDensity > 0.60:
+            raise ValueError("初始密度超过 0.60 g/cm³ 仅支持 M8 预碳化碳布层合板裂纹模型 (m8-laminate-crack)，当前模型须满足 0.10–0.60 g/cm³")
         if self.thermalBoundaryMode != "legacy" and (
             self.solverEngine != "python-fvm" or self.couplingMode != "coupled"
         ):
@@ -374,7 +395,7 @@ class Config(BaseModel):
         if self.radiationMode == "surface" and self.solverMode == "axisymmetric":
             raise ValueError("面对面辐射需要自动或三维求解")
         if self.zoneTemperatures:
-            max_zone_t = 1450.0 if self.kineticsModel in HIGH_T_METHANE_KINETICS_MODELS else 1300.0
+            max_zone_t = 1450.0 if self.kineticsModel in EXTENDED_TP_KINETICS_MODELS else 1300.0
             if len(self.zoneTemperatures) != 3 or any(not (800.0 <= t <= max_zone_t) for t in self.zoneTemperatures):
                 if max_zone_t > 1300.0:
                     raise ValueError("多温区温度须提供下/中/上 3 个 800–1450 °C 的数值")
@@ -532,7 +553,7 @@ class SweepRequest(BaseModel):
         if self.minValue >= self.maxValue:
             raise ValueError("扫描最小值必须严格小于最大值")
         lo, hi = PARAM_BOUNDS[self.parameter]
-        if self.config.kineticsModel in HIGH_T_METHANE_KINETICS_MODELS:
+        if self.config.kineticsModel in EXTENDED_TP_KINETICS_MODELS:
             if self.parameter == "temperature":
                 hi = 1450.0
             elif self.parameter == "pressure":

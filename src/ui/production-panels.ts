@@ -1,6 +1,6 @@
 import type { ArrangementObject } from '../arrangement.ts';
 import {
-  isHighTempMethaneKinetics,
+  isExtendedTpKinetics,
   type Config,
   type MechanicsReport,
   type OptimizationResult,
@@ -157,14 +157,18 @@ export class ProductionPanels {
     const peakSootArea = sim?.sootRisk?.peakSootAreaMInv ?? sim?.diagnostics?.peakSootAreaMInv ?? sim?.diagnostics?.numericalAudit?.peakSootAreaMInv;
     const outletPahPpm = sim?.sootRisk?.outletPahPpm ?? sim?.diagnostics?.outletPahPpm ?? sim?.diagnostics?.numericalAudit?.outletPahPpm;
     const peakPahMolM3 = sim?.sootRisk?.peakPahMolM3 ?? sim?.diagnostics?.peakPahMolM3 ?? sim?.diagnostics?.numericalAudit?.peakPahMolM3;
-    const highTMethaneActive = isHighTempMethaneKinetics(sim?.config.kineticsModel);
+    const outletCh4MolPct = sim?.sootRisk?.outletCh4MolPct ?? sim?.diagnostics?.outletCh4MolPct ?? sim?.diagnostics?.numericalAudit?.outletCh4MolPct;
+    const maxHImbalPct = sim?.diagnostics?.maxHydrogenImbalancePct ?? sim?.diagnostics?.numericalAudit?.maxHydrogenImbalancePct;
+    const extendedTpActive = isExtendedTpKinetics(sim?.config.kineticsModel);
     const m7PahActive = sim?.config.kineticsModel === 'm7-high-t-pah-soot';
+    const m8PropaneActive = sim?.config.kineticsModel === 'm8-propane-pah';
+    const pahActive = m7PahActive || m8PropaneActive;
     const m6WallActive = sim?.config.wallReactionMode === 'graphite-wall';
     const quantParts: string[] = [];
-    if (sootLossPct != null && Number.isFinite(sootLossPct) && (sootLossPct > 0 || highTMethaneActive)) {
+    if (sootLossPct != null && Number.isFinite(sootLossPct) && (sootLossPct > 0 || extendedTpActive)) {
       quantParts.push(t('prod.sootQuantLoss', { pct: sootLossPct.toFixed(2) }));
     }
-    if (sootYieldPct != null && Number.isFinite(sootYieldPct) && (sootYieldPct > 0 || highTMethaneActive)) {
+    if (sootYieldPct != null && Number.isFinite(sootYieldPct) && (sootYieldPct > 0 || extendedTpActive)) {
       quantParts.push(t('prod.sootQuantYield', { pct: sootYieldPct.toFixed(2) }));
     }
     if (peakSootArea != null && Number.isFinite(peakSootArea) && peakSootArea > 0) {
@@ -173,17 +177,23 @@ export class ProductionPanels {
     if (wallDepPct != null && Number.isFinite(wallDepPct) && (wallDepPct > 0 || m6WallActive)) {
       quantParts.push(t('prod.sootQuantWall', { pct: wallDepPct.toFixed(2) }));
     }
-    if (outletPahPpm != null && Number.isFinite(outletPahPpm) && (outletPahPpm > 0 || m7PahActive)) {
+    if (outletCh4MolPct != null && Number.isFinite(outletCh4MolPct) && (outletCh4MolPct > 0 || m8PropaneActive)) {
+      quantParts.push(t('prod.sootQuantCh4', { pct: outletCh4MolPct.toFixed(2) }));
+    }
+    if (outletPahPpm != null && Number.isFinite(outletPahPpm) && (outletPahPpm > 0 || pahActive)) {
       const ppmText = outletPahPpm !== 0 && Math.abs(outletPahPpm) < 0.01 ? outletPahPpm.toPrecision(2) : outletPahPpm.toFixed(2);
       quantParts.push(t('prod.sootQuantPah', { ppm: ppmText }));
     }
-    if (peakPahMolM3 != null && Number.isFinite(peakPahMolM3) && (peakPahMolM3 > 0 || m7PahActive)) {
+    if (peakPahMolM3 != null && Number.isFinite(peakPahMolM3) && (peakPahMolM3 > 0 || pahActive)) {
       const peakVal = peakPahMolM3 === 0
         ? '0'
         : Math.abs(peakPahMolM3) < 1e-3 || Math.abs(peakPahMolM3) >= 1e4
           ? peakPahMolM3.toExponential(2)
           : peakPahMolM3.toPrecision(3);
       quantParts.push(t('prod.sootQuantPeakPah', { val: peakVal }));
+    }
+    if (maxHImbalPct != null && Number.isFinite(maxHImbalPct) && (m8PropaneActive || maxHImbalPct > 0)) {
+      quantParts.push(t('prod.sootQuantHImbal', { pct: maxHImbalPct === 0 ? '0' : maxHImbalPct.toPrecision(3) }));
     }
     const sootQuantHtml = quantParts.length
       ? `<span class="prod-soot-quant"> · ${escapeHtml(quantParts.join(' · '))}</span>`

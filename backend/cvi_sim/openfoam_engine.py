@@ -245,7 +245,7 @@ def generate_openfoam_case(
         or config.molarExpansionFlow
     ):
         raise ValueError(
-            "OpenFOAM 算例导出与求解暂不支持 M3/M4/M6/M7 候选微结构、动力学、壁面反应、热边界、子步守恒、织构密度或摩尔膨胀流模型，请先切回 legacy 默认模型"
+            "OpenFOAM 算例导出与求解暂不支持 M3/M4/M6/M7/M8 候选微结构、动力学、壁面反应、热边界、子步守恒、织构密度或摩尔膨胀流模型，请先切回 legacy 默认模型"
         )
     arr = arrangement if arrangement is not None else generate_arrangement(config)
     case_dir.mkdir(parents=True, exist_ok=True)

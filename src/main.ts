@@ -10,7 +10,8 @@ import {
   PROCESS_RECIPES,
   STP_MOLAR_VOLUME_L,
   STP_P_KPA,
-  isHighTempMethaneKinetics,
+  initialDensityBoundsForMicrostructure,
+  isExtendedTpKinetics,
   isKineticsModelCompatibleWithGas,
   pressureBoundsForKinetics,
   temperatureBoundsForKinetics,
@@ -30,6 +31,7 @@ import {
   type InletControlMode,
   type InletVelocityTemperatureBasis,
   type KineticsModel,
+  type MicrostructureModel,
   type SensorPoint,
   type Simulation,
   type SimulationProgress,
@@ -435,7 +437,7 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
     config.textureDensityModel = parseTextureDensityModel(texModelSel.value);
   }
   config.schedule = readSchedule(element('#process-segments'));
-  if (isHighTempMethaneKinetics(storedConfig.kineticsModel) && !isHighTempMethaneKinetics(config.kineticsModel) && config.zoneTemperatures.length) {
+  if (isExtendedTpKinetics(storedConfig.kineticsModel) && !isExtendedTpKinetics(config.kineticsModel) && config.zoneTemperatures.length) {
     const [minTemp, maxTemp] = temperatureBoundsForKinetics(config.kineticsModel);
     config.zoneTemperatures = config.zoneTemperatures.map(val => Math.min(maxTemp, Math.max(minTemp, val)));
   }
@@ -564,9 +566,27 @@ function syncBoundsForKinetics(form: HTMLFormElement, kineticsModel: KineticsMod
   }
 }
 
+function syncBoundsForMicrostructure(
+  form: HTMLFormElement,
+  microModel: MicrostructureModel,
+  clampToRange = false,
+): void {
+  const [minDens, maxDens] = initialDensityBoundsForMicrostructure(microModel);
+  const densInput = form.elements.namedItem('initialDensity') as HTMLInputElement | null;
+  if (densInput) {
+    densInput.min = String(minDens);
+    densInput.max = String(maxDens);
+    if (clampToRange && Number.isFinite(densInput.valueAsNumber)) {
+      if (densInput.valueAsNumber > maxDens) densInput.value = String(maxDens);
+      else if (densInput.valueAsNumber < minDens) densInput.value = String(minDens);
+    }
+  }
+}
+
 function setForm(config: Config): void {
   const form = element<HTMLFormElement>('#config-form');
   syncBoundsForKinetics(form, config.kineticsModel, false);
+  syncBoundsForMicrostructure(form, config.microstructureModel, false);
   for (const [key, value] of Object.entries(config)) {
     const input = form.elements.namedItem(key) as HTMLInputElement | HTMLSelectElement | null;
     if (!input) continue;
@@ -643,6 +663,7 @@ function updateFieldAvailability(config: Config): void {
   setFieldEnabled(form, 'speciesMaxIterations', isAdaptiveSpecies, true);
   setFieldEnabled(form, 'speciesRelaxation', isAdaptiveSpecies, true);
   syncBoundsForKinetics(form, config.kineticsModel, false);
+  syncBoundsForMicrostructure(form, config.microstructureModel, false);
   const coupledFvm = config.solverEngine === 'python-fvm' && config.couplingMode === 'coupled';
   const coupledFvmBuiltin = coupledFvm && !config.mechanismYaml;
   const microSel = form.elements.namedItem('microstructureModel') as HTMLSelectElement | null;
@@ -1669,6 +1690,7 @@ function onFormChanged(ev?: Event): void {
     const microSel = form.elements.namedItem('microstructureModel') as HTMLSelectElement | null;
     if (microSel && microSel.value !== 'legacy' && !coupledFvm) {
       microSel.value = 'legacy';
+      syncBoundsForMicrostructure(form, 'legacy', true);
     }
     const kineticsSel = form.elements.namedItem('kineticsModel') as HTMLSelectElement | null;
     if (kineticsSel) {
@@ -1683,6 +1705,11 @@ function onFormChanged(ev?: Event): void {
       wallSel.value = 'off';
     }
   }
+  if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'microstructureModel') {
+    const form = element<HTMLFormElement>('#config-form');
+    const nextMicro = parseMicrostructureModel(ev.target.value);
+    syncBoundsForMicrostructure(form, nextMicro, nextMicro !== 'm8-laminate-crack');
+  }
   if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'kineticsModel') {
     const form = element<HTMLFormElement>('#config-form');
     const nextKin = parseKineticsModel(ev.target.value);
@@ -1690,7 +1717,7 @@ function onFormChanged(ev?: Event): void {
       const siteSel = form.elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
       if (siteSel) siteSel.value = 'false';
     }
-    syncBoundsForKinetics(form, nextKin, !isHighTempMethaneKinetics(nextKin));
+    syncBoundsForKinetics(form, nextKin, !isExtendedTpKinetics(nextKin));
   }
   if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'hydrogenSiteSaturation') {
     if (ev.target.value !== 'false') {

@@ -9,7 +9,10 @@ import { zhCN } from '../src/locales/zh-CN.ts';
 import {
   CURRENT_KINETIC_MODEL_VERSION,
   DEFAULT,
+  EXTENDED_TP_KINETICS_MODELS,
   HIGH_T_METHANE_KINETICS_MODELS,
+  PROPANE_KINETICS_MODELS,
+  isExtendedTpKinetics,
   isHighTempMethaneKinetics,
   isKineticsModelCompatibleWithGas,
   pressureBoundsForKinetics,
@@ -30,9 +33,12 @@ import {
   auditSummary,
   blindCatalogSummary,
   blindGapLedgerHtml,
+  blindPresetLabel,
   blindValidationResultsHtml,
   boundaryAuditSummary,
   datasetHasDomainBoundary,
+  datasetIsPilotLargeTube,
+  datasetIsSameLabExtension,
   datasetPrecursorGas,
   fiberOrientationOptions,
   formatBoundaryWarnings,
@@ -42,6 +48,8 @@ import {
   inletVelocityOnModeSwitch,
   isM7KineticsModel,
   isM7MicrostructureModel,
+  isM8KineticsModel,
+  isM8MicrostructureModel,
   isPresetMethaneCompatible,
   isPresetPropaneCompatible,
   kineticsModelOptions,
@@ -3023,11 +3031,724 @@ test('M7 offline refusal guards, hydrateBackendSimulation dualScale & heavy-PAH 
   const results = readFileSync(resolve(root, 'src/ui/results.ts'), 'utf8');
 
   assert.ok(workbench.includes('id="m7-physics-hint"'));
-  assert.ok(main.includes('isHighTempMethaneKinetics('));
+  assert.ok(main.includes('isExtendedTpKinetics(') || main.includes('isHighTempMethaneKinetics('));
   assert.ok(main.includes('sweepBoundsForParameter('));
   assert.ok(main.includes("form.elements.namedItem('microstructureModel')"));
   assert.ok(studies.includes('isM7MicrostructureModel('));
   assert.ok(studies.includes('isM7KineticsModel('));
   assert.ok(studies.includes('dualScale: sim?.diagnostics?.dualScale'));
   assert.ok(results.includes('sweepBoundsForParameter('));
+});
+
+test('M8 option builders, parsers, gas compatibility, strict guards, 1450C/0.25kPa propane bounds, and provenance demotion', () => {
+  assert.equal(parseMicrostructureModel('m8-laminate-crack'), 'm8-laminate-crack');
+  assert.equal(parseKineticsModel('m8-propane-pah'), 'm8-propane-pah');
+  assert.equal(isM8MicrostructureModel('m8-laminate-crack'), true);
+  assert.equal(isM8MicrostructureModel('m7-dual-scale-tow'), false);
+  assert.equal(isM8KineticsModel('m8-propane-pah'), true);
+  assert.equal(isM8KineticsModel('m7-high-t-pah-soot'), false);
+
+  assert.equal(PROPANE_KINETICS_MODELS.has('m8-propane-pah'), true);
+  assert.equal(EXTENDED_TP_KINETICS_MODELS.has('m8-propane-pah'), true);
+  assert.equal(isExtendedTpKinetics('m8-propane-pah'), true);
+  assert.equal(isExtendedTpKinetics('m7-high-t-pah-soot'), true);
+  assert.equal(isExtendedTpKinetics('m6-high-t-soot'), true);
+  assert.equal(isExtendedTpKinetics('m6-propane-pathway'), false);
+  assert.equal(isHighTempMethaneKinetics('m8-propane-pah'), false);
+
+  assert.equal(isKineticsModelCompatibleWithGas('m8-propane-pah', 'propane'), true);
+  assert.equal(isKineticsModelCompatibleWithGas('m8-propane-pah', 'methane'), false);
+  assert.equal(isKineticsModelCompatibleWithGas('m8-propane-pah', 'argon'), false);
+
+  // Extended T/P bounds unlock 800-1450 C and 0.25-100 kPa for m8-propane-pah
+  assert.deepEqual(temperatureBoundsForKinetics('m8-propane-pah'), [800, 1450]);
+  assert.deepEqual(pressureBoundsForKinetics('m8-propane-pah'), [0.25, 100]);
+  assert.deepEqual(sweepBoundsForParameter('temperature', 'm8-propane-pah'), [800, 1450]);
+  assert.deepEqual(sweepBoundsForParameter('pressure', 'm8-propane-pah'), [0.25, 100]);
+
+  const microOptsEn = withLocale('en', () => microstructureModelOptions('m8-laminate-crack'));
+  assert.match(microOptsEn, /value="m8-laminate-crack" selected>m8-laminate-crack .*1st-Carbonized Cloth Laminate Crack.*12–35%/);
+  assert.equal(/[\u4e00-\u9fff]/.test(microOptsEn), false);
+
+  const kinPropaneEn = withLocale('en', () => kineticsModelOptions('m8-propane-pah', { gas: 'propane' }));
+  assert.match(kinPropaneEn, /value="m8-propane-pah" selected>m8-propane-pah .*Propane Heavy-PAH C₁₆H₁₀ \+ CH₄ Bypass \+ Soot/);
+  assert.equal(/[\u4e00-\u9fff]/.test(kinPropaneEn), false);
+
+  // Methane-only CVI-7/1 dropdown omits BOTH m6-propane-pathway AND m8-propane-pah
+  const cviMethaneOpts = withLocale('en', () => kineticsModelOptions('legacy', { methaneOnly: true }));
+  assert.equal(cviMethaneOpts.includes('m6-propane-pathway'), false);
+  assert.equal(cviMethaneOpts.includes('m8-propane-pah'), false);
+  assert.equal(cviMethaneOpts.includes('m7-high-t-pah-soot'), true);
+
+  // Methane gas disables m8-propane-pah option
+  const kinMethaneEn = withLocale('en', () => kineticsModelOptions('legacy', { gas: 'methane' }));
+  assert.match(kinMethaneEn, /<option value="m8-propane-pah"  disabled>/);
+
+  // Valid M8 configs: laminate-crack (CH4 & C3H8), m8-propane-pah at 1450 C / 0.25 kPa + schedule + zoneTemperatures + composition
+  const validM8LaminateCh4 = validateConfig({
+    ...DEFAULT,
+    gas: 'methane',
+    microstructureModel: 'm8-laminate-crack',
+    kineticsModel: 'm3-lh-pathway',
+    kineticScaleSource: 'calibrated',
+    kineticScaleModelVersion: CURRENT_KINETIC_MODEL_VERSION,
+  });
+  assert.equal(validM8LaminateCh4.microstructureModel, 'm8-laminate-crack');
+  assert.equal(validM8LaminateCh4.kineticScaleSource, 'manual');
+
+  const validM8PropaneHighT = validateConfig({
+    ...DEFAULT,
+    gas: 'propane',
+    microstructureModel: 'm8-laminate-crack',
+    kineticsModel: 'm8-propane-pah',
+    wallReactionMode: 'graphite-wall',
+    temperature: 1450,
+    pressure: 0.25,
+    zoneTemperatures: [1420, 1450, 1410],
+    schedule: [
+      { hours: 6, temperature: 1400, pressure: 0.5, flow: 5, ramp: false, flip: false, stripDepthMm: 0 },
+      { hours: 6, temperature: 1450, pressure: 0.25, flow: 5, ramp: true, flip: false, stripDepthMm: 0 },
+    ],
+    kineticScaleSource: 'multi-calibrated',
+  });
+  assert.equal(validM8PropaneHighT.kineticsModel, 'm8-propane-pah');
+  assert.equal(validM8PropaneHighT.temperature, 1450);
+  assert.equal(validM8PropaneHighT.pressure, 0.25);
+  assert.equal(validM8PropaneHighT.kineticScaleSource, 'manual');
+
+  // Strict opt-in guards for m8-laminate-crack (coupled python-fvm only; reject two-scale & OpenFOAM)
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, microstructureModel: 'm8-laminate-crack', couplingMode: 'two-scale', layout: 'stack' }),
+    /m8-laminate-crack|Python FVM/i,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, microstructureModel: 'm8-laminate-crack', solverEngine: 'openfoam-cantera' }),
+    /m8-laminate-crack|Python FVM/i,
+  );
+
+  // Strict opt-in guards for m8-propane-pah (propane only, coupled python-fvm, no YAML, no hydrogenSiteSaturation)
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm8-propane-pah' }),
+    /m8-propane-pah|丙烷|propane/i,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, gas: 'argon', kineticsModel: 'm8-propane-pah' }),
+    /m8-propane-pah|丙烷|propane/i,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm8-propane-pah', couplingMode: 'two-scale', layout: 'stack' }),
+    /m8-propane-pah|Python FVM/i,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm8-propane-pah', solverEngine: 'openfoam-cantera' }),
+    /m8-propane-pah|Python FVM/i,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm8-propane-pah', mechanismYaml: 'species: [C3H8]' }),
+    /m8-propane-pah|YAML/i,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm8-propane-pah', hydrogenSiteSaturation: true }),
+    /甲烷|methane|互斥|exclusive/i,
+  );
+  // Out-of-bounds T/P still rejected even on m8-propane-pah
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm8-propane-pah', temperature: 1460 }),
+    /temperature/,
+  );
+  assert.throws(
+    () => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm8-propane-pah', pressure: 0.2 }),
+    /pressure/,
+  );
+
+  const sweepHtml = withLocale('en', () => sweepPanel(
+    null,
+    { parameter: 'temperature', minValue: 950, maxValue: 1400, steps: 5, running: false },
+    'm8-propane-pah',
+  ));
+  assert.match(sweepHtml, /id="sweep-min"[^>]*min="800" max="1450"/);
+  assert.match(sweepHtml, /id="sweep-max"[^>]*min="800" max="1450"/);
+});
+
+test('M8 validationTable trial banners (zero CVI-7/1), transferTable M8 header, methane species label, and WINDOW_M8_* codes in en (0 CJK) and zh-CN', () => {
+  assert.equal(withLocale('en', () => speciesMetricLabel('methane')), 'Methane CH₄');
+  assert.equal(withLocale('zh-CN', () => speciesMetricLabel('methane')), '甲烷 CH₄');
+
+  const steps: SpeciesConvergenceStep[] = [
+    {
+      stepIndex: 0,
+      timeHours: 10,
+      mode: 'adaptive',
+      iterations: 14,
+      converged: true,
+      stopReason: 'converged',
+      worstSpecies: 'methane',
+      worstMetric: 'methane',
+      updateNorm: 3.1e-4,
+      speciesUpdateNorm: 3.1e-4,
+      depositionChange: 8.5e-5,
+      depositionIntegralChange: 4.1e-5,
+      linearResidualMax: 1e-11,
+      instantaneousCarbonImbalancePct: 1.8e-10,
+    },
+  ];
+  const stepTableEn = withLocale('en', () => speciesConvergenceStepTable(steps));
+  assert.match(stepTableEn, /Methane CH₄/);
+  assert.equal(/[\u4e00-\u9fff]/.test(stepTableEn), false);
+  const stepTableZh = withLocale('zh-CN', () => speciesConvergenceStepTable(steps));
+  assert.match(stepTableZh, /甲烷 CH₄/);
+
+  const m8WindowCodes = [
+    'WINDOW_M8_PROPANE_PAH',
+    'WINDOW_M8_LAMINATE_CRACK',
+    'WINDOW_M8_LAMINATE_HIGH_POROSITY_OOW',
+  ];
+  const winEn = withLocale('en', () => formatValidationIssues({
+    quantitativeStatus: 'uncalibrated-nominal-model',
+    kineticScale: 1,
+    accuracyStatement: '',
+    windowIssueCodes: m8WindowCodes,
+    windowIssueEntries: m8WindowCodes.map(code => ({ code })),
+    requiredForPaperReproduction: [],
+  }));
+  assert.equal(winEn.length, 3);
+  for (const msg of winEn) {
+    assert.equal(/[\u4e00-\u9fff]/.test(msg), false, `EN M8 window issue must have 0 CJK: ${msg}`);
+  }
+  assert.match(winEn[0], /m8-propane-pah.*800–1450 °C/);
+  assert.match(winEn[1], /m8-laminate-crack.*11\.46 µm/);
+  assert.match(winEn[2], /ε₀ > 45%.*m8-laminate-crack/);
+
+  const winZh = withLocale('zh-CN', () => formatValidationIssues({
+    quantitativeStatus: 'uncalibrated-nominal-model',
+    kineticScale: 1,
+    accuracyStatement: '',
+    windowIssueCodes: m8WindowCodes,
+    windowIssueEntries: m8WindowCodes.map(code => ({ code })),
+    requiredForPaperReproduction: [],
+  }));
+  assert.match(winZh[0], /m8-propane-pah/);
+  assert.match(winZh[1], /m8-laminate-crack/);
+  assert.match(winZh[2], /ε₀ > 45%/);
+
+  // validationTable excludes M8 trials from CVI-7/1 fixed pass badges
+  const baseCatalog: Matrix = {
+    quantitativeCases: [],
+    li2008Source: { paper: 'Li 2008', doi: '10.1016/j.compscitech.2007.07.007', knownGap: 'Proxy' },
+  };
+  const metric = { value: 9.1, limit: 15, stretch: 10, passed: true };
+  const devMetrics = {
+    meanGainPct: metric,
+    worstEndpointPct: metric,
+    worstRadialRMSE: { value: 0.25, limit: 0.35, stretch: 0.25, passed: true },
+    worstCarbonPct: { value: 0.01, limit: 1.0, stretch: 0.5, passed: true },
+  };
+  const m8Run: Matrix = {
+    ...baseCatalog,
+    microstructureModel: 'm8-laminate-crack',
+    kineticsModel: 'm8-propane-pah',
+    scorecard: { protocol: 'CVI-7/1', metrics: devMetrics },
+    developmentMetrics: devMetrics,
+    li2008Transfer: {
+      source: baseCatalog.li2008Source!,
+      macroSteps: 4,
+      boundary: 'sealed-2mm',
+      microstructureModel: 'm8-laminate-crack',
+      kineticsModel: 'm8-propane-pah',
+      cases: [],
+    },
+  };
+  const valEn = withLocale('en', () => validationTable(baseCatalog, m8Run, 'standard'));
+  assert.equal(/[\u4e00-\u9fff]/.test(valEn), false);
+  assert.equal(valEn.includes('CVI-7/1 · Standard Grid'), false, 'M8 trial must never emit fixed CVI-7/1 header');
+  assert.match(valEn, /M8 Micro\(m8-laminate-crack\) \+ M8 Kinetics\(m8-propane-pah\) Trial/);
+  assert.match(valEn, /M8 pre-carbonized cloth laminate crack microstructure trial/);
+  assert.match(valEn, /M8 propane heavy-PAH \+ CH₄ bypass \+ soot kinetics trial/);
+  assert.match(valEn, /M8 trial setup: M8 laminate crack/);
+
+  const valZh = withLocale('zh-CN', () => validationTable(baseCatalog, m8Run, 'standard'));
+  assert.equal(valZh.includes('CVI-7/1 · 标准网格'), false);
+  assert.match(valZh, /M8 微结构\(m8-laminate-crack\) \+ M8 动力学\(m8-propane-pah\)试算/);
+  assert.match(valZh, /M8 试算配置：M8 层压裂纹/);
+});
+
+test('M8 diagnostics outletCh4MolPct, maxHydrogenImbalancePct, outletPahPpm, soot & wall render in auditSummary, report.ts, and ProductionPanels', async () => {
+  const audit = {
+    carbonLimitPct: 1,
+    carbonImbalancePct: 1.2e-10,
+    maxInstantaneousCarbonImbalancePct: 1.8e-10,
+    carbonImbalanceG: 1.1e-12,
+    maxFlowImbalancePct: 0.004,
+    solidInventoryDefectG: 5.33e-15,
+    maxAbsEnergyEquationDefectW: null,
+    sootCarbonLossPct: 47.59,
+    sootYieldPct: 55.1,
+    sootFluxMolS: 0.0014,
+    sootAerosolG: 0.92,
+    peakSootAreaMInv: 18.2,
+    wallDepositionPct: 2.44,
+    wallFluxMolS: 0.00012,
+    wallDepositedG: 0.084,
+    outletCh4MolPct: 19.4,
+    ch4CarbonFluxMolS: 4.12e-5,
+    outletPahPpm: 46.42,
+    peakPahMolM3: 2.15e-4,
+    pahFluxMolS: 3.4e-7,
+    pahCarbonFluxMolS: 5.44e-6,
+    maxHydrogenImbalancePct: 1.12e-8,
+  };
+
+  const auditEn = withLocale('en', () => auditSummary(audit, {
+    m6Active: true,
+    m8PropaneActive: true,
+    wallActive: true,
+  }));
+  assert.equal(/[\u4e00-\u9fff]/.test(auditEn), false);
+  assert.match(auditEn, /Outlet CH₄ Bypass \(%\)[\s\S]*19\.40%/);
+  assert.match(auditEn, /Outlet Heavy PAH \(C₁₆H₁₀\)[\s\S]*46\.42 ppm/);
+  assert.match(auditEn, /Max Hydrogen Imbalance[\s\S]*1\.12e-8%/);
+  assert.match(auditEn, /Soot Aerosol Carbon Loss[\s\S]*47\.59%/);
+  assert.match(auditEn, /Hot Wall Carbon Deposition[\s\S]*2\.44%/);
+
+  const auditZh = withLocale('zh-CN', () => auditSummary(audit, {
+    m6Active: true,
+    m8PropaneActive: true,
+    wallActive: true,
+  }));
+  assert.match(auditZh, /出口 CH₄ 旁路 \(%\)[\s\S]*19\.40%/);
+  assert.match(auditZh, /出口重质芳烃 \(C₁₆H₁₀\)[\s\S]*46\.42 ppm/);
+  assert.match(auditZh, /最大氢守恒偏差[\s\S]*1\.12e-8%/);
+
+  const sim = simulate(validateConfig({
+    ...DEFAULT,
+    gas: 'propane',
+    microstructureModel: 'm8-laminate-crack',
+    kineticsModel: 'm8-propane-pah',
+    wallReactionMode: 'graphite-wall',
+    temperature: 1300,
+    pressure: 2.67,
+    hours: 10,
+  }));
+  sim.sootRisk = {
+    riskIndex: 0.91,
+    level: 'high',
+    peakLocationMm: [0, 80, 0],
+    recommendation: 'High soot risk',
+    sootCarbonLossPct: 47.59,
+    sootYieldPct: 55.1,
+    peakSootAreaMInv: 18.2,
+    wallDepositionPct: 2.44,
+    outletCh4MolPct: 19.4,
+    ch4CarbonFluxMolS: 4.12e-5,
+    outletPahPpm: 46.42,
+    peakPahMolM3: 2.15e-4,
+    pahFluxMolS: 3.4e-7,
+    pahCarbonFluxMolS: 5.44e-6,
+  };
+  sim.diagnostics = {
+    pressureDropPa: 0.16,
+    massImbalancePct: 0.004,
+    reynolds: 2.8,
+    carbonEfficiencyPct: 18.4,
+    meanThiele: 0.88,
+    maxThiele: 1.45,
+    crustingRatio: 1.21,
+    feltMeanTempC: 1300,
+    feltDeltaTempC: 7,
+    thermalPowerKw: 4.2,
+    emPowerKw: 0,
+    ecviVoltageV: 0,
+    ecviResistanceOhm: 0,
+    emApplicable: false,
+    finalMeanDensity: 1.456,
+    finalUniformity: 88,
+    finalGainG: 14.2,
+    finalPorosityPct: 16,
+    converged: true,
+    numericalAudit: audit,
+    sootCarbonLossPct: 47.59,
+    sootYieldPct: 55.1,
+    wallDepositionPct: 2.44,
+    outletCh4MolPct: 19.4,
+    ch4CarbonFluxMolS: 4.12e-5,
+    outletPahPpm: 46.42,
+    peakPahMolM3: 2.15e-4,
+    maxHydrogenImbalancePct: 1.12e-8,
+  };
+
+  const reportEn = withLocale('en', () => generateEngineeringReportHtml(sim, 0));
+  assert.equal(/[\u4e00-\u9fff]/.test(reportEn), false);
+  assert.match(reportEn, /M8 cloth-laminate crack microstructure trial/);
+  assert.match(reportEn, /M8 propane heavy-PAH \+ CH₄ bypass kinetics trial/);
+  assert.match(reportEn, /Outlet CH₄ Bypass \(%\)[\s\S]*19\.40% · H imbal\. 1\.12e-8%/);
+  assert.match(reportEn, /Outlet Heavy PAH \(C₁₆H₁₀\)[\s\S]*46\.42 ppm/);
+
+  const reportZh = withLocale('zh-CN', () => generateEngineeringReportHtml(sim, 0));
+  assert.match(reportZh, /M8 一次炭化碳布层压裂纹微结构试算/);
+  assert.match(reportZh, /M8 丙烷重质芳烃与 CH₄ 旁路动力学试算/);
+  assert.match(reportZh, /出口 CH₄ 旁路 \(%\)[\s\S]*19\.40% · H 偏差 1\.12e-8%/);
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker {}',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { ProductionPanels } = await import('../src/ui/production-panels.ts');
+    const prodPanel = new ProductionPanels();
+    const prodEn = withLocale('en', () => prodPanel.renderMarkup(sim));
+    assert.equal(/[\u4e00-\u9fff]/.test(prodEn), false);
+    assert.match(prodEn, /Outlet CH₄ 19\.40%/);
+    assert.match(prodEn, /Outlet PAH 46\.42 ppm/);
+    assert.match(prodEn, /H imbal\. 1\.12e-8%/);
+
+    const prodZh = withLocale('zh-CN', () => prodPanel.renderMarkup(sim));
+    assert.match(prodZh, /出口 CH₄ 19\.40%/);
+    assert.match(prodZh, /出口重质 PAH 46\.42 ppm/);
+    assert.match(prodZh, /氢守恒偏差 1\.12e-8%/);
+  } finally {
+    hooks.deregister();
+  }
+});
+
+test('M8 8-dataset / 17-preset blind UI renders burgio2014 & sohda1998, 5 M8 presets, symmetric skips, pilot-met ledger, and zero score-cell/Pass', () => {
+  const m8Presets = [
+    { id: 'm8-propane-pah', label: '', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm8-propane-pah' as const, supportedGases: ['propane' as const] },
+    { id: 'm8-dual-scale-propane-pah', label: '', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm8-propane-pah' as const, supportedGases: ['propane' as const] },
+    { id: 'm8-dual-scale-propane-pah-wall', label: '', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm8-propane-pah' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['propane' as const] },
+    { id: 'm8-laminate-methane', label: '', microstructureModel: 'm8-laminate-crack' as const, kineticsModel: 'm3-lh-pathway' as const, supportedGases: ['methane' as const] },
+    { id: 'm8-laminate-propane-pah', label: '', microstructureModel: 'm8-laminate-crack' as const, kineticsModel: 'm8-propane-pah' as const, supportedGases: ['propane' as const] },
+  ];
+  for (const p of m8Presets) {
+    const labelEn = withLocale('en', () => blindPresetLabel(p));
+    assert.equal(/[\u4e00-\u9fff]/.test(labelEn), false, `EN preset label ${p.id} must have 0 CJK`);
+    assert.ok(labelEn.length > p.id.length);
+    const labelZh = withLocale('zh-CN', () => blindPresetLabel(p));
+    assert.ok(labelZh.includes('M8'));
+  }
+  assert.equal(isPresetPropaneCompatible({ kineticsModel: 'm8-propane-pah' }), true);
+  assert.equal(isPresetMethaneCompatible({ kineticsModel: 'm8-propane-pah' }), false);
+
+  const m8CatalogDatasets: BlindCatalogDataset[] = [
+    {
+      sourceId: 'burgio2014-enea-pilot-methane',
+      citation: 'Burgio et al., Frattura ed Integrita Strutturale 30 (2014) 68–74',
+      doi: '10.3221/IGF-ESIS.30.10',
+      lab: 'ENEA Faenza & Univ. Bologna (Italy)',
+      labLineage: 'independent-lab',
+      furnace: 'Vertical graphite hot-wall tube ID=300 mm, H=700 mm',
+      precursorGas: 'methane',
+      gasBasis: '25% CH4 / 75% H2, 3.20 SLM, 1.80 kPa',
+      digitizedFlag: false,
+      caseCount: 3,
+      spatialReadingCount: 6,
+      split: 'blind',
+    },
+    {
+      sourceId: 'sohda1998-tanso-part2-gap-flow',
+      citation: 'Sohda & Diefendorf, TANSO 1998, No. 182, pp. 109–114',
+      doi: '10.7209/tanso.1998.109',
+      lab: 'Nippon Oil / Clemson',
+      labLineage: 'same-lab-extension',
+      furnace: '1300 C annular tube (9 mm vs 15 mm gap)',
+      precursorGas: 'methane',
+      digitizedFlag: true,
+      caseCount: 7,
+      spatialReadingCount: 7,
+      split: 'blind',
+    },
+  ];
+  assert.equal(datasetIsPilotLargeTube(m8CatalogDatasets[0]), true);
+  assert.equal(datasetIsSameLabExtension(m8CatalogDatasets[0]), false);
+  assert.equal(datasetIsSameLabExtension(m8CatalogDatasets[1]), true);
+
+  const catalogEn = withLocale('en', () => blindCatalogSummary(m8CatalogDatasets, 'loaded'));
+  assert.equal(/[\u4e00-\u9fff]/.test(catalogEn), false);
+  assert.match(catalogEn, /Pilot ID=300 mm/);
+  assert.match(catalogEn, /same-lab-extension/);
+  assert.match(catalogEn, /Ref \[10\][\s\S]*He-pycnometer skeletal density/);
+  assert.doesNotMatch(catalogEn, /score-cell|\bPass\b|达标/);
+
+  const catalogZh = withLocale('zh-CN', () => blindCatalogSummary(m8CatalogDatasets, 'loaded'));
+  assert.match(catalogZh, /中试 ID=300 mm/);
+  assert.match(catalogZh, /同课题组扩展/);
+  assert.match(catalogZh, /文献 \[10\][\s\S]*骨架密度/);
+  assert.doesNotMatch(catalogZh, /score-cell|\bPass\b|达标/);
+
+  const ledgerHtmlEn = withLocale('en', () => blindGapLedgerHtml({
+    cumulativeCases: 55,
+    independentLabCases: 38,
+    fibrousIndependentCases: 36,
+    cumulativeSpatialReadings: 138,
+    fibrousSpatialReadings: 86,
+    propaneCases: 15,
+    targets: [
+      { id: 'large_tube_experimental', required: 3, achieved: 3, status: 'pilot-met', detail: 'ENEA ID=300 mm with Ref [10] caveat' },
+      { id: 'multilayer_furnace', required: 3, achieved: 0, status: 'open', detail: 'Open gap' },
+      { id: 'industrial_blind', required: 10, achieved: 0, status: 'open', detail: 'Open gap' },
+    ],
+  }));
+  assert.equal(/[\u4e00-\u9fff]/.test(ledgerHtmlEn), false);
+  assert.match(ledgerHtmlEn, /55\/30 cases/);
+  assert.match(ledgerHtmlEn, /138\/100 spatial/);
+  assert.match(ledgerHtmlEn, /large_tube_experimental: 3\/3 · Pilot-met \(caveat\)/);
+  assert.match(ledgerHtmlEn, /industrial_blind: 0\/10 · Open/);
+  assert.doesNotMatch(ledgerHtmlEn, /score-cell|\bPass\b|达标/);
+
+  const ledgerHtmlZh = withLocale('zh-CN', () => blindGapLedgerHtml({
+    cumulativeCases: 55,
+    independentLabCases: 38,
+    fibrousIndependentCases: 36,
+    cumulativeSpatialReadings: 138,
+    fibrousSpatialReadings: 86,
+    propaneCases: 15,
+    targets: [
+      { id: 'large_tube_experimental', required: 3, achieved: 3, status: 'pilot-met', detail: 'ENEA ID=300 mm' },
+    ],
+  }));
+  assert.match(ledgerHtmlZh, /large_tube_experimental: 3\/3 · 中试已达成（附注）/);
+  assert.doesNotMatch(ledgerHtmlZh, /score-cell|\bPass\b|达标/);
+
+  const m8BlindRun = {
+    protocol: 'Phase-M8-Independent-Blind-Validation-Frozen-Models',
+    split: 'blind',
+    scored: false,
+    scorecard: null as null,
+    frozenParameters: true,
+    zeroFitting: true,
+    gridResolution: 'standard',
+    elapsedSec: 18.2,
+    results: {
+      'burgio2014-enea-pilot-methane': {
+        sourceId: 'burgio2014-enea-pilot-methane',
+        split: 'blind',
+        metadata: m8CatalogDatasets[0],
+        presets: [
+          {
+            modelPreset: 'm3-lh-pathway',
+            allRatesRmseUmH: 0.241,
+            allRatesMapePct: 82.4,
+            outerOverInnerRatio: 1.28,
+            failedSteps: 0,
+            elapsedSec: 2.1,
+            cases: [
+              { caseId: 'CVI3', T_C: 1300, hours: 50, expInnerUmH: 0.02, expOuterUmH: 0.70, expOuterOverInner: 35.0, predInnerUmH: 0.104, predOuterUmH: 0.133, predOuterOverInner: 1.28, failedSteps: 0, carbonImbalancePct: 0.0001 },
+            ],
+          },
+          {
+            modelPreset: 'm8-dual-scale-propane-pah-wall',
+            skipped: true,
+            skipCode: 'PRESET_PROPANE_ONLY',
+          },
+        ],
+      },
+      'sohda1998-tanso-part2-gap-flow': {
+        sourceId: 'sohda1998-tanso-part2-gap-flow',
+        split: 'blind',
+        metadata: m8CatalogDatasets[1],
+        presets: [
+          {
+            modelPreset: 'm7-high-t-pah-soot-wall',
+            gap9mmPeakUmH: 4.73,
+            gap15mmPeakUmH: 3.43,
+            gapRatio15Over9: 0.73,
+            turnoverCaptured: false,
+            failedSteps: 0,
+            elapsedSec: 3.5,
+            cases: [
+              { caseId: 'G15-10Torr', gapMm: 15, pTorr: 10, flowSccm: 450, expRateUmH: 7.25, predRateUmH: 0.67, sootCarbonLossPct: 7.3, failedSteps: 0, carbonImbalancePct: 0.0001 },
+            ],
+          },
+          {
+            modelPreset: 'm8-propane-pah',
+            skipped: true,
+            skipCode: 'PRESET_PROPANE_ONLY',
+          },
+        ],
+      },
+      'park1994-krict-propane': {
+        sourceId: 'park1994-krict-propane',
+        split: 'blind',
+        presets: [
+          {
+            modelPreset: 'm8-laminate-propane-pah',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'rhoRmse', label: 'All-8 ρ RMSE', value: 0.1435, unit: 'g/cm³' },
+                { key: 'dSc64Rmse', label: '64-Slice Δρ RMSE', value: 0.073, unit: 'g/cm³' },
+                { key: 'maxCh4Pct', label: 'Max Outlet CH₄', value: 24.11, unit: '%' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 1e-10,
+              elapsedSec: 4.1,
+            },
+          },
+          {
+            modelPreset: 'm8-laminate-methane',
+            skipped: true,
+            skipCode: 'PRESET_METHANE_ONLY',
+          },
+        ],
+      },
+    },
+  };
+
+  const blindEn = withLocale('en', () => blindValidationResultsHtml(m8BlindRun, m8CatalogDatasets));
+  assert.equal(/[\u4e00-\u9fff]/.test(blindEn), false, 'EN M8 blind results must have 0 CJK');
+  assert.doesNotMatch(blindEn, /score-cell|\bPass\b|达标/);
+  assert.match(blindEn, /burgio2014-enea-pilot-methane[\s\S]*Pilot ID=300 mm/);
+  assert.match(blindEn, /0\.241[\s\S]*82\.4[\s\S]*1\.28×/);
+  assert.match(blindEn, /CVI3[\s\S]*0\.02 \/ 0\.70 µm\/h \(35\.00×\)/);
+  assert.match(blindEn, /Ref \[10\][\s\S]*He-pycnometer skeletal density/);
+  assert.match(blindEn, /sohda1998-tanso-part2-gap-flow[\s\S]*same-lab-extension/);
+  assert.match(blindEn, /4\.73[\s\S]*3\.43[\s\S]*0\.73×[\s\S]*Missed/);
+  assert.match(blindEn, /G15-10Torr[\s\S]*15 mm · 10 Torr · 450 sccm/);
+  assert.match(blindEn, /m8-dual-scale-propane-pah-wall[\s\S]*Skipped — Propane-only M8 heavy-PAH preset \(methane dataset\)/);
+  assert.match(blindEn, /m8-laminate-methane[\s\S]*Skipped — Methane-only M8 laminate preset \(propane dataset\)/);
+
+  const blindZh = withLocale('zh-CN', () => blindValidationResultsHtml(m8BlindRun, m8CatalogDatasets));
+  assert.doesNotMatch(blindZh, /score-cell|\bPass\b|达标/);
+  assert.match(blindZh, /已跳过 — M8 重质芳烃丙烷预设仅支持丙烷（甲烷数据集）/);
+  assert.match(blindZh, /已跳过 — M8 层压甲烷预设仅支持甲烷（丙烷数据集）/);
+  assert.match(blindZh, /同课题组扩展/);
+  assert.match(blindZh, /中试 ID=300 mm/);
+});
+
+test('M8 offline refusal guards, hydrateBackendSimulation additive M8 diagnostics passthrough, and UI/CSS wiring', async () => {
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker { postMessage(msg) { this.onmessage?.({ data: { id: msg.id, error: "MOCK_WORKER_REACHED" } }); } }',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const client = await import('../src/simulation-client.ts');
+    const m8Cases = [
+      validateConfig({ ...DEFAULT, microstructureModel: 'm8-laminate-crack' }),
+      validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm8-propane-pah', temperature: 1400, pressure: 0.5 }),
+      validateConfig({ ...DEFAULT, gas: 'propane', microstructureModel: 'm8-laminate-crack', kineticsModel: 'm8-propane-pah' }),
+      validateConfig({ ...DEFAULT, gas: 'propane', microstructureModel: 'm7-dual-scale-tow', kineticsModel: 'm8-propane-pah' }),
+    ];
+    for (const cfg of m8Cases) {
+      setLocale('en');
+      await assert.rejects(() => client.calculateWorker(cfg), err => {
+        assert.ok(err instanceof Error);
+        assert.equal(/[\u4e00-\u9fff]/.test(err.message), false);
+        return /M8.*Python FVM/i.test(err.message);
+      });
+      await assert.rejects(() => client.calculate(cfg), /M8.*Python FVM/i);
+
+      setLocale('zh-CN');
+      await assert.rejects(() => client.calculateWorker(cfg), /M8 可选物理试算选项.*Python FVM/);
+      await assert.rejects(() => client.calculate(cfg), /M8 可选物理试算选项.*Python FVM/);
+    }
+
+    const hydrated = client.hydrateBackendSimulation({
+      config: m8Cases[2],
+      cells: [],
+      frames: [],
+      volume: 10,
+      initialMass: 2,
+      diagnostics: {
+        pressureDropPa: 0.14,
+        massImbalancePct: 0.002,
+        reynolds: 2.1,
+        carbonEfficiencyPct: 17.5,
+        meanThiele: 0.81,
+        maxThiele: 1.32,
+        crustingRatio: 1.19,
+        feltMeanTempC: 1300,
+        feltDeltaTempC: 6,
+        thermalPowerKw: 3.9,
+        emPowerKw: 0,
+        ecviVoltageV: 0,
+        ecviResistanceOhm: 0,
+        emApplicable: false,
+        finalMeanDensity: 1.45,
+        finalUniformity: 89,
+        finalGainG: 12,
+        finalPorosityPct: 16,
+        outletCh4MolPct: 19.4,
+        ch4CarbonFluxMolS: 4.12e-5,
+        maxHydrogenImbalancePct: 1.12e-8,
+        outletPahPpm: 46.42,
+        peakPahMolM3: 2.15e-4,
+        pahCarbonFluxMolS: 5.44e-6,
+        sootCarbonLossPct: 47.59,
+        wallDepositionPct: 2.44,
+        kineticsProvenance: { modelId: 'm8-propane-pah', zeroFitting: true },
+        microstructureProvenance: { modelId: 'm8-laminate-crack', H_c0_m: 11.46e-6 },
+        numericalAudit: {
+          carbonImbalancePct: 1.2e-10,
+          carbonImbalanceG: 1e-12,
+          maxFlowImbalancePct: 0.002,
+          solidInventoryDefectG: 5.33e-15,
+          maxAbsEnergyEquationDefectW: null,
+          outletCh4MolPct: 19.4,
+          ch4CarbonFluxMolS: 4.12e-5,
+          maxHydrogenImbalancePct: 1.12e-8,
+          outletPahPpm: 46.42,
+          peakPahMolM3: 2.15e-4,
+          pahCarbonFluxMolS: 5.44e-6,
+          sootCarbonLossPct: 47.59,
+          wallDepositionPct: 2.44,
+        },
+      },
+      provenance: {
+        parameterHash: 'm8hash',
+        hashFormat: 'sha256',
+        solverVersion: '2.0.0',
+        gridResolution: 'standard',
+        kineticScaleSource: 'nominal',
+        kineticScaleModelVersion: 'legacy',
+        microstructureModel: 'm8-laminate-crack',
+        kineticsModel: 'm8-propane-pah',
+        kineticsProvenance: { modelId: 'm8-propane-pah' },
+        microstructureProvenance: { modelId: 'm8-laminate-crack' },
+      },
+    });
+    assert.equal(hydrated.diagnostics?.outletCh4MolPct, 19.4);
+    assert.equal(hydrated.diagnostics?.ch4CarbonFluxMolS, 4.12e-5);
+    assert.equal(hydrated.diagnostics?.maxHydrogenImbalancePct, 1.12e-8);
+    assert.equal(hydrated.diagnostics?.outletPahPpm, 46.42);
+    assert.equal(hydrated.diagnostics?.peakPahMolM3, 2.15e-4);
+    assert.equal(hydrated.diagnostics?.pahCarbonFluxMolS, 5.44e-6);
+    assert.equal(hydrated.diagnostics?.sootCarbonLossPct, 47.59);
+    assert.equal(hydrated.diagnostics?.wallDepositionPct, 2.44);
+    assert.deepEqual(hydrated.diagnostics?.kineticsProvenance, { modelId: 'm8-propane-pah', zeroFitting: true });
+    assert.deepEqual(hydrated.diagnostics?.microstructureProvenance, { modelId: 'm8-laminate-crack', H_c0_m: 11.46e-6 });
+    assert.equal(hydrated.provenance?.microstructureModel, 'm8-laminate-crack');
+    assert.equal(hydrated.provenance?.kineticsModel, 'm8-propane-pah');
+  } finally {
+    setLocale('zh-CN');
+    hooks.deregister();
+  }
+
+  const root = resolve(import.meta.dirname, '..');
+  const workbench = readFileSync(resolve(root, 'src/workbench.ts'), 'utf8');
+  const main = readFileSync(resolve(root, 'src/main.ts'), 'utf8');
+  const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
+  const css = readFileSync(resolve(root, 'src/ui/studies.css'), 'utf8');
+
+  assert.ok(workbench.includes('id="m8-physics-hint"'));
+  assert.ok(main.includes('isExtendedTpKinetics('));
+  assert.ok(studies.includes('isM8MicrostructureModel('));
+  assert.ok(studies.includes('isM8KineticsModel('));
+  assert.ok(studies.includes('datasetIsSameLabExtension('));
+  assert.ok(studies.includes('datasetIsPilotLargeTube('));
+  assert.ok(css.includes('.blind-lineage-pill'));
+  assert.ok(css.includes('.blind-pilot-pill'));
+  assert.ok(css.includes('.blind-caveat-note'));
+  assert.ok(css.includes('white-space: nowrap'));
 });
