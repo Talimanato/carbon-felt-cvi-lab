@@ -231,6 +231,56 @@ export class ProductionPanels {
         sealedPct: (ds.closedMicroFraction * 100).toFixed(1),
       }))}</p>`
       : '';
+    const fmtSci = (v: number) => (v === 0 ? '0' : (Math.abs(v) >= 1e4 || Math.abs(v) < 1e-3 ? v.toExponential(2) : v.toPrecision(3)));
+    const buoy = sim?.diagnostics?.buoyancy;
+    const buoyancyBadge = buoy
+      ? `<p class="field-hint prod-buoyancy-quant${buoy.converged ? '' : ' audit-warn'}">${escapeHtml(t('prod.buoyancySummary', {
+        mode: buoy.mode,
+        gr: fmtSci(buoy.grashofNumber),
+        ri: fmtSci(buoy.richardsonNumber),
+        ra: fmtSci(buoy.rayleighNumber),
+        recirc: buoy.recirculationFractionPct.toFixed(1),
+        dT: buoy.thermalStratificationC.toFixed(1),
+        status: buoy.converged ? t('prod.buoyancyConvOk') : t('prod.buoyancyConvUnsteady'),
+      }))}</p>`
+      : '';
+    const awp = sim?.diagnostics?.axialWallProfile;
+    const axialWallBadge = awp
+      ? `<p class="field-hint prod-axial-wall-quant">${escapeHtml(t('prod.axialWallSummary', {
+        mode: awp.mode,
+        tMin: awp.wallTempMinC.toFixed(1),
+        tMax: awp.wallTempMaxC.toFixed(1),
+        tIn: awp.inletGasTempC.toFixed(1),
+      }))}</p>`
+      : '';
+    const oc = sim?.diagnostics?.overcoat;
+    const ocDepPct = oc?.overcoatDepositionPct ?? sim?.diagnostics?.overcoatDepositionPct ?? sim?.diagnostics?.numericalAudit?.overcoatDepositionPct;
+    const ocMassG = oc?.overcoatMassG ?? sim?.diagnostics?.overcoatMassG ?? sim?.diagnostics?.numericalAudit?.overcoatMassG;
+    const ocMeanUm = oc?.meanThicknessUm ?? sim?.diagnostics?.meanOvercoatThicknessUm ?? sim?.diagnostics?.numericalAudit?.meanOvercoatThicknessUm;
+    const ocMaxUm = oc?.maxThicknessUm ?? sim?.diagnostics?.maxOvercoatThicknessUm ?? sim?.diagnostics?.numericalAudit?.maxOvercoatThicknessUm;
+    const ocBotUm = oc?.bottomThicknessUm ?? sim?.diagnostics?.numericalAudit?.bottomOvercoatThicknessUm;
+    const ocTopUm = oc?.topThicknessUm ?? sim?.diagnostics?.numericalAudit?.topOvercoatThicknessUm;
+    const ocSideUm = oc?.sideThicknessUm ?? sim?.diagnostics?.numericalAudit?.sideOvercoatThicknessUm;
+    const ocSealedPct = oc?.sealedExternalAreaFractionPct ?? sim?.diagnostics?.numericalAudit?.sealedExternalAreaFractionPct;
+    const showOvercoatBadge = Boolean(
+      oc
+      || sim?.config.overcoatModel === 'external-crust'
+      || (ocDepPct != null && Number.isFinite(ocDepPct) && ocDepPct > 0)
+      || (ocMeanUm != null && Number.isFinite(ocMeanUm) && ocMeanUm > 0),
+    );
+    const fmtUm = (v?: number | null) => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(2));
+    const overcoatBadge = showOvercoatBadge
+      ? `<p class="field-hint prod-overcoat-quant">${escapeHtml(t('prod.overcoatSummary', {
+        mean: fmtUm(ocMeanUm),
+        max: fmtUm(ocMaxUm),
+        bot: fmtUm(ocBotUm),
+        top: fmtUm(ocTopUm),
+        side: fmtUm(ocSideUm),
+        sealed: ocSealedPct != null && Number.isFinite(ocSealedPct) ? ocSealedPct.toFixed(1) : '—',
+        pct: ocDepPct != null && Number.isFinite(ocDepPct) ? ocDepPct.toFixed(2) : '—',
+        mass: ocMassG != null && Number.isFinite(ocMassG) ? ocMassG.toPrecision(3) : '0',
+      }))}</p>`
+      : '';
     const vtuBtn = sim?.artifactId
       ? `<a class="text-button" href="/api/artifacts/${encodeURIComponent(sim.artifactId)}/vtu" download>${escapeHtml(t('prod.vtuDownload'))}</a>`
       : '';
@@ -248,6 +298,9 @@ export class ProductionPanels {
     return `
       ${sootBadge}
       ${dualScaleBadge}
+      ${buoyancyBadge}
+      ${axialWallBadge}
+      ${overcoatBadge}
       ${vtuBtn ? `<div class="study-actions">${vtuBtn}</div>` : ''}
       <details class="prod-panel">
         <summary>${escapeHtml(t('prod.opt.summary'))}</summary>

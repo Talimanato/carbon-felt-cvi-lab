@@ -1,6 +1,8 @@
 import {
   PROPANE_KINETICS_MODELS,
   isKineticsModelCompatibleWithGas,
+  type AxialWallProfileDiagnostics,
+  type AxialWallProfileMode,
   type BlindCatalogDataset,
   type BlindCatalogResponse,
   type BlindDisplayCase,
@@ -11,6 +13,8 @@ import {
   type BlindDatasetRunResult,
   type BlindValidationRunResponse,
   type BoundaryAudit,
+  type BuoyancyDiagnostics,
+  type BuoyancyMode,
   type DualScaleDiagnostics,
   type FiberOrientation,
   type Gas,
@@ -20,6 +24,8 @@ import {
   type KineticsModel,
   type MicrostructureModel,
   type NumericalAudit,
+  type OvercoatDiagnostics,
+  type OvercoatModel,
   type Simulation,
   type SiteSaturation,
   type SpeciesConvergenceMode,
@@ -202,6 +208,25 @@ export const SUBSTEP_CONSERVATION_MODE_LABELS: Record<SubstepConservationMode, s
 export const TEXTURE_DENSITY_MODEL_LABELS: Record<TextureDensityModel, string> = {
   get legacy() { return t('acceptance.textureModel.legacy'); },
   get 'zhang2002-h2-ch4'() { return t('acceptance.textureModel.zhang2002-h2-ch4'); },
+};
+
+export const BUOYANCY_MODE_LABELS: Record<BuoyancyMode, string> = {
+  get legacy() { return t('acceptance.buoyancyMode.legacy'); },
+  get off() { return t('acceptance.buoyancyMode.off'); },
+  get boussinesq() { return t('acceptance.buoyancyMode.boussinesq'); },
+  get 'variable-density'() { return t('acceptance.buoyancyMode.variable-density'); },
+};
+
+export const AXIAL_WALL_PROFILE_MODE_LABELS: Record<AxialWallProfileMode, string> = {
+  get off() { return t('acceptance.axialWallProfile.off'); },
+  get 'preheat-ramp'() { return t('acceptance.axialWallProfile.preheat-ramp'); },
+  get trapezoid() { return t('acceptance.axialWallProfile.trapezoid'); },
+  get tabulated() { return t('acceptance.axialWallProfile.tabulated'); },
+};
+
+export const OVERCOAT_MODEL_LABELS: Record<OvercoatModel, string> = {
+  get off() { return t('acceptance.overcoatModel.off'); },
+  get 'external-crust'() { return t('acceptance.overcoatModel.external-crust'); },
 };
 
 const BLOCKAGE_KEYS: Record<string, MessageKey> = {
@@ -412,6 +437,9 @@ const STATIC_WINDOW_ISSUE_KEYS: Record<string, MessageKey> = {
   WINDOW_M8_LAMINATE_HIGH_POROSITY_OOW: 'acceptance.window.WINDOW_M8_LAMINATE_HIGH_POROSITY_OOW',
   WINDOW_M9_METHANE_CRECK_PAH: 'acceptance.window.WINDOW_M9_METHANE_CRECK_PAH',
   WINDOW_M9_PROPANE_2TIER_PAH: 'acceptance.window.WINDOW_M9_PROPANE_2TIER_PAH',
+  WINDOW_M10_BUOYANCY: 'acceptance.window.WINDOW_M10_BUOYANCY',
+  WINDOW_M10_AXIAL_WALL_PROFILE: 'acceptance.window.WINDOW_M10_AXIAL_WALL_PROFILE',
+  WINDOW_M10_OVERCOAT_CRUST: 'acceptance.window.WINDOW_M10_OVERCOAT_CRUST',
   WINDOW_HIGH_T_ABOVE_1300C: 'acceptance.window.WINDOW_HIGH_T_ABOVE_1300C',
   WINDOW_M4_THERMAL_DANCKWERTS: 'acceptance.window.WINDOW_M4_THERMAL_DANCKWERTS',
   WINDOW_M4_TEXTURE_ZHANG2002: 'acceptance.window.WINDOW_M4_TEXTURE_ZHANG2002',
@@ -458,12 +486,34 @@ export function formatValidationIssues(validation?: ValidationMetadata | null): 
 const STATIC_SOLVER_WARN_KEYS: Record<string, MessageKey> = {
   SOLVER_ISOTHERMAL_CONTROL: 'acceptance.solverWarn.SOLVER_ISOTHERMAL_CONTROL',
   SOLVER_3D_RESISTANCE_NO_HEATER: 'acceptance.solverWarn.SOLVER_3D_RESISTANCE_NO_HEATER',
+  SOLVER_BUOYANCY_HIGH_RA_UNSTEADY: 'acceptance.solverWarn.SOLVER_BUOYANCY_HIGH_RA_UNSTEADY',
 };
 
+const STATIC_BENCHMARK_INTERP_KEYS: Record<string, MessageKey> = {
+  BENCHMARK_INTERP_M10_TRIAL: 'acceptance.benchInterp.BENCHMARK_INTERP_M10_TRIAL',
+};
+
+export function formatBenchmarkInterpretation(
+  run?: Pick<Matrix, 'interpretation' | 'interpretationCode'> | null,
+): string {
+  if (!run) return '';
+  if (run.interpretationCode) {
+    const key = STATIC_BENCHMARK_INTERP_KEYS[run.interpretationCode];
+    if (key) return t(key);
+  }
+  return run.interpretation ?? '';
+}
+
 function formatSolverWarningEntry(entry: StructuredWarningEntry, fallback?: string): string {
+  const p = entry.params ?? {};
+  if (entry.code === 'SOLVER_BUOYANCY_HIGH_RA_UNSTEADY') {
+    const base = t('acceptance.solverWarn.SOLVER_BUOYANCY_HIGH_RA_UNSTEADY');
+    const raRaw = p.rayleighNumber ?? p.ra;
+    const raNum = raRaw == null || raRaw === '' ? NaN : Number(raRaw);
+    return Number.isFinite(raNum) ? `${base} (Ra=${formatMetric(raNum)})` : base;
+  }
   const staticKey = STATIC_SOLVER_WARN_KEYS[entry.code];
   if (staticKey) return t(staticKey);
-  const p = entry.params ?? {};
   if (entry.code === 'SOLVER_AXISYMMETRIC_REDUCTION') {
     const rawIds = Array.isArray(p.ids)
       ? p.ids.map(String)
@@ -631,6 +681,8 @@ export type Matrix = {
     textureDensityModel?: TextureDensityModel;
     textureDensityCoupling?: boolean;
     molarExpansionFlow?: boolean;
+    buoyancyMode?: BuoyancyMode;
+    overcoatModel?: OvercoatModel;
     cases: {
       fiberVolumeFractionPct: number;
       flowSLM?: number;
@@ -663,11 +715,14 @@ export type Matrix = {
   textureDensityModel?: TextureDensityModel;
   textureDensityCoupling?: boolean;
   molarExpansionFlow?: boolean;
+  buoyancyMode?: BuoyancyMode;
+  overcoatModel?: OvercoatModel;
   speciesConvergenceMode?: SpeciesConvergenceMode;
   speciesRtol?: number;
   speciesMaxIterations?: number;
   speciesRelaxation?: number;
   interpretation?: string;
+  interpretationCode?: string;
   developmentMetrics?: Record<ScorecardMetricKey, Metric> | null;
   scorecard?: { protocol: string; metrics: Record<ScorecardMetricKey, Metric> } | null;
 };
@@ -773,6 +828,67 @@ export function parseTextureDensityModel(value: string): TextureDensityModel {
   throw new Error(t('acceptance.parseErr.textureModel'));
 }
 
+export function buoyancyModeOptions(selected: BuoyancyMode = 'legacy'): string {
+  return (Object.entries(BUOYANCY_MODE_LABELS) as [BuoyancyMode, string][])
+    .map(([value, label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${escapeHtml(label)}</option>`)
+    .join('');
+}
+
+export function parseBuoyancyMode(value: string): BuoyancyMode {
+  if (Object.hasOwn(BUOYANCY_MODE_LABELS, value)) return value as BuoyancyMode;
+  throw new Error(t('acceptance.parseErr.buoyancyMode'));
+}
+
+export function axialWallProfileModeOptions(selected: AxialWallProfileMode = 'off'): string {
+  return (Object.entries(AXIAL_WALL_PROFILE_MODE_LABELS) as [AxialWallProfileMode, string][])
+    .map(([value, label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${escapeHtml(label)}</option>`)
+    .join('');
+}
+
+export function parseAxialWallProfileMode(value: string): AxialWallProfileMode {
+  if (Object.hasOwn(AXIAL_WALL_PROFILE_MODE_LABELS, value)) return value as AxialWallProfileMode;
+  throw new Error(t('acceptance.parseErr.axialWallProfile'));
+}
+
+export function overcoatModelOptions(selected: OvercoatModel = 'off'): string {
+  return (Object.entries(OVERCOAT_MODEL_LABELS) as [OvercoatModel, string][])
+    .map(([value, label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${escapeHtml(label)}</option>`)
+    .join('');
+}
+
+export function parseOvercoatModel(value: string): OvercoatModel {
+  if (Object.hasOwn(OVERCOAT_MODEL_LABELS, value)) return value as OvercoatModel;
+  throw new Error(t('acceptance.parseErr.overcoatModel'));
+}
+
+export function formatAxialWallProfilePts(pts?: [number, number][] | null): string {
+  if (!Array.isArray(pts) || !pts.length) return '';
+  return pts.map(([yMm, tempC]) => `${yMm}, ${tempC}`).join('\n');
+}
+
+export function parseAxialWallProfilePtsText(text: string): [number, number][] {
+  const lines = text
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line.length > 0 && !line.startsWith('#'));
+  if (!lines.length) return [];
+  if (lines.length > 64) {
+    throw new Error(t('validate.m10Tabulated'));
+  }
+  return lines.map(line => {
+    const parts = line.split(/[,\t; ]+/).filter(Boolean);
+    if (parts.length !== 2) {
+      throw new Error(t('validate.m10Tabulated'));
+    }
+    const yMm = Number(parts[0]);
+    const tempC = Number(parts[1]);
+    if (!Number.isFinite(yMm) || !Number.isFinite(tempC)) {
+      throw new Error(t('validate.m10Tabulated'));
+    }
+    return [yMm, tempC] as [number, number];
+  });
+}
+
 function radialTable(points?: RadialPoint[]): string {
   if (!points?.length) return '';
   const signed = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(3)}`;
@@ -810,6 +926,10 @@ export function auditSummary(
     m9PropaneActive?: boolean;
     wallActive?: boolean;
     dualScale?: DualScaleDiagnostics | null;
+    buoyancy?: BuoyancyDiagnostics | null;
+    axialWallProfile?: AxialWallProfileDiagnostics | null;
+    overcoat?: OvercoatDiagnostics | null;
+    overcoatActive?: boolean;
   },
 ): string {
   if (!audit) return '';
@@ -875,6 +995,41 @@ export function auditSummary(
       <dt>${escapeHtml(t('acceptance.audit.dtDualScaleEtaTow'))}</dt><dd>${formatFixed(ds.meanTowEffectiveness, 3)}</dd>
       <dt>${escapeHtml(t('acceptance.audit.dtDualScaleMicroSealed'))}</dt><dd>${formatFixed(ds.closedMicroFraction * 100, 1)}%${ds.closedMacroFraction > 0 ? ` (${escapeHtml(t('acceptance.audit.macroSealedInline', { pct: formatFixed(ds.closedMacroFraction * 100, 1) }))})` : ''}</dd>`
     : '';
+  const buoy = opts?.buoyancy ?? null;
+  const buoyancyUnsteadyHighRa = Boolean(buoy && !buoy.converged && buoy.rayleighNumber > 1e6);
+  const buoyancyRows = buoy
+    ? `
+      <dt>${escapeHtml(t('acceptance.audit.dtBuoyancyMode'))}</dt><dd${!buoy.converged ? ' class="audit-warn"' : ''}>${escapeHtml(BUOYANCY_MODE_LABELS[buoy.mode as BuoyancyMode] ?? buoy.mode)} · ${escapeHtml(buoy.converged ? t('acceptance.audit.buoyancyConverged', { iters: buoy.outerCouplingIterations }) : t('acceptance.audit.buoyancyUnsteady', { iters: buoy.outerCouplingIterations }))}</dd>
+      <dt>${escapeHtml(t('acceptance.audit.dtBuoyancyDimless'))}</dt><dd>Gr=${formatMetric(buoy.grashofNumber)} · Ri=${formatMetric(buoy.richardsonNumber)} · Ra=${formatMetric(buoy.rayleighNumber)}</dd>
+      <dt>${escapeHtml(t('acceptance.audit.dtBuoyancyPlume'))}</dt><dd>${escapeHtml(t('acceptance.audit.buoyancyPlumeVal', { recirc: formatPct(buoy.recirculationFractionPct, 1), dT: formatFixed(buoy.thermalStratificationC, 1), uMax: formatMetric(buoy.maxBuoyancyVelocityMs), rhoRatio: formatFixed(buoy.densityContrastRatio, 2) }))}</dd>`
+    : '';
+  const awp = opts?.axialWallProfile ?? null;
+  const axialWallRows = awp
+    ? `
+      <dt>${escapeHtml(t('acceptance.audit.dtAxialWallProfile'))}</dt><dd>${escapeHtml(AXIAL_WALL_PROFILE_MODE_LABELS[awp.mode as AxialWallProfileMode] ?? awp.mode)} · T_wall ${formatFixed(awp.wallTempMinC, 1)}–${formatFixed(awp.wallTempMaxC, 1)} °C · T_in ${formatFixed(awp.inletGasTempC, 1)} °C</dd>`
+    : '';
+  const oc = opts?.overcoat ?? null;
+  const ocDepPct = oc?.overcoatDepositionPct ?? audit.overcoatDepositionPct;
+  const ocMassG = oc?.overcoatMassG ?? audit.overcoatMassG;
+  const ocMeanUm = oc?.meanThicknessUm ?? audit.meanOvercoatThicknessUm;
+  const ocMaxUm = oc?.maxThicknessUm ?? audit.maxOvercoatThicknessUm;
+  const ocBotUm = oc?.bottomThicknessUm ?? audit.bottomOvercoatThicknessUm;
+  const ocTopUm = oc?.topThicknessUm ?? audit.topOvercoatThicknessUm;
+  const ocSideUm = oc?.sideThicknessUm ?? audit.sideOvercoatThicknessUm;
+  const ocSealedPct = oc?.sealedExternalAreaFractionPct ?? audit.sealedExternalAreaFractionPct;
+  const showOvercoat = Boolean(
+    oc
+    || opts?.overcoatActive
+    || (ocDepPct != null && Number.isFinite(ocDepPct) && ocDepPct > 0)
+    || (ocMeanUm != null && Number.isFinite(ocMeanUm) && ocMeanUm > 0),
+  );
+  const ocMassSuffix = ocMassG != null && Number.isFinite(ocMassG) ? ` (${ocMassG.toPrecision(3)} g)` : '';
+  const overcoatRows = showOvercoat
+    ? `
+      <dt>${escapeHtml(t('acceptance.audit.dtOvercoatShare'))}</dt><dd>${formatPct(ocDepPct, 2)}${ocMassSuffix}</dd>
+      <dt>${escapeHtml(t('acceptance.audit.dtOvercoatThickness'))}</dt><dd>${escapeHtml(t('acceptance.audit.overcoatThicknessVal', { mean: formatFixed(ocMeanUm, 2), max: formatFixed(ocMaxUm, 2), bot: formatFixed(ocBotUm, 2), top: formatFixed(ocTopUm, 2), side: formatFixed(ocSideUm, 2) }))}</dd>
+      <dt>${escapeHtml(t('acceptance.audit.dtOvercoatSealed'))}</dt><dd>${formatPct(ocSealedPct, 1)}${oc?.externalAreaCm2 != null && Number.isFinite(oc.externalAreaCm2) ? ` · ${formatFixed(oc.externalAreaCm2, 1)} cm²` : ''}</dd>`
+    : '';
   return `<section class="audit-summary">
     <h3>${escapeHtml(t('acceptance.audit.title'))}</h3>
     ${speciesFailed && speciesConv ? `<p class="audit-warn">${escapeHtml(speciesFailureCallout(speciesConv))}</p>` : ''}
@@ -913,6 +1068,9 @@ export function auditSummary(
       ${showMaxHImbal
         ? `<dt>${escapeHtml(t('acceptance.audit.dtMaxHImbal'))}</dt><dd>${audit.maxHydrogenImbalancePct === 0 ? '0%' : `${audit.maxHydrogenImbalancePct!.toPrecision(3)}%`}</dd>` : ''}
       ${dualScaleRows}
+      ${buoyancyRows}
+      ${axialWallRows}
+      ${overcoatRows}
       ${speciesConv ? `
       <dt>${escapeHtml(t('acceptance.audit.dtSpeciesMode'))}</dt><dd>${escapeHtml(speciesConv.mode === 'adaptive'
         ? t('acceptance.audit.adaptiveVal', { rtol: formatCompact(speciesConv.rtol), relax: formatCompact(speciesConv.relaxation) })
@@ -926,6 +1084,7 @@ export function auditSummary(
     </dl>
     ${carbonFailed || instFailed ? `<p>${escapeHtml(t('acceptance.audit.carbonAdvice'))}</p>` : ''}
     ${speciesFailed ? `<p class="audit-warn">${escapeHtml(t('acceptance.audit.speciesAdvice'))}</p>` : ''}
+    ${buoyancyUnsteadyHighRa ? `<p class="audit-warn">${escapeHtml(t('acceptance.solverWarn.SOLVER_BUOYANCY_HIGH_RA_UNSTEADY'))}</p>` : ''}
   </section>`;
 }
 
@@ -971,6 +1130,8 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
   const transferTextureModel = result?.textureDensityModel ?? run?.textureDensityModel;
   const transferTextureCoupling = Boolean(result?.textureDensityCoupling ?? run?.textureDensityCoupling);
   const transferMolarExpansion = Boolean(result?.molarExpansionFlow ?? run?.molarExpansionFlow);
+  const transferBuoyancy = result?.buoyancyMode ?? run?.buoyancyMode;
+  const transferOvercoat = result?.overcoatModel ?? run?.overcoatModel;
   const m3TransferParts = [
     transferMicro && transferMicro !== 'legacy' && !isM7MicrostructureModel(transferMicro) && !isM8MicrostructureModel(transferMicro)
       && t('acceptance.transfer.m3Micro', { label: MICROSTRUCTURE_MODEL_LABELS[transferMicro] ?? transferMicro }),
@@ -1011,6 +1172,12 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
   const m9TransferParts = [
     transferKinetics && isM9KineticsModel(transferKinetics)
       && t('acceptance.transfer.m9Kinetics', { label: KINETICS_MODEL_LABELS[transferKinetics] ?? transferKinetics }),
+  ].filter(Boolean) as string[];
+  const m10TransferParts = [
+    transferBuoyancy && transferBuoyancy !== 'legacy'
+      && t('acceptance.transfer.m10Buoyancy', { label: BUOYANCY_MODE_LABELS[transferBuoyancy] ?? transferBuoyancy }),
+    transferOvercoat && transferOvercoat !== 'off'
+      && t('acceptance.transfer.m10Overcoat', { label: OVERCOAT_MODEL_LABELS[transferOvercoat] ?? transferOvercoat }),
   ].filter(Boolean) as string[];
   const iterSummary = (() => {
     if (!result) return '';
@@ -1058,7 +1225,8 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
       ${m6TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m6Config', { parts: m6TransferParts.join(' · ') }))}` : ''}
       ${m7TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m7Config', { parts: m7TransferParts.join(' · ') }))}` : ''}
       ${m8TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m8Config', { parts: m8TransferParts.join(' · ') }))}` : ''}
-      ${m9TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m9Config', { parts: m9TransferParts.join(' · ') }))}` : ''}</p>
+      ${m9TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m9Config', { parts: m9TransferParts.join(' · ') }))}` : ''}
+      ${m10TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m10Config', { parts: m10TransferParts.join(' · ') }))}` : ''}</p>
       <div class="score-header"><span>${escapeHtml(t('acceptance.transfer.scoreHeader', { steps: result.macroSteps, iter: iterSummary }))}</span><span>RMSE (g/cm³)</span></div>
       ${result.cases.map(row => {
         const pct = row.audit?.carbonImbalancePct, limit = row.audit?.carbonLimitPct;
@@ -1115,10 +1283,14 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
   const isTextureModelTrial = Boolean(run?.textureDensityModel && run.textureDensityModel !== 'legacy');
   const isTextureCouplingTrial = Boolean(run?.textureDensityCoupling);
   const isMolarExpansionTrial = Boolean(run?.molarExpansionFlow);
+  const isBuoyancyTrial = Boolean(run?.buoyancyMode && run.buoyancyMode !== 'legacy');
+  const isOvercoatTrial = Boolean(run?.overcoatModel && run.overcoatModel !== 'off');
+  const isM10InterpTrial = run?.interpretationCode === 'BENCHMARK_INTERP_M10_TRIAL';
   const isTrial = isSiteTrial || isAdaptive || isVelocityTrial || isMicroTrial || isM7MicroTrial || isM8MicroTrial
     || isM3KineticsTrial || isM6KineticsTrial || isM7KineticsTrial || isM8KineticsTrial || isM9KineticsTrial
     || isWallReactionTrial || isOrientationTrial || isThermalTrial || isSubstepTrial
-    || isTextureModelTrial || isTextureCouplingTrial || isMolarExpansionTrial;
+    || isTextureModelTrial || isTextureCouplingTrial || isMolarExpansionTrial
+    || isBuoyancyTrial || isOvercoatTrial || isM10InterpTrial;
   const trialParts = [
     isSiteTrial && t('acceptance.val.trialPartSite'),
     isAdaptive && t('acceptance.val.trialPartAdaptive'),
@@ -1138,6 +1310,9 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
     isTextureModelTrial && t('acceptance.val.trialPartTextureModel', { model: run!.textureDensityModel! }),
     !isTextureModelTrial && isTextureCouplingTrial && t('acceptance.val.trialPartTextureCoupling'),
     isMolarExpansionTrial && t('acceptance.val.trialPartMolarExpansion'),
+    isBuoyancyTrial && t('acceptance.val.trialPartBuoyancy', { mode: run!.buoyancyMode! }),
+    isOvercoatTrial && t('acceptance.val.trialPartOvercoat', { mode: run!.overcoatModel! }),
+    isM10InterpTrial && !isBuoyancyTrial && !isOvercoatTrial && t('acceptance.val.trialPartM10'),
   ].filter(Boolean) as string[];
   const trialProtocol = trialParts.length ? t('acceptance.val.trialProtocol', { parts: trialParts.join(' + ') }) : '';
   const score = isTrial
@@ -1164,6 +1339,9 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
     ${isTextureModelTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerTextureModel', { label: TEXTURE_DENSITY_MODEL_LABELS[run!.textureDensityModel!] ?? run!.textureDensityModel! }))}</p>` : ''}
     ${!isTextureModelTrial && isTextureCouplingTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerTextureCoupling'))}</p>` : ''}
     ${isMolarExpansionTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerMolarExpansion'))}</p>` : ''}
+    ${isBuoyancyTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerBuoyancy', { label: BUOYANCY_MODE_LABELS[run!.buoyancyMode!] ?? run!.buoyancyMode! }))}</p>` : ''}
+    ${isOvercoatTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerOvercoat', { label: OVERCOAT_MODEL_LABELS[run!.overcoatModel!] ?? run!.overcoatModel! }))}</p>` : ''}
+    ${isM10InterpTrial && !isBuoyancyTrial && !isOvercoatTrial ? `<p class="audit-warn">${escapeHtml(formatBenchmarkInterpretation(run))}</p>` : ''}
     ${isAdaptive ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerAdaptive', { rtol: formatCompact(run?.speciesRtol ?? 1e-3), max: run?.speciesMaxIterations ?? 40, relax: formatCompact(run?.speciesRelaxation ?? 1) }))}</p>` : ''}
     ${isVelocityTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerVelocity'))}</p>` : ''}
     ${failedCaseCount > 0 ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerFailedCases', { count: failedCaseCount }))}</p>` : ''}
@@ -1288,6 +1466,9 @@ const BLIND_PRESET_LABEL_KEYS: Record<string, MessageKey> = {
   'm9-dual-scale-propane-2tier-pah': 'acceptance.blind.preset.m9-dual-scale-propane-2tier-pah',
   'm9-dual-scale-propane-2tier-pah-wall': 'acceptance.blind.preset.m9-dual-scale-propane-2tier-pah-wall',
   'm9-laminate-propane-2tier-pah': 'acceptance.blind.preset.m9-laminate-propane-2tier-pah',
+  'm10-methane-creck-pah-wall-overcoat': 'acceptance.blind.preset.m10-methane-creck-pah-wall-overcoat',
+  'm10-dual-scale-propane-2tier-pah-wall-overcoat': 'acceptance.blind.preset.m10-dual-scale-propane-2tier-pah-wall-overcoat',
+  'm10-laminate-propane-2tier-pah-overcoat': 'acceptance.blind.preset.m10-laminate-propane-2tier-pah-overcoat',
 };
 
 export function blindPresetLabel(preset: Pick<BlindPresetMetadata, 'id' | 'label'>): string {
@@ -1464,6 +1645,7 @@ function blindRowElapsedSec(row: BlindPresetRunRow): number | null {
 
 function formatBlindSkipReason(row: BlindPresetRunRow): string {
   if (row.skipCode === 'PRESET_METHANE_ONLY') {
+    if (row.modelPreset.startsWith('m10-')) return t('acceptance.blind.skipM10MethaneOnly');
     if (row.modelPreset.startsWith('m9-')) return t('acceptance.blind.skipM9MethaneOnly');
     if (row.modelPreset.startsWith('m8-')) return t('acceptance.blind.skipM8MethaneOnly');
     if (row.modelPreset.startsWith('m7-')) return t('acceptance.blind.skipM7MethaneOnly');
@@ -1471,6 +1653,7 @@ function formatBlindSkipReason(row: BlindPresetRunRow): string {
     return t('acceptance.blind.skipMethaneOnly');
   }
   if (row.skipCode === 'PRESET_PROPANE_ONLY') {
+    if (row.modelPreset.startsWith('m10-')) return t('acceptance.blind.skipM10PropaneOnly');
     if (row.modelPreset.startsWith('m9-')) return t('acceptance.blind.skipM9PropaneOnly');
     if (row.modelPreset.startsWith('m8-')) return t('acceptance.blind.skipM8PropaneOnly');
     if (row.modelPreset.startsWith('m7-')) return t('acceptance.blind.skipM7PropaneOnly');
@@ -1641,11 +1824,13 @@ function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
     || firstActive.outerRateRmseUmH !== undefined
     || firstActive.allRatesRmseUmH !== undefined
   ) {
+    const showBurgioOvercoat = activeRows.some(r => r.outerCombinedUmH != null || r.overcoatMeanUm != null);
     const headers = [
       t('acceptance.blind.colPreset'),
       t('acceptance.blind.colBurgioRmse'),
       t('acceptance.blind.colBurgioMape'),
       t('acceptance.blind.colBurgioRatio'),
+      ...(showBurgioOvercoat ? [t('acceptance.blind.colOvercoatUm')] : []),
       t('acceptance.blind.colFailedSteps'),
       t('acceptance.blind.colElapsed'),
     ];
@@ -1662,13 +1847,17 @@ function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
           : `${formatFixed(row.innerRateMaeUmH ?? row.innerRateRmseUmH, 3)} / ${formatFixed(row.outerRateMaeUmH ?? row.outerRateRmseUmH, 3)}`;
         const secondMetric = row.allRatesMapePct != null
           ? formatFixed(row.allRatesMapePct, 1)
-          : formatFixed(row.cvi3OuterPredUmH, 3);
+          : formatFixed(row.outerCombinedUmH ?? row.cvi3OuterPredUmH, 3);
         const ratioVal = row.cvi3OuterOverInnerPred ?? row.outerOverInnerRatio;
+        const ocCell = showBurgioOvercoat
+          ? `<td>${row.overcoatMeanUm != null ? formatFixed(row.overcoatMeanUm, 2) : '—'}</td>`
+          : '';
         return `<tr${failed > 0 ? ' class="audit-warn"' : ''}>
           <th scope="row">${escapeHtml(row.modelPreset)}</th>
           <td>${escapeHtml(errMetric)}</td>
           <td>${secondMetric}</td>
           <td>${ratioVal != null ? `${formatFixed(ratioVal, 2)}×` : '—'}</td>
+          ${ocCell}
           <td>${failed}</td>
           <td>${elapsed == null ? '—' : elapsed.toFixed(2)}</td>
         </tr>`;
@@ -1720,7 +1909,7 @@ function blindPresetAggregateTable(presetRows: BlindPresetRunRow[]): string {
 
   // Generic numeric summary introspection fallback
   const ignoredKeys = new Set([
-    'modelPreset', 'microstructureModel', 'kineticsModel', 'wallReactionMode', 'skipped', 'skipCode', 'skipReason',
+    'modelPreset', 'microstructureModel', 'kineticsModel', 'wallReactionMode', 'overcoatModel', 'skipped', 'skipCode', 'skipReason',
     'failedSteps', 'elapsedSec', 'cases', 'displayCases', 'displaySummary',
   ]);
   const numericKeys = Object.keys(firstActive)
@@ -1809,12 +1998,17 @@ function collectBlindCaseRows(presetRows: BlindPresetRunRow[]): NormalizedBlindC
         if (!c || typeof c !== 'object') continue;
         const caseId = String(c.caseId ?? c.id ?? '—');
         if (c.rhoExp != null && c.rhoPred != null) {
+          const ocSuffix = c.bottomOvercoatUm != null || c.topOvercoatUm != null
+            ? ` · B/T ${formatFixed(c.bottomOvercoatUm, 2)}/${formatFixed(c.topOvercoatUm, 2)} µm`
+            : c.overcoatMeanUm != null
+              ? ` · oc ${formatFixed(c.overcoatMeanUm, 2)} µm`
+              : '';
           out.push({
             preset: row.modelPreset,
             caseId,
             condition: `${formatFixed(c.T_C, 0)} °C · ${formatFixed(c.P_kPa, 1)} kPa`,
             observed: `ρ=${formatFixed(c.rhoExp, 3)} (Δ${formatFixed(c.deltaRhoExp, 3)})`,
-            predicted: `ρ=${formatFixed(c.rhoPred, 3)} (Δ${formatFixed(c.deltaRhoPred, 3)})`,
+            predicted: `ρ=${formatFixed(c.rhoPred, 3)} (Δ${formatFixed(c.deltaRhoPred, 3)})${ocSuffix}`,
             error: formatPct(c.deltaRhoRelErrPct, 2, true),
             failedSteps: Number(c.failedSteps ?? 0),
             carbonImbalancePct: c.carbonImbalancePct ?? null,
@@ -1834,12 +2028,14 @@ function collectBlindCaseRows(presetRows: BlindPresetRunRow[]): NormalizedBlindC
           const expIn = c.expInnerUmH ?? c.innerRateUmH;
           const expOut = c.expOuterUmH ?? c.outerRateUmH;
           const expRatio = c.expOuterOverInner ?? c.outerOverInner;
+          const predOut = c.outerCombinedUmH ?? c.predOuterUmH;
+          const ocExtra = c.overcoatMeanUm != null ? ` [oc ${formatFixed(c.overcoatMeanUm, 2)} µm]` : '';
           out.push({
             preset: row.modelPreset,
             caseId,
             condition: `${formatFixed(c.T_C, 0)} °C · ${c.hours ?? '—'} h · ID=300 mm · 25% CH₄/75% H₂`,
             observed: `${formatFixed(expIn, 2)} / ${formatFixed(expOut, 2)} µm/h${expRatio != null ? ` (${formatFixed(expRatio, 2)}×)` : ''}`,
-            predicted: `${formatFixed(c.predInnerUmH, 3)} / ${formatFixed(c.predOuterUmH, 3)} µm/h${c.predOuterOverInner != null ? ` (${formatFixed(c.predOuterOverInner, 2)}×)` : ''}`,
+            predicted: `${formatFixed(c.predInnerUmH, 3)} / ${formatFixed(predOut, 3)} µm/h${c.predOuterOverInner != null ? ` (${formatFixed(c.predOuterOverInner, 2)}×)` : ''}${ocExtra}`,
             error: c.relErrorPct != null ? formatPct(c.relErrorPct, 2, true) : (c.outerRelErrPct != null ? formatPct(c.outerRelErrPct, 2, true) : '—'),
             failedSteps: Number(c.failedSteps ?? 0),
             carbonImbalancePct: c.carbonImbalancePct ?? null,

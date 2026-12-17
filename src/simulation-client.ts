@@ -1,22 +1,23 @@
 import SimulationWorker from '#simulation-worker';
 import type { ArrangementObject } from './arrangement';
-import type {
-  BlindCatalogResponse,
-  BlindValidationRunRequest,
-  BlindValidationRunResponse,
-  CalibrationMetric,
-  CalibrationResult,
-  Config,
-  MechanicsReport,
-  OptimizationResult,
-  Simulation,
-  SimulationProgress,
-  Slice2DFieldSet,
-  SweepProgress,
-  SweepResult,
-  TwinReplayResult,
-  WorkerPhaseKey,
-} from './model';
+import {
+  hasNonDefaultM10Options,
+  type BlindCatalogResponse,
+  type BlindValidationRunRequest,
+  type BlindValidationRunResponse,
+  type CalibrationMetric,
+  type CalibrationResult,
+  type Config,
+  type MechanicsReport,
+  type OptimizationResult,
+  type Simulation,
+  type SimulationProgress,
+  type Slice2DFieldSet,
+  type SweepProgress,
+  type SweepResult,
+  type TwinReplayResult,
+  type WorkerPhaseKey,
+} from './model.ts';
 import { getLocale, t } from './i18n.ts';
 
 export function apiHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -447,6 +448,9 @@ export function calculateWorker(
   if (config.speciesConvergenceMode === 'adaptive') {
     return Promise.reject(new Error(t('client.offline.adaptive')));
   }
+  if (hasNonDefaultM10Options(config)) {
+    return Promise.reject(new Error(t('client.offline.m10')));
+  }
   if (hasNonDefaultM9Options(config)) {
     return Promise.reject(new Error(t('client.offline.m9')));
   }
@@ -649,6 +653,9 @@ export async function calculate(
   }
   if (config.speciesConvergenceMode === 'adaptive') {
     throw new Error(t('client.offline.adaptive'));
+  }
+  if (hasNonDefaultM10Options(config)) {
+    throw new Error(t('client.offline.m10'));
   }
   if (hasNonDefaultM9Options(config)) {
     throw new Error(t('client.offline.m9'));

@@ -7,9 +7,11 @@ import {
   type BlindCatalogResponse,
   type BlindPresetMetadata,
   type BlindValidationRunResponse,
+  type BuoyancyMode,
   type FiberOrientation,
   type KineticsModel,
   type MicrostructureModel,
+  type OvercoatModel,
   type Simulation,
   type SiteSaturation,
   type SpeciesConvergenceMode,
@@ -36,6 +38,7 @@ import {
   blindPresetLabel,
   blindValidationResultsHtml,
   boundaryAuditSummary,
+  buoyancyModeOptions,
   datasetHasDomainBoundary,
   datasetIsPilotLargeTube,
   datasetIsSameLabExtension,
@@ -56,9 +59,12 @@ import {
   liBoundaries,
   microstructureModelOptions,
   normalizeBlindCatalogResponse,
+  overcoatModelOptions,
+  parseBuoyancyMode,
   parseFiberOrientation,
   parseKineticsModel,
   parseMicrostructureModel,
+  parseOvercoatModel,
   parseSiteModel,
   parseSubstepConservationMode,
   parseTextureDensityModel,
@@ -203,6 +209,7 @@ function diagnosticCurves(sim: Simulation | null): string {
   const hasBoundaryWarnings = formatBoundaryWarnings(boundaryAudit).length > 0;
   const carbonRows = sim?.diagnostics?.carbonBalance ?? [];
   const hasInstCarbon = carbonRows.some(row => row.instantaneousImbalancePct != null);
+  const hasOvercoatCarbon = carbonRows.some(row => row.overcoatG != null && Number.isFinite(row.overcoatG));
   const hasSootCarbon = carbonRows.some(row => (row.sootAerosolG ?? 0) > 0);
   const hasWallCarbon = carbonRows.some(row => (row.wallDepositedG ?? 0) > 0);
   const hasCh4Pct = carbonRows.some(row => (row.outletCh4MolPct ?? 0) > 0);
@@ -223,8 +230,8 @@ function diagnosticCurves(sim: Simulation | null): string {
     </select></label><label>${escapeHtml(t('studies.diag.equation'))} <select id="residual-equation"></select></label></div>
     <div id="residual-plot"></div>` : ''}
     ${carbonRows.length ? `<figure class="study-figure" id="carbon-plot"></figure>
-    <div class="table-wrap" tabindex="0" aria-label="${escapeHtml(t('studies.diag.carbonTableAria'))}"><table><thead><tr><th>${escapeHtml(t('studies.diag.colTime'))}</th><th>${escapeHtml(t('studies.diag.colInlet'))}</th><th>${escapeHtml(t('studies.diag.colOutlet'))}</th><th>${escapeHtml(t('studies.diag.colDep'))}</th>${hasWallCarbon ? `<th>${escapeHtml(t('studies.diag.colWall'))}</th>` : ''}${hasSootCarbon ? `<th>${escapeHtml(t('studies.diag.colSoot'))}</th>` : ''}${hasCh4Pct ? `<th>${escapeHtml(t('studies.diag.colCh4Pct'))}</th>` : ''}${hasLightPahPpm ? `<th>${escapeHtml(t('studies.diag.colLightPahPpm'))}</th>` : ''}${hasPahPpm ? `<th>${escapeHtml(t('studies.diag.colPahPpm'))}</th>` : ''}<th>${escapeHtml(t('studies.diag.colRemoved'))}</th><th>${escapeHtml(t('studies.diag.colImbal'))}</th>${hasInstCarbon ? `<th>${escapeHtml(t('studies.diag.colInst'))}</th>` : ''}</tr></thead>
-    <tbody>${carbonRows.map(row => `<tr>${[row.timeHours, row.inletG, row.outletG, row.depositedG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasWallCarbon ? `<td>${(row.wallDepositedG ?? 0).toPrecision(4)}</td>` : ''}${hasSootCarbon ? `<td>${(row.sootAerosolG ?? 0).toPrecision(4)}</td>` : ''}${hasCh4Pct ? `<td>${(row.outletCh4MolPct ?? 0).toFixed(2)}</td>` : ''}${hasLightPahPpm ? `<td>${(row.outletLightPahPpm ?? 0).toFixed(2)}</td>` : ''}${hasPahPpm ? `<td>${(row.outletPahPpm ?? 0).toFixed(2)}</td>` : ''}${[row.removedG ?? 0, row.imbalanceG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasInstCarbon ? `<td>${row.instantaneousImbalancePct == null ? '—' : row.instantaneousImbalancePct.toPrecision(3)}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : ''}
+    <div class="table-wrap" tabindex="0" aria-label="${escapeHtml(t('studies.diag.carbonTableAria'))}"><table><thead><tr><th>${escapeHtml(t('studies.diag.colTime'))}</th><th>${escapeHtml(t('studies.diag.colInlet'))}</th><th>${escapeHtml(t('studies.diag.colOutlet'))}</th><th>${escapeHtml(t('studies.diag.colDep'))}</th>${hasOvercoatCarbon ? `<th>${escapeHtml(t('studies.diag.colOvercoat'))}</th>` : ''}${hasWallCarbon ? `<th>${escapeHtml(t('studies.diag.colWall'))}</th>` : ''}${hasSootCarbon ? `<th>${escapeHtml(t('studies.diag.colSoot'))}</th>` : ''}${hasCh4Pct ? `<th>${escapeHtml(t('studies.diag.colCh4Pct'))}</th>` : ''}${hasLightPahPpm ? `<th>${escapeHtml(t('studies.diag.colLightPahPpm'))}</th>` : ''}${hasPahPpm ? `<th>${escapeHtml(t('studies.diag.colPahPpm'))}</th>` : ''}<th>${escapeHtml(t('studies.diag.colRemoved'))}</th><th>${escapeHtml(t('studies.diag.colImbal'))}</th>${hasInstCarbon ? `<th>${escapeHtml(t('studies.diag.colInst'))}</th>` : ''}</tr></thead>
+    <tbody>${carbonRows.map(row => `<tr>${[row.timeHours, row.inletG, row.outletG, row.depositedG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasOvercoatCarbon ? `<td>${(row.overcoatG ?? 0).toPrecision(4)}</td>` : ''}${hasWallCarbon ? `<td>${(row.wallDepositedG ?? 0).toPrecision(4)}</td>` : ''}${hasSootCarbon ? `<td>${(row.sootAerosolG ?? 0).toPrecision(4)}</td>` : ''}${hasCh4Pct ? `<td>${(row.outletCh4MolPct ?? 0).toFixed(2)}</td>` : ''}${hasLightPahPpm ? `<td>${(row.outletLightPahPpm ?? 0).toFixed(2)}</td>` : ''}${hasPahPpm ? `<td>${(row.outletPahPpm ?? 0).toFixed(2)}</td>` : ''}${[row.removedG ?? 0, row.imbalanceG].map(value => `<td>${value.toPrecision(4)}</td>`).join('')}${hasInstCarbon ? `<td>${row.instantaneousImbalancePct == null ? '—' : row.instantaneousImbalancePct.toPrecision(3)}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : ''}
     ${sim!.diagnostics?.stageOperations?.map(row => `<p>${row.timeHours.toFixed(2)} h · ${escapeHtml(row.flipped ? t('studies.diag.opFlipped') : '')}${escapeHtml(row.stripDepthMm
       ? t('studies.diag.opStrip', { depth: row.stripDepthMm, removed: row.removedG.toPrecision(4) })
       : t('studies.diag.opContinue'))}</p>`).join('') ?? ''}
@@ -293,6 +300,8 @@ export class StudiesPanel {
   private validationSubstepConservation: SubstepConservationMode = 'legacy-frozen';
   private validationTextureModel: TextureDensityModel = 'legacy';
   private validationMolarExpansion = false;
+  private validationBuoyancyMode: BuoyancyMode = 'legacy';
+  private validationOvercoatModel: OvercoatModel = 'off';
   private validationSpeciesMode: SpeciesConvergenceMode = 'fixed';
   private validationSpeciesRtol = 1e-3;
   private validationSpeciesMaxIter = 40;
@@ -681,6 +690,8 @@ export class StudiesPanel {
       || this.validationSubstepConservation !== 'legacy-frozen'
       || this.validationTextureModel !== 'legacy'
       || this.validationMolarExpansion;
+    const hasActiveM10 = this.validationBuoyancyMode !== 'legacy'
+      || this.validationOvercoatModel !== 'off';
     const locale = getLocale();
     const gridChoices: Array<[string, MessageKey]> = [
       ['fast', 'studies.panel.gridFast'],
@@ -700,6 +711,10 @@ export class StudiesPanel {
         m9PropaneActive: sim?.config.kineticsModel === 'm9-propane-2tier-pah',
         wallActive: sim?.config.wallReactionMode === 'graphite-wall',
         dualScale: sim?.diagnostics?.dualScale,
+        buoyancy: sim?.diagnostics?.buoyancy,
+        axialWallProfile: sim?.diagnostics?.axialWallProfile,
+        overcoat: sim?.diagnostics?.overcoat,
+        overcoatActive: sim?.config.overcoatModel === 'external-crust',
       })}
       <section class="benchmark-panel"><h3>${escapeHtml(t('studies.panel.benchTitle'))}</h3>
         <label class="toolbar-select">${escapeHtml(t('studies.panel.sitesLabel'))}
@@ -747,6 +762,21 @@ export class StudiesPanel {
               </select>
             </label>
             <label class="checkbox-inline"><input id="matrix-molar-expansion" type="checkbox" ${this.validationMolarExpansion ? 'checked' : ''} ${this.validationRunning ? 'disabled' : ''}> <span>${escapeHtml(t('studies.panel.molarExpansionCheck'))}</span></label>
+          </div>
+        </details>
+        <details id="matrix-m10-options" class="matrix-m4-options" ${hasActiveM10 ? 'open' : ''}>
+          <summary>${escapeHtml(t('studies.panel.m10Summary'))}</summary>
+          <div class="matrix-m4-body">
+            <label class="toolbar-select">${escapeHtml(t('studies.panel.buoyancyLabel'))}
+              <select id="matrix-buoyancy-mode" ${this.validationRunning ? 'disabled' : ''}>
+                ${buoyancyModeOptions(this.validationBuoyancyMode)}
+              </select>
+            </label>
+            <label class="toolbar-select">${escapeHtml(t('studies.panel.overcoatLabel'))}
+              <select id="matrix-overcoat-model" ${this.validationRunning ? 'disabled' : ''}>
+                ${overcoatModelOptions(this.validationOvercoatModel)}
+              </select>
+            </label>
           </div>
         </details>
         <label class="toolbar-select">${escapeHtml(t('studies.panel.speciesModeLabel'))}
@@ -933,8 +963,10 @@ export class StudiesPanel {
         ? `${data.textureDensityModel}-`
         : data.textureDensityCoupling ? 'tex-' : '';
       const stefanTag = data.molarExpansionFlow ? 'stefan-' : '';
+      const buoyancyTag = data.buoyancyMode && data.buoyancyMode !== 'legacy' ? `${data.buoyancyMode}-` : '';
+      const overcoatTag = data.overcoatModel && data.overcoatModel !== 'off' ? `${data.overcoatModel}-` : '';
       const modeTag = data.speciesConvergenceMode === 'adaptive' ? 'adaptive-' : '';
-      downloadJson(`cvi-benchmark-${variant}${microTag}${kineticsTag}${wallTag}${orientTag}${thermalTag}${substepTag}${textureTag}${stefanTag}${modeTag}${this.validationGrid}-${new Date().toISOString().slice(0, 10)}.json`, data);
+      downloadJson(`cvi-benchmark-${variant}${microTag}${kineticsTag}${wallTag}${orientTag}${thermalTag}${substepTag}${textureTag}${stefanTag}${buoyancyTag}${overcoatTag}${modeTag}${this.validationGrid}-${new Date().toISOString().slice(0, 10)}.json`, data);
     });
     currentHost('#matrix-sites')?.addEventListener('change', event => {
       const value = parseSiteModel((event.currentTarget as HTMLSelectElement).value);
@@ -983,6 +1015,12 @@ export class StudiesPanel {
     });
     currentHost('#matrix-molar-expansion')?.addEventListener('change', event => {
       this.validationMolarExpansion = (event.currentTarget as HTMLInputElement).checked;
+    });
+    currentHost('#matrix-buoyancy-mode')?.addEventListener('change', event => {
+      this.validationBuoyancyMode = parseBuoyancyMode((event.currentTarget as HTMLSelectElement).value);
+    });
+    currentHost('#matrix-overcoat-model')?.addEventListener('change', event => {
+      this.validationOvercoatModel = parseOvercoatModel((event.currentTarget as HTMLSelectElement).value);
     });
     currentHost('#matrix-transfer')?.addEventListener('change', event => {
       currentHost('#matrix-settings')?.toggleAttribute('hidden', !(event.currentTarget as HTMLInputElement).checked);
@@ -1042,6 +1080,8 @@ export class StudiesPanel {
       const thermalBoundaryMode = parseThermalBoundaryMode(host.querySelector<HTMLSelectElement>('#matrix-thermal-boundary')!.value);
       const substepConservationMode = parseSubstepConservationMode(host.querySelector<HTMLSelectElement>('#matrix-substep-conservation')!.value);
       const molarExpansionFlow = host.querySelector<HTMLInputElement>('#matrix-molar-expansion')!.checked;
+      const buoyancyMode = parseBuoyancyMode(host.querySelector<HTMLSelectElement>('#matrix-buoyancy-mode')!.value);
+      const overcoatModel = parseOvercoatModel(host.querySelector<HTMLSelectElement>('#matrix-overcoat-model')!.value);
       if (kineticsModel !== 'legacy' && hydrogenSiteSaturation) {
         showMessageKey('studies.msg.m3Exclusive');
         return;
@@ -1059,6 +1099,8 @@ export class StudiesPanel {
       this.validationThermalBoundary = thermalBoundaryMode;
       this.validationSubstepConservation = substepConservationMode;
       this.validationMolarExpansion = molarExpansionFlow;
+      this.validationBuoyancyMode = buoyancyMode;
+      this.validationOvercoatModel = overcoatModel;
       const speciesConvergenceMode: SpeciesConvergenceMode =
         host.querySelector<HTMLSelectElement>('#matrix-species-mode')!.value === 'adaptive' ? 'adaptive' : 'fixed';
       const speciesRtol = speciesConvergenceMode === 'adaptive'
@@ -1106,6 +1148,8 @@ export class StudiesPanel {
       currentHost('#matrix-thermal-boundary')?.setAttribute('disabled', '');
       currentHost('#matrix-substep-conservation')?.setAttribute('disabled', '');
       currentHost('#matrix-molar-expansion')?.setAttribute('disabled', '');
+      currentHost('#matrix-buoyancy-mode')?.setAttribute('disabled', '');
+      currentHost('#matrix-overcoat-model')?.setAttribute('disabled', '');
       currentHost('#matrix-species-mode')?.setAttribute('disabled', '');
       currentHost('#matrix-species-rtol')?.setAttribute('disabled', '');
       currentHost('#matrix-species-max-iter')?.setAttribute('disabled', '');
@@ -1113,6 +1157,7 @@ export class StudiesPanel {
       currentHost('#validation-grid')?.setAttribute('disabled', '');
       const output = currentHost('#matrix-output');
       if (output) output.setAttribute('aria-busy', 'true');
+      const isM10Trial = buoyancyMode !== 'legacy' || overcoatModel !== 'off';
       const isM9Trial = isM9KineticsModel(kineticsModel);
       const isM8Trial = isM8MicrostructureModel(microstructureModel) || isM8KineticsModel(kineticsModel);
       const isM7Trial = isM7MicrostructureModel(microstructureModel) || isM7KineticsModel(kineticsModel);
@@ -1126,23 +1171,25 @@ export class StudiesPanel {
         || textureDensityCoupling
         || molarExpansionFlow;
       showMessageKey(
-        isM9Trial
-          ? 'studies.msg.runM9'
-          : isM8Trial
-            ? 'studies.msg.runM8'
-            : isM7Trial
-              ? 'studies.msg.runM7'
-              : isM6Trial
-                ? 'studies.msg.runM6'
-                : isM4Trial
-                  ? 'studies.msg.runM4'
-                  : isM3Trial
-                    ? 'studies.msg.runM3'
-                    : speciesConvergenceMode === 'adaptive'
-                      ? 'studies.msg.runAdaptive'
-                      : hydrogenSiteSaturation
-                        ? 'studies.msg.runSite'
-                        : 'studies.msg.runFixed',
+        isM10Trial
+          ? 'studies.msg.runM10'
+          : isM9Trial
+            ? 'studies.msg.runM9'
+            : isM8Trial
+              ? 'studies.msg.runM8'
+              : isM7Trial
+                ? 'studies.msg.runM7'
+                : isM6Trial
+                  ? 'studies.msg.runM6'
+                  : isM4Trial
+                    ? 'studies.msg.runM4'
+                    : isM3Trial
+                      ? 'studies.msg.runM3'
+                      : speciesConvergenceMode === 'adaptive'
+                        ? 'studies.msg.runAdaptive'
+                        : hydrogenSiteSaturation
+                          ? 'studies.msg.runSite'
+                          : 'studies.msg.runFixed',
       );
       try {
         const catalog = this.catalog ?? await this.loadCatalog();
@@ -1161,6 +1208,8 @@ export class StudiesPanel {
           textureDensityModel,
           textureDensityCoupling,
           molarExpansionFlow,
+          buoyancyMode,
+          overcoatModel,
           includeLi2008,
           li2008Boundary,
           li2008MinIterations,
@@ -1179,6 +1228,8 @@ export class StudiesPanel {
         if (textureDensityModel !== (result.textureDensityModel ?? 'legacy')) throw new Error(t('studies.err.mismatchTextureModel'));
         if (textureDensityCoupling !== Boolean(result.textureDensityCoupling ?? false)) throw new Error(t('studies.err.mismatchTextureCoupling'));
         if (molarExpansionFlow !== Boolean(result.molarExpansionFlow ?? false)) throw new Error(t('studies.err.mismatchMolarExpansion'));
+        if (buoyancyMode !== (result.buoyancyMode ?? 'legacy')) throw new Error(t('studies.err.mismatchBuoyancy'));
+        if (overcoatModel !== (result.overcoatModel ?? 'off')) throw new Error(t('studies.err.mismatchOvercoat'));
         if (speciesConvergenceMode !== (result.speciesConvergenceMode ?? 'fixed')) throw new Error(t('studies.err.mismatchSpeciesMode'));
         if (speciesConvergenceMode === 'adaptive' && result.speciesRelaxation != null
           && Math.abs(result.speciesRelaxation - speciesRelaxation) > 1e-9) {
@@ -1219,13 +1270,19 @@ export class StudiesPanel {
         if (includeLi2008 && Boolean(result.li2008Transfer?.molarExpansionFlow ?? result.molarExpansionFlow ?? false) !== molarExpansionFlow) {
           throw new Error(t('studies.err.mismatchMolarExpansion'));
         }
+        if (includeLi2008 && (result.li2008Transfer?.buoyancyMode ?? result.buoyancyMode ?? 'legacy') !== buoyancyMode) {
+          throw new Error(t('studies.err.mismatchBuoyancy'));
+        }
+        if (includeLi2008 && (result.li2008Transfer?.overcoatModel ?? result.overcoatModel ?? 'off') !== overcoatModel) {
+          throw new Error(t('studies.err.mismatchOvercoat'));
+        }
         this.validation = result;
         this.validationGrid = grid;
         const liveOutput = currentHost('#matrix-output');
         if (liveOutput) liveOutput.innerHTML = validationTable(catalog, this.validation, grid);
         currentHost('#matrix-export')?.removeAttribute('hidden');
-        const isFixedRun = Boolean(result.scorecard) && !isM9Trial && !isM8Trial && !isM7Trial && !isM6Trial && !isM3Trial && !isM4Trial && !hydrogenSiteSaturation
-          && speciesConvergenceMode !== 'adaptive' && result.inletControlMode !== 'velocity';
+        const isFixedRun = Boolean(result.scorecard) && !isM10Trial && !isM9Trial && !isM8Trial && !isM7Trial && !isM6Trial && !isM3Trial && !isM4Trial && !hydrogenSiteSaturation
+          && speciesConvergenceMode !== 'adaptive' && result.inletControlMode !== 'velocity' && result.interpretationCode !== 'BENCHMARK_INTERP_M10_TRIAL';
         showMessageKey(isFixedRun ? 'studies.msg.doneFixed' : 'studies.msg.doneTrial');
       } catch (err) {
         showRawMessage((err as Error).message);
@@ -1242,6 +1299,8 @@ export class StudiesPanel {
         currentHost('#matrix-thermal-boundary')?.removeAttribute('disabled');
         currentHost('#matrix-substep-conservation')?.removeAttribute('disabled');
         currentHost('#matrix-molar-expansion')?.removeAttribute('disabled');
+        currentHost('#matrix-buoyancy-mode')?.removeAttribute('disabled');
+        currentHost('#matrix-overcoat-model')?.removeAttribute('disabled');
         currentHost('#matrix-species-mode')?.removeAttribute('disabled');
         currentHost('#matrix-transfer')?.removeAttribute('disabled');
         currentHost('#matrix-boundary')?.removeAttribute('disabled');
