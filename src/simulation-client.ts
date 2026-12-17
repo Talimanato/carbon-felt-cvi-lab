@@ -431,6 +431,11 @@ function hasNonDefaultM8Options(config: Config): boolean {
     || config.kineticsModel === 'm8-propane-pah';
 }
 
+function hasNonDefaultM9Options(config: Config): boolean {
+  return config.kineticsModel === 'm9-methane-creck-pah'
+    || config.kineticsModel === 'm9-propane-2tier-pah';
+}
+
 export function calculateWorker(
   config: Config,
   arrangement?: ArrangementObject[],
@@ -441,6 +446,9 @@ export function calculateWorker(
   }
   if (config.speciesConvergenceMode === 'adaptive') {
     return Promise.reject(new Error(t('client.offline.adaptive')));
+  }
+  if (hasNonDefaultM9Options(config)) {
+    return Promise.reject(new Error(t('client.offline.m9')));
   }
   if (hasNonDefaultM8Options(config)) {
     return Promise.reject(new Error(t('client.offline.m8')));
@@ -641,6 +649,9 @@ export async function calculate(
   }
   if (config.speciesConvergenceMode === 'adaptive') {
     throw new Error(t('client.offline.adaptive'));
+  }
+  if (hasNonDefaultM9Options(config)) {
+    throw new Error(t('client.offline.m9'));
   }
   if (hasNonDefaultM8Options(config)) {
     throw new Error(t('client.offline.m8'));

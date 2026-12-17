@@ -1015,7 +1015,8 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     'WINDOW_M3_TS_BOSANQUET', 'WINDOW_M3_RIKVOLD_STELL', 'WINDOW_M3_FIBER_ORIENTATION',
     'WINDOW_M3_LH_SATURATED', 'WINDOW_M3_LH_PATHWAY', 'WINDOW_M6_PROPANE_PATHWAY', 'WINDOW_M6_HIGH_T_SOOT',
     'WINDOW_M6_GRAPHITE_WALL', 'WINDOW_M7_DUAL_SCALE_TOW', 'WINDOW_M7_HIGH_T_PAH_SOOT',
-    'WINDOW_M8_PROPANE_PAH', 'WINDOW_M8_LAMINATE_CRACK', 'WINDOW_M8_LAMINATE_HIGH_POROSITY_OOW', 'WINDOW_HIGH_T_ABOVE_1300C',
+    'WINDOW_M8_PROPANE_PAH', 'WINDOW_M8_LAMINATE_CRACK', 'WINDOW_M8_LAMINATE_HIGH_POROSITY_OOW',
+    'WINDOW_M9_METHANE_CRECK_PAH', 'WINDOW_M9_PROPANE_2TIER_PAH', 'WINDOW_HIGH_T_ABOVE_1300C',
     'WINDOW_M4_THERMAL_DANCKWERTS',
     'WINDOW_M4_SUBSTEP_CONSERVATION', 'WINDOW_M4_TEXTURE_ZHANG2002', 'WINDOW_M4_MOLAR_EXPANSION',
     'WINDOW_M3_KINETICS_PLUS_M4_TEXTURE', 'WINDOW_M3_KINETICS_PLUS_LEGACY_TEXTURE',
@@ -1071,7 +1072,7 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     assert.ok(accEn.includes('nominal') && accEn.includes('trend analysis'));
 
     const wEn = formatValidationIssues(validation);
-    assert.equal(wEn.length, 36);
+    assert.equal(wEn.length, 38);
     for (const line of wEn) assertNoCjk(line, 'formatValidationIssues en');
     assert.ok(wEn.some(s => s.includes('planar-xy')));
     assert.ok(wEn.some(s => s.includes('pfr-damped')));
@@ -1098,7 +1099,7 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     assert.ok(bZh[5].startsWith('第 0 步') && bZh[5].includes('+0.041%'));
     assert.ok(bZh[6].startsWith('第 2 步') && bZh[6].includes('-0.125%'));
     assert.ok(CJK_RE.test(formatValidationAccuracy(validation)));
-    assert.equal(formatValidationIssues(validation).length, 36);
+    assert.equal(formatValidationIssues(validation).length, 38);
     assert.ok(formatSolverWarnings(solverSim)[1].includes('等 5 件'));
     const notFittedZh = formatCalibrationNotFitted(['activation energies', 'gas-phase cracking rates', 'effective diffusivity correlations', 'reactor inlet geometry']);
     assert.deepEqual(notFittedZh, ['活化能', '气相裂解速率', '有效扩散率关联式', '反应器入口几何']);
@@ -1444,6 +1445,133 @@ test('M8 i18n parity: options, validation errors, CH4/H-imbalance audit, Burgio/
     assert.ok(blindEn.includes('Methane-only M8'));
     assert.ok(blindEn.includes('Pilot ID=300 mm'));
     assert.ok(blindEn.includes('same-lab-extension'));
+    assert.doesNotMatch(blindEn, /score-cell|\bPass\b|达标/);
+  });
+});
+
+test('M9 i18n parity: 1:1 EN/ZH keys, 0 CJK in en.ts, M9 kinetics options, validation, light-PAH audit, offline refusal & 6 blind presets', () => {
+  const enSrc = readFileSync(resolve(process.cwd(), 'src/locales/en.ts'), 'utf8');
+  assert.equal(/[\u4e00-\u9fff]/.test(enSrc), false, 'src/locales/en.ts must contain zero CJK characters');
+
+  const enKeys = Object.keys(en).sort();
+  const zhKeys = Object.keys(zhCN).sort();
+  assert.deepEqual(enKeys, zhKeys, 'en.ts and zh-CN.ts must maintain strict 1:1 key parity');
+
+  const requiredM9Keys: MessageKey[] = [
+    'solver.m9Hint',
+    'acceptance.speciesMetric.lightPah',
+    'acceptance.kineticsModel.m9-methane-creck-pah',
+    'acceptance.kineticsModel.m9-propane-2tier-pah',
+    'acceptance.window.WINDOW_M9_METHANE_CRECK_PAH',
+    'acceptance.window.WINDOW_M9_PROPANE_2TIER_PAH',
+    'acceptance.audit.dtOutletLightPahPpm',
+    'acceptance.audit.dtPeakLightPahMolM3',
+    'acceptance.transfer.m9Kinetics',
+    'acceptance.transfer.m9Config',
+    'acceptance.val.trialPartM9Kinetics',
+    'acceptance.val.bannerM9Kinetics',
+    'acceptance.blind.preset.m9-methane-creck-pah',
+    'acceptance.blind.preset.m9-methane-creck-pah-wall',
+    'acceptance.blind.preset.m9-propane-2tier-pah',
+    'acceptance.blind.preset.m9-dual-scale-propane-2tier-pah',
+    'acceptance.blind.preset.m9-dual-scale-propane-2tier-pah-wall',
+    'acceptance.blind.preset.m9-laminate-propane-2tier-pah',
+    'acceptance.blind.skipM9MethaneOnly',
+    'acceptance.blind.skipM9PropaneOnly',
+    'studies.eq.lightPah',
+    'studies.diag.colLightPahPpm',
+    'studies.msg.runM9',
+    'prod.sootQuantLightPah',
+    'prod.sootQuantPeakLightPah',
+    'report.bullet.m9MethaneCreckPahKinetics',
+    'report.bullet.m9Propane2TierPahKinetics',
+    'report.kpiOutletLightPah',
+    'validate.m9MethaneCreckPahEngine',
+    'validate.m9Propane2TierPahEngine',
+    'client.offline.m9',
+  ];
+  for (const key of requiredM9Keys) {
+    assertNoCjk(tFor('en', key), key);
+    assert.ok(tFor('zh-CN', key).length > 0, `zh-CN missing non-empty copy for ${key}`);
+  }
+
+  withLocale('en', () => {
+    assertNoCjk(kineticsModelOptions('m9-methane-creck-pah', { gas: 'methane' }), 'kineticsModelOptions M9 CH4');
+    assertNoCjk(kineticsModelOptions('m9-propane-2tier-pah', { gas: 'propane' }), 'kineticsModelOptions M9 C3H8');
+
+    assert.throws(
+      () => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm9-methane-creck-pah' }),
+      err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'validateConfig m9-methane-creck-pah propane');
+        return /methane/i.test(err.message);
+      },
+    );
+    assert.throws(
+      () => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm9-propane-2tier-pah' }),
+      err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'validateConfig m9-propane-2tier-pah methane');
+        return /propane/i.test(err.message);
+      },
+    );
+
+    const auditEn = auditSummary(
+      {
+        carbonLimitPct: 1,
+        carbonImbalancePct: 9.0e-11,
+        carbonImbalanceG: 1e-12,
+        maxFlowImbalancePct: 0.003,
+        solidInventoryDefectG: 4.1e-15,
+        maxAbsEnergyEquationDefectW: null,
+        sootCarbonLossPct: 6.5,
+        sootYieldPct: 14.2,
+        wallDepositionPct: 2.8,
+        outletCh4MolPct: 18.2,
+        outletLightPahPpm: 124.6,
+        peakLightPahMolM3: 5.9e-4,
+        outletPahPpm: 38.4,
+        peakPahMolM3: 1.6e-4,
+        maxHydrogenImbalancePct: 8.5e-9,
+      },
+      { m6Active: true, m9Active: true, m9PropaneActive: true, wallActive: true },
+    );
+    assertNoCjk(auditEn, 'auditSummary M9 2-tier PAH');
+    assert.ok(auditEn.includes('124.60 ppm') && auditEn.includes('38.40 ppm') && auditEn.includes('18.20%'));
+
+    const blindEn = blindValidationResultsHtml({
+      protocol: 'Phase-M9-Blind',
+      split: 'blind',
+      scored: false,
+      scorecard: null,
+      frozenParameters: true,
+      zeroFitting: true,
+      gridResolution: 'standard',
+      elapsedSec: 2.7,
+      results: {
+        'vignoles2012-lcts-propane': {
+          sourceId: 'vignoles2012-lcts-propane',
+          split: 'blind',
+          presets: [
+            { modelPreset: 'm9-methane-creck-pah', skipped: true, skipCode: 'PRESET_METHANE_ONLY' },
+            { modelPreset: 'm9-methane-creck-pah-wall', skipped: true, skipCode: 'PRESET_METHANE_ONLY' },
+          ],
+        },
+        'burgio2014-enea-pilot-methane': {
+          sourceId: 'burgio2014-enea-pilot-methane',
+          split: 'blind',
+          presets: [
+            { modelPreset: 'm9-propane-2tier-pah', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+            { modelPreset: 'm9-dual-scale-propane-2tier-pah', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+            { modelPreset: 'm9-dual-scale-propane-2tier-pah-wall', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+            { modelPreset: 'm9-laminate-propane-2tier-pah', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+          ],
+        },
+      },
+    });
+    assertNoCjk(blindEn, 'blindValidationResultsHtml M9 skips');
+    assert.ok(blindEn.includes('Methane-only M9 CRECK 2-tier PAH'));
+    assert.ok(blindEn.includes('Propane-only M9 2-tier PAH'));
     assert.doesNotMatch(blindEn, /score-cell|\bPass\b|达标/);
   });
 });

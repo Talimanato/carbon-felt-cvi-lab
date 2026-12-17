@@ -11,6 +11,7 @@ import {
   DEFAULT,
   EXTENDED_TP_KINETICS_MODELS,
   HIGH_T_METHANE_KINETICS_MODELS,
+  METHANE_KINETICS_MODELS,
   PROPANE_KINETICS_MODELS,
   isExtendedTpKinetics,
   isHighTempMethaneKinetics,
@@ -19,6 +20,8 @@ import {
   simulate,
   temperatureBoundsForKinetics,
   validateConfig,
+  type BlindDatasetRunResult,
+  type BlindPresetRunRow,
   type BoundaryAudit,
   type DualScaleDiagnostics,
   type KineticsModel,
@@ -50,6 +53,7 @@ import {
   isM7MicrostructureModel,
   isM8KineticsModel,
   isM8MicrostructureModel,
+  isM9KineticsModel,
   isPresetMethaneCompatible,
   isPresetPropaneCompatible,
   kineticsModelOptions,
@@ -2408,7 +2412,8 @@ test('M7 option builders, parsers, two-scale/OpenFOAM rejection, conditional 145
   // HIGH_T_METHANE_KINETICS_MODELS & conditional 1450 C / 0.25 kPa bounds
   assert.equal(HIGH_T_METHANE_KINETICS_MODELS.has('m6-high-t-soot'), true);
   assert.equal(HIGH_T_METHANE_KINETICS_MODELS.has('m7-high-t-pah-soot'), true);
-  assert.equal(HIGH_T_METHANE_KINETICS_MODELS.size, 2);
+  assert.equal(HIGH_T_METHANE_KINETICS_MODELS.has('m9-methane-creck-pah'), true);
+  assert.equal(HIGH_T_METHANE_KINETICS_MODELS.size, 3);
   assert.equal(isHighTempMethaneKinetics('m6-high-t-soot'), true);
   assert.equal(isHighTempMethaneKinetics('m7-high-t-pah-soot'), true);
   assert.equal(isHighTempMethaneKinetics('m3-lh-pathway'), false);
@@ -3750,5 +3755,683 @@ test('M8 offline refusal guards, hydrateBackendSimulation additive M8 diagnostic
   assert.ok(css.includes('.blind-lineage-pill'));
   assert.ok(css.includes('.blind-pilot-pill'));
   assert.ok(css.includes('.blind-caveat-note'));
+  assert.ok(css.includes('white-space: nowrap'));
+});
+
+test('M9 option builders, parsers, gas compatibility, strict guards, 1450C/0.25kPa bounds, and provenance demotion', () => {
+  assert.equal(parseKineticsModel('m9-methane-creck-pah'), 'm9-methane-creck-pah');
+  assert.equal(parseKineticsModel('m9-propane-2tier-pah'), 'm9-propane-2tier-pah');
+  assert.throws(() => parseKineticsModel('m9-unknown'));
+  assert.equal(isM9KineticsModel('m9-methane-creck-pah'), true);
+  assert.equal(isM9KineticsModel('m9-propane-2tier-pah'), true);
+  assert.equal(isM9KineticsModel('m8-propane-pah'), false);
+  assert.equal(isM9KineticsModel('m7-high-t-pah-soot'), false);
+  assert.equal(isM9KineticsModel('legacy'), false);
+
+  // Set membership & extended T/P predicates
+  assert.equal(METHANE_KINETICS_MODELS.has('m9-methane-creck-pah'), true);
+  assert.equal(METHANE_KINETICS_MODELS.has('m9-propane-2tier-pah'), false);
+  assert.equal(PROPANE_KINETICS_MODELS.has('m9-propane-2tier-pah'), true);
+  assert.equal(PROPANE_KINETICS_MODELS.has('m9-methane-creck-pah'), false);
+  assert.equal(HIGH_T_METHANE_KINETICS_MODELS.has('m9-methane-creck-pah'), true);
+  assert.equal(HIGH_T_METHANE_KINETICS_MODELS.has('m9-propane-2tier-pah'), false);
+  assert.equal(HIGH_T_METHANE_KINETICS_MODELS.size, 3);
+  assert.equal(EXTENDED_TP_KINETICS_MODELS.has('m9-methane-creck-pah'), true);
+  assert.equal(EXTENDED_TP_KINETICS_MODELS.has('m9-propane-2tier-pah'), true);
+  assert.equal(EXTENDED_TP_KINETICS_MODELS.size, 5);
+
+  assert.equal(isHighTempMethaneKinetics('m9-methane-creck-pah'), true);
+  assert.equal(isHighTempMethaneKinetics('m9-propane-2tier-pah'), false);
+  assert.equal(isExtendedTpKinetics('m9-methane-creck-pah'), true);
+  assert.equal(isExtendedTpKinetics('m9-propane-2tier-pah'), true);
+
+  // Strict gas compatibility
+  assert.equal(isKineticsModelCompatibleWithGas('m9-methane-creck-pah', 'methane'), true);
+  assert.equal(isKineticsModelCompatibleWithGas('m9-methane-creck-pah', 'propane'), false);
+  assert.equal(isKineticsModelCompatibleWithGas('m9-methane-creck-pah', 'argon'), false);
+  assert.equal(isKineticsModelCompatibleWithGas('m9-propane-2tier-pah', 'propane'), true);
+  assert.equal(isKineticsModelCompatibleWithGas('m9-propane-2tier-pah', 'methane'), false);
+  assert.equal(isKineticsModelCompatibleWithGas('m9-propane-2tier-pah', 'argon'), false);
+
+  // Dynamic 800-1450 C and 0.25-100 kPa bounds for both M9 kinetics models
+  for (const model of ['m9-methane-creck-pah', 'm9-propane-2tier-pah'] as const) {
+    assert.deepEqual(temperatureBoundsForKinetics(model), [800, 1450]);
+    assert.deepEqual(pressureBoundsForKinetics(model), [0.25, 100]);
+    assert.deepEqual(sweepBoundsForParameter('temperature', model), [800, 1450]);
+    assert.deepEqual(sweepBoundsForParameter('pressure', model), [0.25, 100]);
+
+    const sweepTempHtml = withLocale('en', () => sweepPanel(
+      null,
+      { parameter: 'temperature', minValue: 1000, maxValue: 1450, steps: 5, running: false },
+      model,
+    ));
+    assert.match(sweepTempHtml, /id="sweep-max"[^>]*min="800" max="1450"/);
+    const sweepPressHtml = withLocale('en', () => sweepPanel(
+      null,
+      { parameter: 'pressure', minValue: 0.25, maxValue: 20, steps: 5, running: false },
+      model,
+    ));
+    assert.match(sweepPressHtml, /id="sweep-min"[^>]*min="0\.25" max="100"/);
+  }
+
+  // Gas-aware option rendering & methaneOnly CVI-7/1 filtering
+  const kinMethaneEn = withLocale('en', () => kineticsModelOptions('m9-methane-creck-pah', { gas: 'methane' }));
+  assert.match(kinMethaneEn, /value="m9-methane-creck-pah" selected>/);
+  assert.match(kinMethaneEn, /<option value="m9-propane-2tier-pah"  disabled>/);
+  assert.equal(/[\u4e00-\u9fff]/.test(kinMethaneEn), false);
+
+  const kinPropaneEn = withLocale('en', () => kineticsModelOptions('m9-propane-2tier-pah', { gas: 'propane' }));
+  assert.match(kinPropaneEn, /value="m9-propane-2tier-pah" selected>/);
+  assert.match(kinPropaneEn, /<option value="m9-methane-creck-pah"  disabled>/);
+  assert.equal(/[\u4e00-\u9fff]/.test(kinPropaneEn), false);
+
+  const cviMethaneOpts = withLocale('en', () => kineticsModelOptions('legacy', { methaneOnly: true }));
+  assert.equal(cviMethaneOpts.includes('m9-methane-creck-pah'), true);
+  assert.equal(cviMethaneOpts.includes('m9-propane-2tier-pah'), false);
+
+  // Valid M9-A methane config at 1450 C / 0.25 kPa across root, zones, schedule, and all 5 microstructures
+  const validM9Methane = validateConfig({
+    ...DEFAULT,
+    gas: 'methane',
+    microstructureModel: 'ts-bosanquet',
+    kineticsModel: 'm9-methane-creck-pah',
+    wallReactionMode: 'graphite-wall',
+    temperature: 1450,
+    pressure: 0.25,
+    zoneTemperatures: [1380, 1420, 1450],
+    schedule: [
+      { hours: 6, temperature: 1300, pressure: 0.5, flow: 4, ramp: false, flip: false, stripDepthMm: 0 },
+      { hours: 6, temperature: 1450, pressure: 0.25, flow: 4, ramp: true, flip: false, stripDepthMm: 0 },
+    ],
+    kineticScaleSource: 'calibrated',
+    kineticScaleModelVersion: CURRENT_KINETIC_MODEL_VERSION,
+  });
+  assert.equal(validM9Methane.kineticsModel, 'm9-methane-creck-pah');
+  assert.equal(validM9Methane.temperature, 1450);
+  assert.equal(validM9Methane.pressure, 0.25);
+  assert.equal(validM9Methane.kineticScaleSource, 'manual');
+
+  // Valid M9-B propane config at 1450 C / 0.25 kPa across root, zones, schedule, and laminate crack
+  const validM9Propane = validateConfig({
+    ...DEFAULT,
+    gas: 'propane',
+    microstructureModel: 'm8-laminate-crack',
+    kineticsModel: 'm9-propane-2tier-pah',
+    wallReactionMode: 'graphite-wall',
+    temperature: 1450,
+    pressure: 0.25,
+    zoneTemperatures: [1390, 1430, 1450],
+    schedule: [
+      { hours: 8, temperature: 1400, pressure: 0.5, flow: 5, ramp: false, flip: false, stripDepthMm: 0 },
+      { hours: 8, temperature: 1450, pressure: 0.25, flow: 5, ramp: true, flip: false, stripDepthMm: 0 },
+    ],
+    kineticScaleSource: 'multi-calibrated',
+  });
+  assert.equal(validM9Propane.kineticsModel, 'm9-propane-2tier-pah');
+  assert.equal(validM9Propane.temperature, 1450);
+  assert.equal(validM9Propane.pressure, 0.25);
+  assert.equal(validM9Propane.kineticScaleSource, 'manual');
+
+  // All 5 microstructures compose cleanly with both M9 kinetics models
+  for (const micro of ['legacy', 'ts-bosanquet', 'rikvold-stell-ts', 'm7-dual-scale-tow', 'm8-laminate-crack'] as const) {
+    assert.equal(validateConfig({ ...DEFAULT, gas: 'methane', microstructureModel: micro, kineticsModel: 'm9-methane-creck-pah' }).kineticsModel, 'm9-methane-creck-pah');
+    assert.equal(validateConfig({ ...DEFAULT, gas: 'propane', microstructureModel: micro, kineticsModel: 'm9-propane-2tier-pah' }).kineticsModel, 'm9-propane-2tier-pah');
+  }
+
+  // Strict opt-in guards for m9-methane-creck-pah
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm9-methane-creck-pah' }), /m9-methane-creck-pah|甲烷|methane/i);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'argon', kineticsModel: 'm9-methane-creck-pah' }), /m9-methane-creck-pah|甲烷|methane/i);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm9-methane-creck-pah', solverEngine: 'openfoam-cantera' }), /Python FVM/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm9-methane-creck-pah', couplingMode: 'two-scale', layout: 'stack' }), /Python FVM|双向耦合/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm9-methane-creck-pah', mechanismYaml: 'species: [CH4]' }), /Cantera|YAML/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm9-methane-creck-pah', hydrogenSiteSaturation: true }), /互斥|exclusive/i);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm9-methane-creck-pah', hydrogenSiteSaturation: 'local' }), /互斥|exclusive/i);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm9-methane-creck-pah', temperature: 1451 }), /1450/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm9-methane-creck-pah', pressure: 0.2 }), /0\.25/);
+
+  // Strict opt-in guards for m9-propane-2tier-pah
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm9-propane-2tier-pah' }), /m9-propane-2tier-pah|丙烷|propane/i);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'argon', kineticsModel: 'm9-propane-2tier-pah' }), /m9-propane-2tier-pah|丙烷|propane/i);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm9-propane-2tier-pah', solverEngine: 'openfoam-cantera' }), /Python FVM/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm9-propane-2tier-pah', couplingMode: 'two-scale', layout: 'stack' }), /Python FVM|双向耦合/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm9-propane-2tier-pah', mechanismYaml: 'species: [C3H8]' }), /Cantera|YAML/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm9-propane-2tier-pah', hydrogenSiteSaturation: true }), /甲烷|methane|互斥|exclusive/i);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm9-propane-2tier-pah', temperature: 1451 }), /1450/);
+  assert.throws(() => validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm9-propane-2tier-pah', pressure: 0.2 }), /0\.25/);
+});
+
+test('M9 validationTable trial banners (zero CVI-7/1), transferTable M9 header, lightPah species label, and WINDOW_M9_* codes in en (0 CJK) and zh-CN', () => {
+  assert.equal(withLocale('en', () => speciesMetricLabel('lightPah')), 'Light PAH (C₁₀H₈)');
+  assert.equal(withLocale('zh-CN', () => speciesMetricLabel('lightPah')), '轻质芳烃萘 C₁₀H₈');
+
+  const steps: SpeciesConvergenceStep[] = [
+    {
+      stepIndex: 0,
+      timeHours: 12,
+      mode: 'adaptive',
+      iterations: 16,
+      converged: true,
+      stopReason: 'converged',
+      worstSpecies: 'lightPah',
+      worstMetric: 'lightPah',
+      updateNorm: 2.2e-4,
+      speciesUpdateNorm: 2.2e-4,
+      depositionChange: 5.4e-5,
+      depositionIntegralChange: 3.1e-5,
+      linearResidualMax: 1e-11,
+      instantaneousCarbonImbalancePct: 1.4e-10,
+    },
+  ];
+  const stepTableEn = withLocale('en', () => speciesConvergenceStepTable(steps));
+  assert.match(stepTableEn, /Light PAH \(C₁₀H₈\)/);
+  assert.equal(/[\u4e00-\u9fff]/.test(stepTableEn), false);
+  const stepTableZh = withLocale('zh-CN', () => speciesConvergenceStepTable(steps));
+  assert.match(stepTableZh, /轻质芳烃萘 C₁₀H₈/);
+
+  const m9WindowCodes = ['WINDOW_M9_METHANE_CRECK_PAH', 'WINDOW_M9_PROPANE_2TIER_PAH'];
+  const winEn = withLocale('en', () => formatValidationIssues({
+    quantitativeStatus: 'uncalibrated-nominal-model',
+    kineticScale: 1,
+    accuracyStatement: '',
+    windowIssueCodes: m9WindowCodes,
+    windowIssueEntries: m9WindowCodes.map(code => ({ code })),
+    requiredForPaperReproduction: [],
+  }));
+  assert.equal(winEn.length, 2);
+  for (const msg of winEn) {
+    assert.equal(/[\u4e00-\u9fff]/.test(msg), false, `EN M9 window issue must have 0 CJK: ${msg}`);
+  }
+  assert.match(winEn[0], /m9-methane-creck-pah.*C₁₀H₈.*C₁₆H₁₀/);
+  assert.match(winEn[1], /m9-propane-2tier-pah.*C₁₀H₈\/C₁₆H₁₀/);
+
+  const winZh = withLocale('zh-CN', () => formatValidationIssues({
+    quantitativeStatus: 'uncalibrated-nominal-model',
+    kineticScale: 1,
+    accuracyStatement: '',
+    windowIssueCodes: m9WindowCodes,
+    windowIssueEntries: m9WindowCodes.map(code => ({ code })),
+    requiredForPaperReproduction: [],
+  }));
+  assert.match(winZh[0], /m9-methane-creck-pah/);
+  assert.match(winZh[1], /m9-propane-2tier-pah/);
+
+  // validationTable excludes M9 trials from CVI-7/1 fixed pass badges
+  const baseCatalog: Matrix = {
+    quantitativeCases: [],
+    li2008Source: { paper: 'Li 2008', doi: '10.1016/j.compscitech.2007.07.007', knownGap: 'Proxy' },
+  };
+  const metric = { value: 7.4, limit: 15, stretch: 10, passed: true };
+  const devMetrics = {
+    meanGainPct: metric,
+    worstEndpointPct: metric,
+    worstRadialRMSE: { value: 0.21, limit: 0.35, stretch: 0.25, passed: true },
+    worstCarbonPct: { value: 0.01, limit: 1.0, stretch: 0.5, passed: true },
+  };
+  for (const model of ['m9-methane-creck-pah', 'm9-propane-2tier-pah'] as const) {
+    const m9Run: Matrix = {
+      ...baseCatalog,
+      kineticsModel: model,
+      scorecard: { protocol: 'CVI-7/1', metrics: devMetrics },
+      developmentMetrics: devMetrics,
+      li2008Transfer: {
+        source: baseCatalog.li2008Source!,
+        macroSteps: 4,
+        boundary: 'sealed-2mm',
+        kineticsModel: model,
+        cases: [],
+      },
+    };
+    const valEn = withLocale('en', () => validationTable(baseCatalog, m9Run, 'standard'));
+    assert.equal(/[\u4e00-\u9fff]/.test(valEn), false);
+    assert.equal(valEn.includes('CVI-7/1 · Standard Grid'), false, `${model} trial must never emit fixed CVI-7/1 header`);
+    assert.match(valEn, new RegExp(`M9 Kinetics\\(${model}\\) Trial`));
+    assert.match(valEn, /M9 two-tier PAH \(C₁₀H₈ \+ C₁₆H₁₀\) \+ soot kinetics trial/);
+    assert.match(valEn, /M9 trial setup: M9 2-tier PAH kinetics/);
+
+    const valZh = withLocale('zh-CN', () => validationTable(baseCatalog, m9Run, 'standard'));
+    assert.equal(valZh.includes('CVI-7/1 · 标准网格'), false);
+    assert.match(valZh, new RegExp(`M9 动力学\\(${model}\\)试算`));
+    assert.match(valZh, /M9 试算配置：M9 两级 PAH 动力学/);
+  }
+});
+
+test('M9 two-tier PAH telemetry (outletLightPahPpm & peakLightPahMolM3) renders cleanly in auditSummary, report.ts, and ProductionPanels', async () => {
+  const audit = {
+    carbonLimitPct: 1,
+    carbonImbalancePct: 8.5e-11,
+    maxInstantaneousCarbonImbalancePct: 1.1e-10,
+    carbonImbalanceG: 9.2e-13,
+    maxFlowImbalancePct: 0.003,
+    solidInventoryDefectG: 4.1e-15,
+    maxAbsEnergyEquationDefectW: null,
+    sootCarbonLossPct: 6.52,
+    sootYieldPct: 14.8,
+    sootFluxMolS: 0.00041,
+    sootAerosolG: 0.18,
+    peakSootAreaMInv: 5.4,
+    wallDepositionPct: 3.12,
+    wallFluxMolS: 0.00015,
+    wallDepositedG: 0.095,
+    outletCh4MolPct: 18.75,
+    ch4CarbonFluxMolS: 3.8e-5,
+    outletLightPahPpm: 128.45,
+    peakLightPahMolM3: 6.42e-4,
+    lightPahCarbonFluxMolS: 1.12e-5,
+    outletPahPpm: 39.18,
+    peakPahMolM3: 1.74e-4,
+    pahFluxMolS: 2.9e-7,
+    pahCarbonFluxMolS: 4.64e-6,
+    maxHydrogenImbalancePct: 9.4e-9,
+  };
+
+  const auditEn = withLocale('en', () => auditSummary(audit, {
+    m6Active: true,
+    m9Active: true,
+    m9PropaneActive: true,
+    wallActive: true,
+  }));
+  assert.equal(/[\u4e00-\u9fff]/.test(auditEn), false);
+  assert.match(auditEn, /Outlet CH₄ Bypass \(%\)[\s\S]*18\.75%/);
+  assert.match(auditEn, /Outlet Light PAH \(C₁₀H₈\)[\s\S]*128\.45 ppm/);
+  assert.match(auditEn, /Peak Light PAH Conc\.[\s\S]*6\.42e-4 mol\/m³/);
+  assert.match(auditEn, /Outlet Heavy PAH \(C₁₆H₁₀\)[\s\S]*39\.18 ppm/);
+  assert.match(auditEn, /Max Hydrogen Imbalance[\s\S]*9\.40e-9%/);
+
+  const auditZh = withLocale('zh-CN', () => auditSummary(audit, {
+    m6Active: true,
+    m9Active: true,
+    m9PropaneActive: true,
+    wallActive: true,
+  }));
+  assert.match(auditZh, /出口轻质芳烃 \(C₁₀H₈\)[\s\S]*128\.45 ppm/);
+  assert.match(auditZh, /峰值轻质芳烃浓度[\s\S]*6\.42e-4 mol\/m³/);
+  assert.match(auditZh, /出口重质芳烃 \(C₁₆H₁₀\)[\s\S]*39\.18 ppm/);
+
+  // Verify both M9-A (methane) and M9-B (propane) in report.ts & ProductionPanels
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker {}',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { ProductionPanels } = await import('../src/ui/production-panels.ts');
+    const prodPanel = new ProductionPanels();
+
+    for (const [gas, kineticsModel, bulletEnRe, bulletZhRe] of [
+      ['methane', 'm9-methane-creck-pah', /M9 methane CRECK 2-tier PAH kinetics trial/, /M9 甲烷 CRECK 两级芳烃动力学试算/],
+      ['propane', 'm9-propane-2tier-pah', /M9 propane 2-tier PAH kinetics trial/, /M9 丙烷两级芳烃动力学试算/],
+    ] as const) {
+      const sim = simulate(validateConfig({
+        ...DEFAULT,
+        gas,
+        microstructureModel: 'ts-bosanquet',
+        kineticsModel,
+        wallReactionMode: 'graphite-wall',
+        temperature: 1300,
+        pressure: 2.0,
+        hours: 10,
+      }));
+      sim.sootRisk = {
+        riskIndex: 0.72,
+        level: 'moderate',
+        peakLocationMm: [0, 70, 0],
+        recommendation: 'Moderate soot risk',
+        sootCarbonLossPct: 6.52,
+        sootYieldPct: 14.8,
+        wallDepositionPct: 3.12,
+        outletCh4MolPct: gas === 'propane' ? 18.75 : undefined,
+        outletLightPahPpm: 128.45,
+        peakLightPahMolM3: 6.42e-4,
+        lightPahCarbonFluxMolS: 1.12e-5,
+        outletPahPpm: 39.18,
+        peakPahMolM3: 1.74e-4,
+      };
+      sim.diagnostics = {
+        pressureDropPa: 0.14,
+        massImbalancePct: 0.003,
+        reynolds: 2.6,
+        carbonEfficiencyPct: 21.5,
+        meanThiele: 0.76,
+        maxThiele: 1.24,
+        crustingRatio: 1.16,
+        feltMeanTempC: 1300,
+        feltDeltaTempC: 6,
+        thermalPowerKw: 4.0,
+        emPowerKw: 0,
+        ecviVoltageV: 0,
+        ecviResistanceOhm: 0,
+        emApplicable: false,
+        finalMeanDensity: 1.12,
+        finalUniformity: 90,
+        finalGainG: 11.4,
+        finalPorosityPct: 34,
+        converged: true,
+        numericalAudit: { ...audit, outletCh4MolPct: gas === 'propane' ? 18.75 : undefined },
+        sootCarbonLossPct: 6.52,
+        sootYieldPct: 14.8,
+        wallDepositionPct: 3.12,
+        outletCh4MolPct: gas === 'propane' ? 18.75 : undefined,
+        outletLightPahPpm: 128.45,
+        peakLightPahMolM3: 6.42e-4,
+        lightPahCarbonFluxMolS: 1.12e-5,
+        outletPahPpm: 39.18,
+        peakPahMolM3: 1.74e-4,
+        maxHydrogenImbalancePct: 9.4e-9,
+      };
+
+      const reportEn = withLocale('en', () => generateEngineeringReportHtml(sim, 0));
+      assert.equal(/[\u4e00-\u9fff]/.test(reportEn), false, `EN report for ${kineticsModel} must have 0 CJK`);
+      assert.match(reportEn, bulletEnRe);
+      assert.match(reportEn, /<div class="kpi"><span>Outlet Light PAH \(C₁₀H₈\)<\/span><strong>128\.45 ppm · peak 6\.42e-4 mol\/m³<\/strong><\/div>/);
+      assert.match(reportEn, /<div class="kpi"><span>Outlet Heavy PAH \(C₁₆H₁₀\)<\/span><strong>39\.18 ppm · peak 1\.74e-4 mol\/m³<\/strong><\/div>/);
+
+      const reportZh = withLocale('zh-CN', () => generateEngineeringReportHtml(sim, 0));
+      assert.match(reportZh, bulletZhRe);
+      assert.match(reportZh, /<div class="kpi"><span>出口轻质芳烃 \(C₁₀H₈\)<\/span><strong>128\.45 ppm · 峰值 6\.42e-4 mol\/m³<\/strong><\/div>/);
+      assert.match(reportZh, /<div class="kpi"><span>出口重质芳烃 \(C₁₆H₁₀\)<\/span><strong>39\.18 ppm · 峰值 1\.74e-4 mol\/m³<\/strong><\/div>/);
+
+      const prodEn = withLocale('en', () => prodPanel.renderMarkup(sim));
+      assert.equal(/[\u4e00-\u9fff]/.test(prodEn), false, `EN ProductionPanels for ${kineticsModel} must have 0 CJK`);
+      assert.match(prodEn, /Outlet Light PAH \(C₁₀H₈\) 128\.45 ppm/);
+      assert.match(prodEn, /Peak Light PAH 6\.42e-4 mol\/m³/);
+      assert.match(prodEn, /Outlet PAH 39\.18 ppm/);
+      assert.match(prodEn, /H imbal\. 9\.40e-9%/);
+
+      const prodZh = withLocale('zh-CN', () => prodPanel.renderMarkup(sim));
+      assert.match(prodZh, /出口轻质 PAH \(C₁₀H₈\) 128\.45 ppm/);
+      assert.match(prodZh, /峰值轻质 PAH 6\.42e-4 mol\/m³/);
+      assert.match(prodZh, /出口重质 PAH 39\.18 ppm/);
+      assert.match(prodZh, /氢守恒偏差 9\.40e-9%/);
+    }
+
+    // Legacy / pre-M9 runs omitting outletLightPahPpm must NOT emit Light PAH labels
+    const legacySim = simulate(validateConfig({ ...DEFAULT, kineticsModel: 'm7-high-t-pah-soot', temperature: 1300, hours: 10 }));
+    legacySim.diagnostics = {
+      pressureDropPa: 0.1,
+      massImbalancePct: 0.002,
+      reynolds: 2.0,
+      carbonEfficiencyPct: 18,
+      meanThiele: 0.5,
+      maxThiele: 1.0,
+      crustingRatio: 1.1,
+      feltMeanTempC: 1300,
+      feltDeltaTempC: 5,
+      thermalPowerKw: 3.5,
+      emPowerKw: 0,
+      ecviVoltageV: 0,
+      ecviResistanceOhm: 0,
+      emApplicable: false,
+      finalMeanDensity: 0.85,
+      finalUniformity: 90,
+      finalGainG: 10,
+      finalPorosityPct: 48,
+      outletPahPpm: 40.0,
+      outletLightPahPpm: null,
+    };
+    const legacyProdEn = withLocale('en', () => prodPanel.renderMarkup(legacySim));
+    assert.equal(legacyProdEn.includes('Light PAH'), false);
+    const legacyRepEn = withLocale('en', () => generateEngineeringReportHtml(legacySim, 0));
+    assert.equal(legacyRepEn.includes('Outlet Light PAH'), false);
+  } finally {
+    hooks.deregister();
+  }
+});
+
+test('M9 8-dataset / 23-preset blind UI registers all 23 presets (6 new M9), compact single-line Preset cells, symmetric skips, and zero score-cell/Pass', () => {
+  const all23Presets = [
+    // 17 existing (M4/M6/M7/M8)
+    { id: 'legacy', label: 'Legacy', microstructureModel: 'legacy' as const, kineticsModel: 'legacy' as const, supportedGases: ['methane' as const, 'propane' as const] },
+    { id: 'ts-bosanquet', label: 'M3 TS', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'legacy' as const, supportedGases: ['methane' as const, 'propane' as const] },
+    { id: 'rikvold-stell-ts', label: 'M3 RS-TS', microstructureModel: 'rikvold-stell-ts' as const, kineticsModel: 'legacy' as const, supportedGases: ['methane' as const, 'propane' as const] },
+    { id: 'm3-lh-saturated', label: 'M3 LH Sat', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm3-lh-saturated' as const, supportedGases: ['methane' as const] },
+    { id: 'm3-lh-pathway', label: 'M3 LH Path', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm3-lh-pathway' as const, supportedGases: ['methane' as const] },
+    { id: 'm6-propane-pathway', label: 'M6 Propane', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-propane-pathway' as const, supportedGases: ['propane' as const] },
+    { id: 'm6-high-t-soot', label: 'M6 High-T Soot', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-high-t-soot' as const, wallReactionMode: 'off' as const, supportedGases: ['methane' as const] },
+    { id: 'm6-high-t-soot-wall', label: 'M6 High-T Soot + Wall', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-high-t-soot' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['methane' as const] },
+    { id: 'm7-dual-scale-propane', label: 'M7 Dual-Scale Propane', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm6-propane-pathway' as const, supportedGases: ['propane' as const] },
+    { id: 'm7-dual-scale-methane', label: 'M7 Dual-Scale Methane', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm3-lh-pathway' as const, supportedGases: ['methane' as const] },
+    { id: 'm7-high-t-pah-soot', label: 'M7 Heavy-PAH Soot', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm7-high-t-pah-soot' as const, wallReactionMode: 'off' as const, supportedGases: ['methane' as const] },
+    { id: 'm7-high-t-pah-soot-wall', label: 'M7 Heavy-PAH Soot + Wall', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm7-high-t-pah-soot' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['methane' as const] },
+    { id: 'm8-propane-pah', label: '', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm8-propane-pah' as const, supportedGases: ['propane' as const] },
+    { id: 'm8-dual-scale-propane-pah', label: '', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm8-propane-pah' as const, supportedGases: ['propane' as const] },
+    { id: 'm8-dual-scale-propane-pah-wall', label: '', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm8-propane-pah' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['propane' as const] },
+    { id: 'm8-laminate-methane', label: '', microstructureModel: 'm8-laminate-crack' as const, kineticsModel: 'm3-lh-pathway' as const, supportedGases: ['methane' as const] },
+    { id: 'm8-laminate-propane-pah', label: '', microstructureModel: 'm8-laminate-crack' as const, kineticsModel: 'm8-propane-pah' as const, supportedGases: ['propane' as const] },
+    // 6 new M9 presets (2 methane + 4 propane)
+    { id: 'm9-methane-creck-pah', label: '', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm9-methane-creck-pah' as const, wallReactionMode: 'off' as const, supportedGases: ['methane' as const] },
+    { id: 'm9-methane-creck-pah-wall', label: '', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm9-methane-creck-pah' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['methane' as const] },
+    { id: 'm9-propane-2tier-pah', label: '', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm9-propane-2tier-pah' as const, wallReactionMode: 'off' as const, supportedGases: ['propane' as const] },
+    { id: 'm9-dual-scale-propane-2tier-pah', label: '', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm9-propane-2tier-pah' as const, wallReactionMode: 'off' as const, supportedGases: ['propane' as const] },
+    { id: 'm9-dual-scale-propane-2tier-pah-wall', label: '', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm9-propane-2tier-pah' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['propane' as const] },
+    { id: 'm9-laminate-propane-2tier-pah', label: '', microstructureModel: 'm8-laminate-crack' as const, kineticsModel: 'm9-propane-2tier-pah' as const, wallReactionMode: 'off' as const, supportedGases: ['propane' as const] },
+  ];
+  assert.equal(all23Presets.length, 23);
+
+  const m9Presets = all23Presets.slice(17);
+  assert.equal(m9Presets.length, 6);
+  for (const p of m9Presets) {
+    const labelEn = withLocale('en', () => blindPresetLabel(p));
+    assert.equal(/[\u4e00-\u9fff]/.test(labelEn), false, `EN M9 preset label ${p.id} must have 0 CJK`);
+    assert.ok(labelEn.includes('M9') && labelEn.length > p.id.length);
+    const labelZh = withLocale('zh-CN', () => blindPresetLabel(p));
+    assert.ok(labelZh.includes('M9'));
+    // Verify fallback gas compatibility without supportedGases
+    const expectPropane = p.kineticsModel === 'm9-propane-2tier-pah';
+    assert.equal(isPresetPropaneCompatible({ kineticsModel: p.kineticsModel }), expectPropane);
+    assert.equal(isPresetMethaneCompatible({ kineticsModel: p.kineticsModel }), !expectPropane);
+  }
+
+  // Render across all 8 blind datasets with all 6 M9 presets + symmetric auto-skips
+  const all8Datasets: Array<{ sourceId: string; precursorGas: 'methane' | 'propane' }> = [
+    { sourceId: 'jeong2019-ceramint-methane', precursorGas: 'methane' },
+    { sourceId: 'nam2020-jecs-methane', precursorGas: 'methane' },
+    { sourceId: 'benzinger1998-1999-part23-methane', precursorGas: 'methane' },
+    { sourceId: 'vignoles2012-lcts-propane', precursorGas: 'propane' },
+    { sourceId: 'sohda1997-tanso-methane', precursorGas: 'methane' },
+    { sourceId: 'park1994-krict-propane', precursorGas: 'propane' },
+    { sourceId: 'burgio2014-enea-pilot-methane', precursorGas: 'methane' },
+    { sourceId: 'sohda1998-tanso-part2-gap-flow', precursorGas: 'methane' },
+  ];
+  const resultsRecord: Record<string, BlindDatasetRunResult> = {};
+  for (const ds of all8Datasets) {
+    resultsRecord[ds.sourceId] = {
+      sourceId: ds.sourceId,
+      split: 'blind',
+      presets: m9Presets.map((p): BlindPresetRunRow => {
+        const compatible = ds.precursorGas === 'propane'
+          ? isPresetPropaneCompatible(p)
+          : isPresetMethaneCompatible(p);
+        if (!compatible) {
+          return {
+            modelPreset: p.id,
+            skipped: true,
+            skipCode: ds.precursorGas === 'propane' ? 'PRESET_METHANE_ONLY' : 'PRESET_PROPANE_ONLY',
+          };
+        }
+        return {
+          modelPreset: p.id,
+          displaySummary: {
+            primaryMetrics: [
+              { key: 'primaryErr', label: 'Primary Err', value: 13.6, unit: '%' },
+              { key: 'maxLightPahPpm', label: 'Max Light PAH', value: 128.45, unit: 'ppm' },
+              { key: 'maxPahPpm', label: 'Max Heavy PAH', value: 39.18, unit: 'ppm' },
+            ],
+            failedSteps: 0,
+            maxCarbonImbalancePct: 1.0e-10,
+            elapsedSec: 2.4,
+          },
+        };
+      }),
+    };
+  }
+
+  const blindPayload = {
+    protocol: 'Phase-M9-Independent-Blind-Validation-Frozen-Models',
+    split: 'blind',
+    scored: false,
+    scorecard: null as null,
+    frozenParameters: true,
+    zeroFitting: true,
+    gridResolution: 'standard',
+    elapsedSec: 22.5,
+    datasetIds: all8Datasets.map(d => d.sourceId),
+    modelPresets: m9Presets.map(p => p.id),
+    results: resultsRecord,
+  };
+
+  const blindEn = withLocale('en', () => blindValidationResultsHtml(blindPayload));
+  assert.equal(/[\u4e00-\u9fff]/.test(blindEn), false, 'EN M9 8-dataset blind UI must have 0 CJK');
+  assert.doesNotMatch(blindEn, /score-cell|\bPass\b|达标/);
+  for (const ds of all8Datasets) {
+    assert.ok(blindEn.includes(ds.sourceId), `Missing dataset ${ds.sourceId}`);
+  }
+  // Compact single-line Preset IDs rendered in <th scope="row">
+  for (const p of m9Presets) {
+    assert.ok(blindEn.includes(`<th scope="row">${p.id}</th>`), `Compact preset cell missing for ${p.id}`);
+  }
+  assert.match(blindEn, /Skipped — Methane-only M9 CRECK 2-tier PAH preset \(propane dataset\)/);
+  assert.match(blindEn, /Skipped — Propane-only M9 2-tier PAH preset \(methane dataset\)/);
+  assert.match(blindEn, /Max Light PAH \(ppm\)/);
+
+  const blindZh = withLocale('zh-CN', () => blindValidationResultsHtml(blindPayload));
+  assert.doesNotMatch(blindZh, /score-cell|\bPass\b|达标/);
+  assert.match(blindZh, /已跳过 — M9 甲烷 CRECK 两级 PAH 预设仅支持甲烷（丙烷数据集）/);
+  assert.match(blindZh, /已跳过 — M9 丙烷两级 PAH 预设仅支持丙烷（甲烷数据集）/);
+});
+
+test('M9 offline refusal guards (client.offline.m9), hydrateBackendSimulation light-PAH passthrough, gas-change auto-reset & UI wiring', async () => {
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker { postMessage(msg) { this.onmessage?.({ data: { id: msg.id, error: "MOCK_WORKER_REACHED" } }); } }',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const client = await import('../src/simulation-client.ts');
+    const m9Cases = [
+      validateConfig({ ...DEFAULT, gas: 'methane', kineticsModel: 'm9-methane-creck-pah', temperature: 1400, pressure: 0.5 }),
+      validateConfig({ ...DEFAULT, gas: 'methane', microstructureModel: 'm7-dual-scale-tow', kineticsModel: 'm9-methane-creck-pah' }),
+      validateConfig({ ...DEFAULT, gas: 'propane', kineticsModel: 'm9-propane-2tier-pah', temperature: 1400, pressure: 0.5 }),
+      validateConfig({ ...DEFAULT, gas: 'propane', microstructureModel: 'm8-laminate-crack', kineticsModel: 'm9-propane-2tier-pah' }),
+    ];
+    for (const cfg of m9Cases) {
+      setLocale('en');
+      await assert.rejects(() => client.calculateWorker(cfg), err => {
+        assert.ok(err instanceof Error);
+        assert.equal(/[\u4e00-\u9fff]/.test(err.message), false);
+        return /M9.*Python FVM/i.test(err.message);
+      });
+      await assert.rejects(() => client.calculate(cfg), /M9.*Python FVM/i);
+
+      setLocale('zh-CN');
+      await assert.rejects(() => client.calculateWorker(cfg), /M9 两级芳烃动力学试算选项.*Python FVM/);
+      await assert.rejects(() => client.calculate(cfg), /M9 两级芳烃动力学试算选项.*Python FVM/);
+    }
+
+    const hydrated = client.hydrateBackendSimulation({
+      config: m9Cases[3],
+      cells: [],
+      frames: [],
+      volume: 10,
+      initialMass: 2,
+      sootRisk: {
+        riskIndex: 0.65,
+        level: 'moderate',
+        peakLocationMm: [0, 75, 0],
+        recommendation: 'Moderate',
+        outletLightPahPpm: 112.5,
+        peakLightPahMolM3: 5.1e-4,
+        lightPahCarbonFluxMolS: 9.8e-6,
+        outletPahPpm: 34.2,
+      },
+      diagnostics: {
+        pressureDropPa: 0.12,
+        massImbalancePct: 0.002,
+        reynolds: 2.2,
+        carbonEfficiencyPct: 19.8,
+        meanThiele: 0.72,
+        maxThiele: 1.15,
+        crustingRatio: 1.14,
+        feltMeanTempC: 1300,
+        feltDeltaTempC: 5,
+        thermalPowerKw: 3.8,
+        emPowerKw: 0,
+        ecviVoltageV: 0,
+        ecviResistanceOhm: 0,
+        emApplicable: false,
+        finalMeanDensity: 1.48,
+        finalUniformity: 90,
+        finalGainG: 13,
+        finalPorosityPct: 15,
+        outletLightPahPpm: 112.5,
+        peakLightPahMolM3: 5.1e-4,
+        lightPahCarbonFluxMolS: 9.8e-6,
+        outletPahPpm: 34.2,
+        peakPahMolM3: 1.6e-4,
+        outletCh4MolPct: 17.8,
+        maxHydrogenImbalancePct: 8.1e-9,
+        numericalAudit: {
+          carbonImbalancePct: 9.1e-11,
+          carbonImbalanceG: 1e-12,
+          maxFlowImbalancePct: 0.002,
+          solidInventoryDefectG: 4.0e-15,
+          maxAbsEnergyEquationDefectW: null,
+          outletLightPahPpm: 112.5,
+          peakLightPahMolM3: 5.1e-4,
+          lightPahCarbonFluxMolS: 9.8e-6,
+          outletPahPpm: 34.2,
+          peakPahMolM3: 1.6e-4,
+          outletCh4MolPct: 17.8,
+          maxHydrogenImbalancePct: 8.1e-9,
+        },
+      },
+      provenance: {
+        parameterHash: 'm9hash',
+        hashFormat: 'sha256',
+        solverVersion: '2.0.0',
+        gridResolution: 'standard',
+        kineticScaleSource: 'nominal',
+        kineticScaleModelVersion: 'legacy',
+        microstructureModel: 'm8-laminate-crack',
+        kineticsModel: 'm9-propane-2tier-pah',
+      },
+    });
+    assert.equal(hydrated.diagnostics?.outletLightPahPpm, 112.5);
+    assert.equal(hydrated.diagnostics?.peakLightPahMolM3, 5.1e-4);
+    assert.equal(hydrated.diagnostics?.lightPahCarbonFluxMolS, 9.8e-6);
+    assert.equal(hydrated.diagnostics?.numericalAudit?.outletLightPahPpm, 112.5);
+    assert.equal(hydrated.sootRisk?.outletLightPahPpm, 112.5);
+    assert.equal(hydrated.provenance?.kineticsModel, 'm9-propane-2tier-pah');
+  } finally {
+    setLocale('zh-CN');
+    hooks.deregister();
+  }
+
+  const root = resolve(import.meta.dirname, '..');
+  const workbench = readFileSync(resolve(root, 'src/workbench.ts'), 'utf8');
+  const main = readFileSync(resolve(root, 'src/main.ts'), 'utf8');
+  const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
+  const reportWord = readFileSync(resolve(root, 'src/ui/report-word.ts'), 'utf8');
+  const css = readFileSync(resolve(root, 'src/ui/studies.css'), 'utf8');
+
+  assert.ok(workbench.includes('id="m9-physics-hint"'));
+  assert.ok(main.includes('isKineticsModelCompatibleWithGas(activeKin, nextGas)'));
+  assert.ok(main.includes("kineticsSel.value = 'legacy'"));
+  assert.ok(studies.includes('isM9KineticsModel('));
+  assert.ok(studies.includes("lightPah: 'studies.eq.lightPah'"));
+  assert.ok(studies.includes('outletLightPahPpm'));
+  assert.ok(reportWord.includes("element.matches('.cfg-row, .kpi')"));
+  assert.ok(css.includes('overflow-x: auto; max-width: 100%'));
   assert.ok(css.includes('white-space: nowrap'));
 });

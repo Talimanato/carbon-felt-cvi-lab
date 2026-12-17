@@ -155,6 +155,8 @@ export class ProductionPanels {
     const sootYieldPct = sim?.sootRisk?.sootYieldPct ?? sim?.diagnostics?.sootYieldPct ?? sim?.diagnostics?.numericalAudit?.sootYieldPct;
     const wallDepPct = sim?.sootRisk?.wallDepositionPct ?? sim?.diagnostics?.wallDepositionPct ?? sim?.diagnostics?.numericalAudit?.wallDepositionPct;
     const peakSootArea = sim?.sootRisk?.peakSootAreaMInv ?? sim?.diagnostics?.peakSootAreaMInv ?? sim?.diagnostics?.numericalAudit?.peakSootAreaMInv;
+    const outletLightPahPpm = sim?.sootRisk?.outletLightPahPpm ?? sim?.diagnostics?.outletLightPahPpm ?? sim?.diagnostics?.numericalAudit?.outletLightPahPpm;
+    const peakLightPahMolM3 = sim?.sootRisk?.peakLightPahMolM3 ?? sim?.diagnostics?.peakLightPahMolM3 ?? sim?.diagnostics?.numericalAudit?.peakLightPahMolM3;
     const outletPahPpm = sim?.sootRisk?.outletPahPpm ?? sim?.diagnostics?.outletPahPpm ?? sim?.diagnostics?.numericalAudit?.outletPahPpm;
     const peakPahMolM3 = sim?.sootRisk?.peakPahMolM3 ?? sim?.diagnostics?.peakPahMolM3 ?? sim?.diagnostics?.numericalAudit?.peakPahMolM3;
     const outletCh4MolPct = sim?.sootRisk?.outletCh4MolPct ?? sim?.diagnostics?.outletCh4MolPct ?? sim?.diagnostics?.numericalAudit?.outletCh4MolPct;
@@ -162,7 +164,11 @@ export class ProductionPanels {
     const extendedTpActive = isExtendedTpKinetics(sim?.config.kineticsModel);
     const m7PahActive = sim?.config.kineticsModel === 'm7-high-t-pah-soot';
     const m8PropaneActive = sim?.config.kineticsModel === 'm8-propane-pah';
-    const pahActive = m7PahActive || m8PropaneActive;
+    const m9MethaneActive = sim?.config.kineticsModel === 'm9-methane-creck-pah';
+    const m9PropaneActive = sim?.config.kineticsModel === 'm9-propane-2tier-pah';
+    const m9Active = m9MethaneActive || m9PropaneActive;
+    const propaneCh4Active = m8PropaneActive || m9PropaneActive;
+    const pahActive = m7PahActive || m8PropaneActive || m9Active;
     const m6WallActive = sim?.config.wallReactionMode === 'graphite-wall';
     const quantParts: string[] = [];
     if (sootLossPct != null && Number.isFinite(sootLossPct) && (sootLossPct > 0 || extendedTpActive)) {
@@ -177,8 +183,20 @@ export class ProductionPanels {
     if (wallDepPct != null && Number.isFinite(wallDepPct) && (wallDepPct > 0 || m6WallActive)) {
       quantParts.push(t('prod.sootQuantWall', { pct: wallDepPct.toFixed(2) }));
     }
-    if (outletCh4MolPct != null && Number.isFinite(outletCh4MolPct) && (outletCh4MolPct > 0 || m8PropaneActive)) {
+    if (outletCh4MolPct != null && Number.isFinite(outletCh4MolPct) && (outletCh4MolPct > 0 || propaneCh4Active)) {
       quantParts.push(t('prod.sootQuantCh4', { pct: outletCh4MolPct.toFixed(2) }));
+    }
+    if (outletLightPahPpm != null && Number.isFinite(outletLightPahPpm) && (outletLightPahPpm > 0 || m9Active)) {
+      const lightPpmText = outletLightPahPpm !== 0 && Math.abs(outletLightPahPpm) < 0.01 ? outletLightPahPpm.toPrecision(2) : outletLightPahPpm.toFixed(2);
+      quantParts.push(t('prod.sootQuantLightPah', { ppm: lightPpmText }));
+    }
+    if (peakLightPahMolM3 != null && Number.isFinite(peakLightPahMolM3) && (peakLightPahMolM3 > 0 || m9Active)) {
+      const lightPeakVal = peakLightPahMolM3 === 0
+        ? '0'
+        : Math.abs(peakLightPahMolM3) < 1e-3 || Math.abs(peakLightPahMolM3) >= 1e4
+          ? peakLightPahMolM3.toExponential(2)
+          : peakLightPahMolM3.toPrecision(3);
+      quantParts.push(t('prod.sootQuantPeakLightPah', { val: lightPeakVal }));
     }
     if (outletPahPpm != null && Number.isFinite(outletPahPpm) && (outletPahPpm > 0 || pahActive)) {
       const ppmText = outletPahPpm !== 0 && Math.abs(outletPahPpm) < 0.01 ? outletPahPpm.toPrecision(2) : outletPahPpm.toFixed(2);
@@ -192,7 +210,7 @@ export class ProductionPanels {
           : peakPahMolM3.toPrecision(3);
       quantParts.push(t('prod.sootQuantPeakPah', { val: peakVal }));
     }
-    if (maxHImbalPct != null && Number.isFinite(maxHImbalPct) && (m8PropaneActive || maxHImbalPct > 0)) {
+    if (maxHImbalPct != null && Number.isFinite(maxHImbalPct) && (propaneCh4Active || m9MethaneActive || maxHImbalPct > 0)) {
       quantParts.push(t('prod.sootQuantHImbal', { pct: maxHImbalPct === 0 ? '0' : maxHImbalPct.toPrecision(3) }));
     }
     const sootQuantHtml = quantParts.length

@@ -111,6 +111,7 @@ const SPECIES_METRIC_KEYS: Record<string, MessageKey> = {
   ethylene: 'acceptance.speciesMetric.ethylene',
   acetylene: 'acceptance.speciesMetric.acetylene',
   pah: 'acceptance.speciesMetric.pah',
+  lightPah: 'acceptance.speciesMetric.lightPah',
   heavyPah: 'acceptance.speciesMetric.heavyPah',
   hydrogen: 'acceptance.speciesMetric.hydrogen',
   depositionField: 'acceptance.speciesMetric.depositionField',
@@ -147,6 +148,8 @@ export const KINETICS_MODEL_LABELS: Record<KineticsModel, string> = {
   get 'm6-high-t-soot'() { return t('acceptance.kineticsModel.m6-high-t-soot'); },
   get 'm7-high-t-pah-soot'() { return t('acceptance.kineticsModel.m7-high-t-pah-soot'); },
   get 'm8-propane-pah'() { return t('acceptance.kineticsModel.m8-propane-pah'); },
+  get 'm9-methane-creck-pah'() { return t('acceptance.kineticsModel.m9-methane-creck-pah'); },
+  get 'm9-propane-2tier-pah'() { return t('acceptance.kineticsModel.m9-propane-2tier-pah'); },
 };
 
 export const WALL_REACTION_MODE_LABELS: Record<WallReactionMode, string> = {
@@ -172,6 +175,10 @@ export function isM8MicrostructureModel(model?: MicrostructureModel): boolean {
 
 export function isM8KineticsModel(model?: KineticsModel): boolean {
   return model === 'm8-propane-pah';
+}
+
+export function isM9KineticsModel(model?: KineticsModel): boolean {
+  return model === 'm9-methane-creck-pah' || model === 'm9-propane-2tier-pah';
 }
 
 export const FIBER_ORIENTATION_LABELS: Record<FiberOrientation, string> = {
@@ -403,6 +410,8 @@ const STATIC_WINDOW_ISSUE_KEYS: Record<string, MessageKey> = {
   WINDOW_M8_PROPANE_PAH: 'acceptance.window.WINDOW_M8_PROPANE_PAH',
   WINDOW_M8_LAMINATE_CRACK: 'acceptance.window.WINDOW_M8_LAMINATE_CRACK',
   WINDOW_M8_LAMINATE_HIGH_POROSITY_OOW: 'acceptance.window.WINDOW_M8_LAMINATE_HIGH_POROSITY_OOW',
+  WINDOW_M9_METHANE_CRECK_PAH: 'acceptance.window.WINDOW_M9_METHANE_CRECK_PAH',
+  WINDOW_M9_PROPANE_2TIER_PAH: 'acceptance.window.WINDOW_M9_PROPANE_2TIER_PAH',
   WINDOW_HIGH_T_ABOVE_1300C: 'acceptance.window.WINDOW_HIGH_T_ABOVE_1300C',
   WINDOW_M4_THERMAL_DANCKWERTS: 'acceptance.window.WINDOW_M4_THERMAL_DANCKWERTS',
   WINDOW_M4_TEXTURE_ZHANG2002: 'acceptance.window.WINDOW_M4_TEXTURE_ZHANG2002',
@@ -797,6 +806,8 @@ export function auditSummary(
     m6Active?: boolean;
     m7PahActive?: boolean;
     m8PropaneActive?: boolean;
+    m9Active?: boolean;
+    m9PropaneActive?: boolean;
     wallActive?: boolean;
     dualScale?: DualScaleDiagnostics | null;
   },
@@ -821,8 +832,10 @@ export function auditSummary(
   const energyDefect = audit.maxAbsEnergyEquationDefectW == null
     ? t('acceptance.audit.isothermalDash')
     : `${audit.maxAbsEnergyEquationDefectW.toPrecision(3)} W`;
-  const highTActive = Boolean(opts?.m6Active || opts?.m7PahActive || opts?.m8PropaneActive);
-  const pahActive = Boolean(opts?.m7PahActive || opts?.m8PropaneActive);
+  const highTActive = Boolean(opts?.m6Active || opts?.m7PahActive || opts?.m8PropaneActive || opts?.m9Active || opts?.m9PropaneActive);
+  const pahActive = Boolean(opts?.m7PahActive || opts?.m8PropaneActive || opts?.m9Active || opts?.m9PropaneActive);
+  const lightPahActive = Boolean(opts?.m9Active || opts?.m9PropaneActive);
+  const propaneCh4Active = Boolean(opts?.m8PropaneActive || opts?.m9PropaneActive);
   const showSootLoss = audit.sootCarbonLossPct != null && Number.isFinite(audit.sootCarbonLossPct)
     && (audit.sootCarbonLossPct > 0 || highTActive);
   const showSootYield = audit.sootYieldPct != null && Number.isFinite(audit.sootYieldPct)
@@ -832,8 +845,12 @@ export function auditSummary(
   const showWallDep = audit.wallDepositionPct != null && Number.isFinite(audit.wallDepositionPct)
     && (audit.wallDepositionPct > 0 || Boolean(opts?.wallActive));
   const showOutletCh4 = audit.outletCh4MolPct != null && Number.isFinite(audit.outletCh4MolPct)
-    && (audit.outletCh4MolPct > 0 || Boolean(opts?.m8PropaneActive));
+    && (audit.outletCh4MolPct > 0 || propaneCh4Active);
   const showMaxHImbal = audit.maxHydrogenImbalancePct != null && Number.isFinite(audit.maxHydrogenImbalancePct);
+  const showOutletLightPah = audit.outletLightPahPpm != null && Number.isFinite(audit.outletLightPahPpm)
+    && (audit.outletLightPahPpm > 0 || lightPahActive);
+  const showPeakLightPah = audit.peakLightPahMolM3 != null && Number.isFinite(audit.peakLightPahMolM3)
+    && (audit.peakLightPahMolM3 > 0 || lightPahActive);
   const showOutletPah = audit.outletPahPpm != null && Number.isFinite(audit.outletPahPpm)
     && (audit.outletPahPpm > 0 || pahActive);
   const showPeakPah = audit.peakPahMolM3 != null && Number.isFinite(audit.peakPahMolM3)
@@ -843,6 +860,9 @@ export function auditSummary(
     : '';
   const wallMassSuffix = audit.wallDepositedG != null && Number.isFinite(audit.wallDepositedG) && audit.wallDepositedG > 0
     ? ` (${audit.wallDepositedG.toPrecision(3)} g)`
+    : '';
+  const lightPahPpmText = showOutletLightPah
+    ? `${audit.outletLightPahPpm !== 0 && Math.abs(audit.outletLightPahPpm!) < 0.01 ? audit.outletLightPahPpm!.toPrecision(2) : audit.outletLightPahPpm!.toFixed(2)} ppm`
     : '';
   const pahPpmText = showOutletPah
     ? `${audit.outletPahPpm !== 0 && Math.abs(audit.outletPahPpm!) < 0.01 ? audit.outletPahPpm!.toPrecision(2) : audit.outletPahPpm!.toFixed(2)} ppm`
@@ -882,6 +902,10 @@ export function auditSummary(
         ? `<dt>${escapeHtml(t('acceptance.audit.dtWallDep'))}</dt><dd>${formatPct(audit.wallDepositionPct, 2)}${wallMassSuffix}</dd>` : ''}
       ${showOutletCh4
         ? `<dt>${escapeHtml(t('acceptance.audit.dtOutletCh4Pct'))}</dt><dd>${formatPct(audit.outletCh4MolPct, 2)}</dd>` : ''}
+      ${showOutletLightPah
+        ? `<dt>${escapeHtml(t('acceptance.audit.dtOutletLightPahPpm'))}</dt><dd>${escapeHtml(lightPahPpmText)}</dd>` : ''}
+      ${showPeakLightPah
+        ? `<dt>${escapeHtml(t('acceptance.audit.dtPeakLightPahMolM3'))}</dt><dd>${formatMetric(audit.peakLightPahMolM3)} mol/m³</dd>` : ''}
       ${showOutletPah
         ? `<dt>${escapeHtml(t('acceptance.audit.dtOutletPahPpm'))}</dt><dd>${escapeHtml(pahPpmText)}</dd>` : ''}
       ${showPeakPah
@@ -950,7 +974,7 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
   const m3TransferParts = [
     transferMicro && transferMicro !== 'legacy' && !isM7MicrostructureModel(transferMicro) && !isM8MicrostructureModel(transferMicro)
       && t('acceptance.transfer.m3Micro', { label: MICROSTRUCTURE_MODEL_LABELS[transferMicro] ?? transferMicro }),
-    transferKinetics && transferKinetics !== 'legacy' && !isM6KineticsModel(transferKinetics) && !isM7KineticsModel(transferKinetics) && !isM8KineticsModel(transferKinetics)
+    transferKinetics && transferKinetics !== 'legacy' && !isM6KineticsModel(transferKinetics) && !isM7KineticsModel(transferKinetics) && !isM8KineticsModel(transferKinetics) && !isM9KineticsModel(transferKinetics)
       && t('acceptance.transfer.m3Kinetics', { label: KINETICS_MODEL_LABELS[transferKinetics] ?? transferKinetics }),
     transferOrientation && transferOrientation !== 'isotropic'
       && t('acceptance.transfer.m3Fiber', { label: FIBER_ORIENTATION_LABELS[transferOrientation] ?? transferOrientation, code: transferOrientation }),
@@ -983,6 +1007,10 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
       && t('acceptance.transfer.m8Micro', { label: MICROSTRUCTURE_MODEL_LABELS[transferMicro] ?? transferMicro }),
     transferKinetics && isM8KineticsModel(transferKinetics)
       && t('acceptance.transfer.m8Kinetics', { label: KINETICS_MODEL_LABELS[transferKinetics] ?? transferKinetics }),
+  ].filter(Boolean) as string[];
+  const m9TransferParts = [
+    transferKinetics && isM9KineticsModel(transferKinetics)
+      && t('acceptance.transfer.m9Kinetics', { label: KINETICS_MODEL_LABELS[transferKinetics] ?? transferKinetics }),
   ].filter(Boolean) as string[];
   const iterSummary = (() => {
     if (!result) return '';
@@ -1029,7 +1057,8 @@ function transferTable(catalog: Matrix, run?: Matrix): string {
       ${m4TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m4Config', { parts: m4TransferParts.join(' · ') }))}` : ''}
       ${m6TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m6Config', { parts: m6TransferParts.join(' · ') }))}` : ''}
       ${m7TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m7Config', { parts: m7TransferParts.join(' · ') }))}` : ''}
-      ${m8TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m8Config', { parts: m8TransferParts.join(' · ') }))}` : ''}</p>
+      ${m8TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m8Config', { parts: m8TransferParts.join(' · ') }))}` : ''}
+      ${m9TransferParts.length ? `<br>${escapeHtml(t('acceptance.transfer.m9Config', { parts: m9TransferParts.join(' · ') }))}` : ''}</p>
       <div class="score-header"><span>${escapeHtml(t('acceptance.transfer.scoreHeader', { steps: result.macroSteps, iter: iterSummary }))}</span><span>RMSE (g/cm³)</span></div>
       ${result.cases.map(row => {
         const pct = row.audit?.carbonImbalancePct, limit = row.audit?.carbonLimitPct;
@@ -1074,10 +1103,11 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
   const isMicroTrial = Boolean(run?.microstructureModel && run.microstructureModel !== 'legacy' && !isM7MicrostructureModel(run.microstructureModel) && !isM8MicrostructureModel(run.microstructureModel));
   const isM7MicroTrial = Boolean(run?.microstructureModel && isM7MicrostructureModel(run.microstructureModel));
   const isM8MicroTrial = Boolean(run?.microstructureModel && isM8MicrostructureModel(run.microstructureModel));
-  const isM3KineticsTrial = Boolean(run?.kineticsModel && run.kineticsModel !== 'legacy' && !isM6KineticsModel(run.kineticsModel) && !isM7KineticsModel(run.kineticsModel) && !isM8KineticsModel(run.kineticsModel));
+  const isM3KineticsTrial = Boolean(run?.kineticsModel && run.kineticsModel !== 'legacy' && !isM6KineticsModel(run.kineticsModel) && !isM7KineticsModel(run.kineticsModel) && !isM8KineticsModel(run.kineticsModel) && !isM9KineticsModel(run.kineticsModel));
   const isM6KineticsTrial = Boolean(run?.kineticsModel && isM6KineticsModel(run.kineticsModel));
   const isM7KineticsTrial = Boolean(run?.kineticsModel && isM7KineticsModel(run.kineticsModel));
   const isM8KineticsTrial = Boolean(run?.kineticsModel && isM8KineticsModel(run.kineticsModel));
+  const isM9KineticsTrial = Boolean(run?.kineticsModel && isM9KineticsModel(run.kineticsModel));
   const isWallReactionTrial = Boolean(run?.wallReactionMode && run.wallReactionMode !== 'off');
   const isOrientationTrial = Boolean(run?.fiberOrientation && run.fiberOrientation !== 'isotropic');
   const isThermalTrial = Boolean(run?.thermalBoundaryMode && run.thermalBoundaryMode !== 'legacy');
@@ -1086,7 +1116,7 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
   const isTextureCouplingTrial = Boolean(run?.textureDensityCoupling);
   const isMolarExpansionTrial = Boolean(run?.molarExpansionFlow);
   const isTrial = isSiteTrial || isAdaptive || isVelocityTrial || isMicroTrial || isM7MicroTrial || isM8MicroTrial
-    || isM3KineticsTrial || isM6KineticsTrial || isM7KineticsTrial || isM8KineticsTrial
+    || isM3KineticsTrial || isM6KineticsTrial || isM7KineticsTrial || isM8KineticsTrial || isM9KineticsTrial
     || isWallReactionTrial || isOrientationTrial || isThermalTrial || isSubstepTrial
     || isTextureModelTrial || isTextureCouplingTrial || isMolarExpansionTrial;
   const trialParts = [
@@ -1100,6 +1130,7 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
     isM6KineticsTrial && t('acceptance.val.trialPartM6Kinetics', { model: run!.kineticsModel! }),
     isM7KineticsTrial && t('acceptance.val.trialPartM7Kinetics', { model: run!.kineticsModel! }),
     isM8KineticsTrial && t('acceptance.val.trialPartM8Kinetics', { model: run!.kineticsModel! }),
+    isM9KineticsTrial && t('acceptance.val.trialPartM9Kinetics', { model: run!.kineticsModel! }),
     isWallReactionTrial && t('acceptance.val.trialPartWallReaction', { mode: run!.wallReactionMode! }),
     isOrientationTrial && t('acceptance.val.trialPartFiber', { orient: run!.fiberOrientation! }),
     isThermalTrial && t('acceptance.val.trialPartThermal', { mode: run!.thermalBoundaryMode! }),
@@ -1125,6 +1156,7 @@ export function validationTable(catalog: Matrix, run?: Matrix, grid?: string): s
     ${isM6KineticsTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerM6Kinetics', { label: KINETICS_MODEL_LABELS[run!.kineticsModel!] ?? run!.kineticsModel! }))}</p>` : ''}
     ${isM7KineticsTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerM7Kinetics', { label: KINETICS_MODEL_LABELS[run!.kineticsModel!] ?? run!.kineticsModel! }))}</p>` : ''}
     ${isM8KineticsTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerM8Kinetics', { label: KINETICS_MODEL_LABELS[run!.kineticsModel!] ?? run!.kineticsModel! }))}</p>` : ''}
+    ${isM9KineticsTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerM9Kinetics', { label: KINETICS_MODEL_LABELS[run!.kineticsModel!] ?? run!.kineticsModel! }))}</p>` : ''}
     ${isWallReactionTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerWallReaction', { label: WALL_REACTION_MODE_LABELS[run!.wallReactionMode!] ?? run!.wallReactionMode! }))}</p>` : ''}
     ${isOrientationTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerFiber', { label: FIBER_ORIENTATION_LABELS[run!.fiberOrientation!] ?? run!.fiberOrientation!, code: run!.fiberOrientation! }))}</p>` : ''}
     ${isThermalTrial ? `<p class="audit-warn">${escapeHtml(t('acceptance.val.bannerThermal', { label: THERMAL_BOUNDARY_MODE_LABELS[run!.thermalBoundaryMode!] ?? run!.thermalBoundaryMode! }))}</p>` : ''}
@@ -1244,19 +1276,25 @@ export function isPresetMethaneCompatible(preset: Pick<BlindPresetMetadata, 'kin
   return !PROPANE_KINETICS_MODELS.has(preset.kineticsModel);
 }
 
-const M8_BLIND_PRESET_LABEL_KEYS: Record<string, MessageKey> = {
+const BLIND_PRESET_LABEL_KEYS: Record<string, MessageKey> = {
   'm8-propane-pah': 'acceptance.blind.preset.m8-propane-pah',
   'm8-dual-scale-propane-pah': 'acceptance.blind.preset.m8-dual-scale-propane-pah',
   'm8-dual-scale-propane-pah-wall': 'acceptance.blind.preset.m8-dual-scale-propane-pah-wall',
   'm8-laminate-methane': 'acceptance.blind.preset.m8-laminate-methane',
   'm8-laminate-propane-pah': 'acceptance.blind.preset.m8-laminate-propane-pah',
+  'm9-methane-creck-pah': 'acceptance.blind.preset.m9-methane-creck-pah',
+  'm9-methane-creck-pah-wall': 'acceptance.blind.preset.m9-methane-creck-pah-wall',
+  'm9-propane-2tier-pah': 'acceptance.blind.preset.m9-propane-2tier-pah',
+  'm9-dual-scale-propane-2tier-pah': 'acceptance.blind.preset.m9-dual-scale-propane-2tier-pah',
+  'm9-dual-scale-propane-2tier-pah-wall': 'acceptance.blind.preset.m9-dual-scale-propane-2tier-pah-wall',
+  'm9-laminate-propane-2tier-pah': 'acceptance.blind.preset.m9-laminate-propane-2tier-pah',
 };
 
 export function blindPresetLabel(preset: Pick<BlindPresetMetadata, 'id' | 'label'>): string {
   if (preset.label && preset.label.trim() && preset.label.trim() !== preset.id) {
     return preset.label;
   }
-  const key = M8_BLIND_PRESET_LABEL_KEYS[preset.id];
+  const key = BLIND_PRESET_LABEL_KEYS[preset.id];
   return key ? t(key) : preset.id;
 }
 
@@ -1426,12 +1464,14 @@ function blindRowElapsedSec(row: BlindPresetRunRow): number | null {
 
 function formatBlindSkipReason(row: BlindPresetRunRow): string {
   if (row.skipCode === 'PRESET_METHANE_ONLY') {
+    if (row.modelPreset.startsWith('m9-')) return t('acceptance.blind.skipM9MethaneOnly');
     if (row.modelPreset.startsWith('m8-')) return t('acceptance.blind.skipM8MethaneOnly');
     if (row.modelPreset.startsWith('m7-')) return t('acceptance.blind.skipM7MethaneOnly');
     if (row.modelPreset.startsWith('m6-')) return t('acceptance.blind.skipM6MethaneOnly');
     return t('acceptance.blind.skipMethaneOnly');
   }
   if (row.skipCode === 'PRESET_PROPANE_ONLY') {
+    if (row.modelPreset.startsWith('m9-')) return t('acceptance.blind.skipM9PropaneOnly');
     if (row.modelPreset.startsWith('m8-')) return t('acceptance.blind.skipM8PropaneOnly');
     if (row.modelPreset.startsWith('m7-')) return t('acceptance.blind.skipM7PropaneOnly');
     return t('acceptance.blind.skipPropaneOnly');
