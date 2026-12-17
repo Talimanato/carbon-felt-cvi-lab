@@ -23,6 +23,8 @@ from .config import HIGH_T_METHANE_KINETICS_MODELS, ArrangementObject, Config
 from .geometry import GAS, build_axisymmetric_grid
 from .m7_pah_kinetics import is_m7_pah_kinetics, m7_pyrene_diffusivity
 from .m8_propane_pah_kinetics import is_m8_propane_pah_kinetics
+from .m9_methane_creck_kinetics import is_m9_methane_kinetics
+from .m9_propane_2tier_kinetics import is_m9_propane_2tier_kinetics
 from .materials import (
     P_STD_PA,
     RHO_PYC,
@@ -176,6 +178,54 @@ FROZEN_BLIND_MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Frozen M8 Laminate-Crack + M8 Propane Heavy-PAH Soot (M1 adaptive)",
         "microstructureModel": "m8-laminate-crack",
         "kineticsModel": "m8-propane-pah",
+        "wallReactionMode": "off",
+        "supportedGases": ["propane"],
+    },
+    "m9-methane-creck-pah": {
+        "id": "m9-methane-creck-pah",
+        "label": "Frozen TS-Bosanquet + M9 Methane 2-Tier PAH CRECK (M1 adaptive)",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "m9-methane-creck-pah",
+        "wallReactionMode": "off",
+        "supportedGases": ["methane"],
+    },
+    "m9-methane-creck-pah-wall": {
+        "id": "m9-methane-creck-pah-wall",
+        "label": "Frozen TS-Bosanquet + M9 Methane 2-Tier PAH CRECK + Graphite Wall (M1 adaptive)",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "m9-methane-creck-pah",
+        "wallReactionMode": "graphite-wall",
+        "supportedGases": ["methane"],
+    },
+    "m9-propane-2tier-pah": {
+        "id": "m9-propane-2tier-pah",
+        "label": "Frozen TS-Bosanquet + M9 Propane 2-Tier PAH (M1 adaptive)",
+        "microstructureModel": "ts-bosanquet",
+        "kineticsModel": "m9-propane-2tier-pah",
+        "wallReactionMode": "off",
+        "supportedGases": ["propane"],
+    },
+    "m9-dual-scale-propane-2tier-pah": {
+        "id": "m9-dual-scale-propane-2tier-pah",
+        "label": "Frozen M7 Dual-Scale Tow + M9 Propane 2-Tier PAH (M1 adaptive)",
+        "microstructureModel": "m7-dual-scale-tow",
+        "kineticsModel": "m9-propane-2tier-pah",
+        "wallReactionMode": "off",
+        "supportedGases": ["propane"],
+    },
+    "m9-dual-scale-propane-2tier-pah-wall": {
+        "id": "m9-dual-scale-propane-2tier-pah-wall",
+        "label": "Frozen M7 Dual-Scale Tow + M9 Propane 2-Tier PAH + Graphite Wall (M1 adaptive)",
+        "microstructureModel": "m7-dual-scale-tow",
+        "kineticsModel": "m9-propane-2tier-pah",
+        "wallReactionMode": "graphite-wall",
+        "supportedGases": ["propane"],
+    },
+    "m9-laminate-propane-2tier-pah": {
+        "id": "m9-laminate-propane-2tier-pah",
+        "label": "Frozen M8 Laminate-Crack + M9 Propane 2-Tier PAH (M1 adaptive)",
+        "microstructureModel": "m8-laminate-crack",
+        "kineticsModel": "m9-propane-2tier-pah",
         "wallReactionMode": "off",
         "supportedGases": ["propane"],
     },
@@ -1027,7 +1077,9 @@ def _make_skipped_preset_row(preset: dict[str, Any], dataset_gas: str) -> dict[s
     km = str(preset["kineticsModel"])
     if dataset_gas == "methane" and "methane" not in preset.get("supportedGases", []):
         skip_code = "PRESET_PROPANE_ONLY"
-        if km == "m8-propane-pah":
+        if km == "m9-propane-2tier-pah":
+            prefix = "M9 propane 2-tier PAH preset"
+        elif km == "m8-propane-pah":
             prefix = "M8 propane heavy-PAH preset"
         elif pid.startswith("m7-"):
             prefix = "M7 dual-scale propane preset"
@@ -1039,7 +1091,9 @@ def _make_skipped_preset_row(preset: dict[str, Any], dataset_gas: str) -> dict[s
         )
     else:
         skip_code = "PRESET_METHANE_ONLY"
-        if pid.startswith("m8-laminate-"):
+        if km == "m9-methane-creck-pah":
+            prefix = "M9 methane 2-tier PAH CRECK preset"
+        elif pid.startswith("m8-laminate-"):
             prefix = "M8 laminate-crack methane preset"
         elif km == "m7-high-t-pah-soot":
             prefix = "M7 heavy-PAH soot preset"
@@ -1787,9 +1841,11 @@ def _eval_vignoles2012(
                 row_entry["centerRelErrMacroPct"] = round(c_err_macro, 2)
                 row_entry["predGradMacroUm"] = round(d_border_macro - d_center_macro, 3)
                 row_entry["dualScale"] = dual_diag
-            if is_m8_propane_pah_kinetics(preset["kineticsModel"]):
+            if is_m8_propane_pah_kinetics(preset["kineticsModel"]) or is_m9_propane_2tier_kinetics(preset["kineticsModel"]):
                 row_entry["outletCh4MolPct"] = round(float(na.get("outletCh4MolPct") or 0.0), 4)
                 row_entry["outletPahPpm"] = round(float(na.get("outletPahPpm") or 0.0), 4)
+                if is_m9_propane_2tier_kinetics(preset["kineticsModel"]):
+                    row_entry["outletLightPahPpm"] = round(float(na.get("outletLightPahPpm") or 0.0), 4)
                 row_entry["sootCarbonLossPct"] = round(float(na.get("sootCarbonLossPct") or 0.0), 4)
                 row_entry["wallDepositionPct"] = round(float(na.get("wallDepositionPct") or 0.0), 4)
             case_rows.append(row_entry)
@@ -2029,9 +2085,11 @@ def _eval_park1994(
                 "carbonImbalancePct": c_imb,
                 "elapsedSec": round(elapsed, 3),
             }
-            if is_m8_propane_pah_kinetics(preset["kineticsModel"]):
+            if is_m8_propane_pah_kinetics(preset["kineticsModel"]) or is_m9_propane_2tier_kinetics(preset["kineticsModel"]):
                 park_row["outletCh4MolPct"] = round(float(na.get("outletCh4MolPct") or 0.0), 4)
                 park_row["outletPahPpm"] = round(float(na.get("outletPahPpm") or 0.0), 4)
+                if is_m9_propane_2tier_kinetics(preset["kineticsModel"]):
+                    park_row["outletLightPahPpm"] = round(float(na.get("outletLightPahPpm") or 0.0), 4)
                 park_row["sootCarbonLossPct"] = round(float(na.get("sootCarbonLossPct") or 0.0), 4)
             case_rows.append(park_row)
             err_txt = (
@@ -2208,24 +2266,28 @@ def _eval_sohda1997(
             # First gas column adjacent to concentric Ø56 mm graphite block (r >= 28 mm)
             gas_cols = np.where(mesh.r_centers * 1000.0 >= 28.0)[0]
             wall_col = int(gas_cols[0]) if gas_cols.size > 0 else int(np.argmin(np.abs(mesh.r_centers * 1000.0 - 28.5)))
-            zero_mask = np.zeros((ny, nr), dtype=bool)
-            kin = _reaction_rates(cfg, T_K, micro, j_zero, porous_mask=zero_mask)
-            ones_p = np.ones((ny, nr), dtype=np.float64)
             is_m7_pah_run = is_m7_pah_kinetics(kin_id)
-            d_eff6_r_wall = m7_pyrene_diffusivity(cfg, micro, T_K)[1] if is_m7_pah_run else None
-            terms = _surface_terms(
-                cfg, micro, ones_p, zero_mask, 0.01,
-                sp_res.c1, sp_res.c2, sp_res.c3, sp_res.c4, sp_res.c5, kin,
-                d_eff6_r=d_eff6_r_wall,
-            )
-            r_flux_mol_m2_s = (
-                terms["base1"] * 1.0 * kin["k_s1"] * sp_res.c1
-                + terms["base2"] * 2.0 * kin["k_s2"] * sp_res.c2
-                + terms["base5"] * 2.0 * kin["k_s5"] * sp_res.c5
-                + terms["base3"] * 6.0 * kin["k_s3"] * sp_res.c3
-            )
-            if sp_res.c6 is not None and "k_s6" in kin:
-                r_flux_mol_m2_s = r_flux_mol_m2_s + terms["base3"] * 16.0 * kin["k_s6"] * sp_res.c6
+            is_m9_methane_run = is_m9_methane_kinetics(kin_id)
+            if sp_res.r_wall_flux_m2 is not None:
+                r_flux_mol_m2_s = sp_res.r_wall_flux_m2
+            else:
+                zero_mask = np.zeros((ny, nr), dtype=bool)
+                kin = _reaction_rates(cfg, T_K, micro, j_zero, porous_mask=zero_mask)
+                ones_p = np.ones((ny, nr), dtype=np.float64)
+                d_eff6_r_wall = m7_pyrene_diffusivity(cfg, micro, T_K)[1] if is_m7_pah_run else None
+                terms = _surface_terms(
+                    cfg, micro, ones_p, zero_mask, 0.01,
+                    sp_res.c1, sp_res.c2, sp_res.c3, sp_res.c4, sp_res.c5, kin,
+                    d_eff6_r=d_eff6_r_wall,
+                )
+                r_flux_mol_m2_s = (
+                    terms["base1"] * 1.0 * kin["k_s1"] * sp_res.c1
+                    + terms["base2"] * 2.0 * kin["k_s2"] * sp_res.c2
+                    + terms["base5"] * 2.0 * kin["k_s5"] * sp_res.c5
+                    + terms["base3"] * 6.0 * kin["k_s3"] * sp_res.c3
+                )
+                if sp_res.c6 is not None and "k_s6" in kin:
+                    r_flux_mol_m2_s = r_flux_mol_m2_s + terms["base3"] * 16.0 * kin["k_s6"] * sp_res.c6
             v_um_h = r_flux_mol_m2_s[:, wall_col] * (M_CARBON / RHO_PYC) * 3600.0 * 1.0e6
 
             exp_y = np.array([p[0] for p in cdata["pts"]], dtype=np.float64)
@@ -2254,10 +2316,12 @@ def _eval_sohda1997(
                 "carbonImbalancePct": sp_res.instantaneous_carbon_imbalance_pct,
                 "elapsedSec": round(elapsed, 3),
             }
-            if is_m7_pah_run:
+            if is_m7_pah_run or is_m9_methane_run:
                 cond_entry["outletPahPpm"] = round(float(sp_res.outlet_pah_ppm), 4)
                 cond_entry["peakPahMolM3"] = float(sp_res.peak_pah_mol_m3)
                 cond_entry["hImbalancePct"] = sp_res.h_imbalance_pct
+            if is_m9_methane_run:
+                cond_entry["outletLightPahPpm"] = round(float(sp_res.outlet_light_pah_ppm or 0.0), 4)
             cond_rows.append(cond_entry)
 
         # 3C exhaust MS speciation checkpoints at 1300 C, 20 Torr
@@ -2302,8 +2366,9 @@ def _eval_sohda1997(
             c3_o = float(np.mean(sp_res.c3[-1, out_m]))
             c4_o = float(np.mean(sp_res.c4[-1, out_m]))
             c5_o = float(np.mean(sp_res.c5[-1, out_m]))
+            c_a2_o = float(np.mean(sp_res.c_a2[-1, out_m])) if sp_res.c_a2 is not None else 0.0
             c6_o = float(np.mean(sp_res.c6[-1, out_m])) if sp_res.c6 is not None else 0.0
-            c_tot = max(c1_o + c2_o + c3_o + c4_o + c5_o + c6_o, 1.0e-12)
+            c_tot = max(c1_o + c2_o + c3_o + c4_o + c5_o + c_a2_o + c6_o, 1.0e-12)
             x_ch4, x_c2h2, x_c6h6 = c1_o / c_tot, c5_o / c_tot, c3_o / c_tot
             spec_entry: dict[str, Any] = {
                 "tau_s": tau_s,
@@ -2319,6 +2384,8 @@ def _eval_sohda1997(
                 "sootCarbonLossPct": round(float(sp_res.soot_carbon_loss_pct), 4),
                 "wallDepositionPct": round(float(sp_res.wall_deposition_pct), 4),
             }
+            if sp_res.c_a2 is not None:
+                spec_entry["predLightPahPpm"] = round(c_a2_o / c_tot * 1.0e6, 3)
             if sp_res.c6 is not None:
                 spec_entry["predHeavyPahPpm"] = round(c6_o / c_tot * 1.0e6, 3)
             spec_rows.append(spec_entry)
@@ -2349,15 +2416,20 @@ def _eval_sohda1997(
         soot_losses: list[float] = []
         wall_deps: list[float] = []
         pah_ppms: list[float] = []
+        light_pah_ppms: list[float] = []
         is_m7_pah_preset = is_m7_pah_kinetics(preset["kineticsModel"])
+        is_m9_methane_preset = is_m9_methane_kinetics(preset["kineticsModel"])
+        is_pah_preset = is_m7_pah_preset or is_m9_methane_preset
 
         # Append 3A axial profile cases first
         for ac in axial_bundle["conditions"]:
             c_imbs.append(ac["carbonImbalancePct"])
             soot_losses.append(float(ac.get("sootCarbonLossPct", 0.0)))
             wall_deps.append(float(ac.get("wallDepositionPct", 0.0)))
-            if is_m7_pah_preset:
+            if is_pah_preset:
                 pah_ppms.append(float(ac.get("outletPahPpm", 0.0)))
+            if is_m9_methane_preset:
+                light_pah_ppms.append(float(ac.get("outletLightPahPpm", 0.0)))
             display_cases.append({
                 "caseId": ac["caseId"],
                 "condition": f"{ac['T_C']:.0f} °C, {ac['P_torr']:.0f} Torr, 0.27 SLM CH4 ({ac['nPts']} axial pts)",
@@ -2431,8 +2503,10 @@ def _eval_sohda1997(
             c_imbs.append(c_imb)
             soot_losses.append(soot_pct)
             wall_deps.append(wall_pct)
-            if is_m7_pah_preset:
+            if is_pah_preset:
                 pah_ppms.append(float(na.get("outletPahPpm") or 0.0))
+            if is_m9_methane_preset:
+                light_pah_ppms.append(float(na.get("outletLightPahPpm") or 0.0))
             felt_rows.append({
                 "caseId": c["id"],
                 "subBenchmark": "3B-rayon-felt",
@@ -2486,9 +2560,14 @@ def _eval_sohda1997(
                 {"key": "maxWallDep", "label": "Max Wall Deposition", "value": max_wall_pct, "unit": "%"},
             ])
         max_pah_ppm = round(max(pah_ppms), 4) if pah_ppms else None
-        if is_m7_pah_preset and max_pah_ppm is not None:
+        max_light_pah_ppm = round(max(light_pah_ppms), 4) if light_pah_ppms else None
+        if is_pah_preset and max_pah_ppm is not None:
             primary_metrics.append(
                 {"key": "maxPahPpm", "label": "Max Heavy-PAH (C₁₆H₁₀)", "value": max_pah_ppm, "unit": "ppm"}
+            )
+        if is_m9_methane_preset and max_light_pah_ppm is not None:
+            primary_metrics.append(
+                {"key": "maxLightPahPpm", "label": "Max Light-PAH (C₁₀H₈)", "value": max_light_pah_ppm, "unit": "ppm"}
             )
         sohda_summary: dict[str, Any] = {
             "modelPreset": preset["id"],
@@ -2518,8 +2597,10 @@ def _eval_sohda1997(
             },
             "displayCases": display_cases,
         }
-        if is_m7_pah_preset and max_pah_ppm is not None:
+        if is_pah_preset and max_pah_ppm is not None:
             sohda_summary["maxOutletPahPpm"] = max_pah_ppm
+        if is_m9_methane_preset and max_light_pah_ppm is not None:
+            sohda_summary["maxOutletLightPahPpm"] = max_light_pah_ppm
         model_summaries.append(sohda_summary)
     return {
         "sourceId": "sohda1997-tanso-methane",
@@ -2752,6 +2833,7 @@ def _eval_sohda1998(
         errs_9: list[float] = []
         errs_15: list[float] = []
         is_m7_pah_run = is_m7_pah_kinetics(kin_id)
+        is_m9_methane_run = is_m9_methane_kinetics(kin_id)
 
         for item in _SOHDA1998_GAP_CASES:
             _check_blind_cancel(cancel_event)
@@ -2809,23 +2891,26 @@ def _eval_sohda1998(
             if gas_cols.size == 0:
                 gas_cols = np.where(mesh.region[y_mid_idx, :] == GAS)[0]
             wall_col = int(gas_cols[0]) if gas_cols.size > 0 else int(np.argmin(np.abs(mesh.r_centers * 1000.0 - 28.5)))
-            zero_mask = np.zeros((ny, nr), dtype=bool)
-            kin = _reaction_rates(cfg, T_K, micro, j_zero, porous_mask=zero_mask)
-            ones_p = np.ones((ny, nr), dtype=np.float64)
-            d_eff6_r_wall = m7_pyrene_diffusivity(cfg, micro, T_K)[1] if is_m7_pah_run else None
-            terms = _surface_terms(
-                cfg, micro, ones_p, zero_mask, 0.01,
-                sp_res.c1, sp_res.c2, sp_res.c3, sp_res.c4, sp_res.c5, kin,
-                d_eff6_r=d_eff6_r_wall,
-            )
-            r_flux = (
-                terms["base1"] * 1.0 * kin["k_s1"] * sp_res.c1
-                + terms["base2"] * 2.0 * kin["k_s2"] * sp_res.c2
-                + terms["base5"] * 2.0 * kin["k_s5"] * sp_res.c5
-                + terms["base3"] * 6.0 * kin["k_s3"] * sp_res.c3
-            )
-            if sp_res.c6 is not None and "k_s6" in kin:
-                r_flux = r_flux + terms["base3"] * 16.0 * kin["k_s6"] * sp_res.c6
+            if sp_res.r_wall_flux_m2 is not None:
+                r_flux = sp_res.r_wall_flux_m2
+            else:
+                zero_mask = np.zeros((ny, nr), dtype=bool)
+                kin = _reaction_rates(cfg, T_K, micro, j_zero, porous_mask=zero_mask)
+                ones_p = np.ones((ny, nr), dtype=np.float64)
+                d_eff6_r_wall = m7_pyrene_diffusivity(cfg, micro, T_K)[1] if is_m7_pah_run else None
+                terms = _surface_terms(
+                    cfg, micro, ones_p, zero_mask, 0.01,
+                    sp_res.c1, sp_res.c2, sp_res.c3, sp_res.c4, sp_res.c5, kin,
+                    d_eff6_r=d_eff6_r_wall,
+                )
+                r_flux = (
+                    terms["base1"] * 1.0 * kin["k_s1"] * sp_res.c1
+                    + terms["base2"] * 2.0 * kin["k_s2"] * sp_res.c2
+                    + terms["base5"] * 2.0 * kin["k_s5"] * sp_res.c5
+                    + terms["base3"] * 6.0 * kin["k_s3"] * sp_res.c3
+                )
+                if sp_res.c6 is not None and "k_s6" in kin:
+                    r_flux = r_flux + terms["base3"] * 16.0 * kin["k_s6"] * sp_res.c6
             v_um_h = r_flux[:, wall_col] * (M_CARBON / RHO_PYC) * 3600.0 * 1.0e6
             pred_center = float(v_um_h[y_mid_idx])
             gas_rows = mesh.region[:, wall_col] == GAS
@@ -2856,8 +2941,10 @@ def _eval_sohda1998(
                 "carbonImbalancePct": sp_res.instantaneous_carbon_imbalance_pct,
                 "elapsedSec": round(elapsed, 3),
             }
-            if is_m7_pah_run:
+            if is_m7_pah_run or is_m9_methane_run:
                 entry["outletPahPpm"] = round(float(sp_res.outlet_pah_ppm), 4)
+            if is_m9_methane_run:
+                entry["outletLightPahPpm"] = round(float(sp_res.outlet_light_pah_ppm or 0.0), 4)
             case_rows.append(entry)
 
         r9_10 = next(c for c in case_rows if c["caseId"] == "G9-10Torr")["predCenterRateUmH"]

@@ -41,6 +41,7 @@ SPECIES_ATOLS: dict[str, float] = {
     "pah": 1.0e-8,
     "hydrogen": 1.0e-6,
     "acetylene": 1.0e-7,
+    "lightPah": 1.0e-8,
     "heavyPah": 1.0e-9,
     "depositionRate": 1.0e-7,
 }
@@ -62,6 +63,15 @@ _METHANE_PAH_ACTIVE_SPECIES: tuple[str, ...] = (
     "acetylene",
     "heavyPah",
 )
+_METHANE_2TIER_PAH_ACTIVE_SPECIES: tuple[str, ...] = (
+    "precursor",
+    "ethylene",
+    "pah",
+    "hydrogen",
+    "acetylene",
+    "lightPah",
+    "heavyPah",
+)
 _PROPANE_ACTIVE_SPECIES: tuple[str, ...] = (
     "precursor",
     "ethylene",
@@ -77,6 +87,16 @@ _PROPANE_PAH_ACTIVE_SPECIES: tuple[str, ...] = (
     "acetylene",
     "heavyPah",
 )
+_PROPANE_2TIER_PAH_ACTIVE_SPECIES: tuple[str, ...] = (
+    "precursor",
+    "methane",
+    "ethylene",
+    "pah",
+    "hydrogen",
+    "acetylene",
+    "lightPah",
+    "heavyPah",
+)
 
 
 def active_species_keys(gas: str, has_mechanism: bool = False, kinetics_model: str = "legacy") -> tuple[str, ...]:
@@ -85,8 +105,12 @@ def active_species_keys(gas: str, has_mechanism: bool = False, kinetics_model: s
         return _PROPANE_ACTIVE_SPECIES
     if not has_mechanism and gas == "propane" and kinetics_model == "m8-propane-pah":
         return _PROPANE_PAH_ACTIVE_SPECIES
+    if not has_mechanism and gas == "propane" and kinetics_model == "m9-propane-2tier-pah":
+        return _PROPANE_2TIER_PAH_ACTIVE_SPECIES
     if not has_mechanism and gas == "methane" and kinetics_model == "m7-high-t-pah-soot":
         return _METHANE_PAH_ACTIVE_SPECIES
+    if not has_mechanism and gas == "methane" and kinetics_model == "m9-methane-creck-pah":
+        return _METHANE_2TIER_PAH_ACTIVE_SPECIES
     return _METHANE_ACTIVE_SPECIES
 
 

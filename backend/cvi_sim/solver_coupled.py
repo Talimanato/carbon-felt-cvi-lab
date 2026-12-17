@@ -43,6 +43,8 @@ from .m7_dual_scale import (
 from .m7_pah_kinetics import M7_PAH_KINETICS_PROVENANCE, is_m7_pah_kinetics
 from .m8_laminate import M8_LAMINATE_PROVENANCE, is_m8_laminate_crack
 from .m8_propane_pah_kinetics import M8_PROPANE_PAH_KINETICS_PROVENANCE, is_m8_propane_pah_kinetics
+from .m9_methane_creck_kinetics import M9_METHANE_CRECK_PROVENANCE, is_m9_methane_kinetics
+from .m9_propane_2tier_kinetics import M9_PROPANE_2TIER_PROVENANCE, is_m9_propane_2tier_kinetics
 from .materials import (
     EPS_CLOSED,
     R_GAS,
@@ -708,7 +710,11 @@ def run_simulation(
     is_laminate = is_m8_laminate_crack(config.microstructureModel)
     is_m7_pah = config.gas == "methane" and is_m7_pah_kinetics(config.kineticsModel) and mechanism is None
     is_m8_propane_pah = config.gas == "propane" and is_m8_propane_pah_kinetics(config.kineticsModel) and mechanism is None
-    has_heavy_pah = is_m7_pah or is_m8_propane_pah
+    is_m9_methane = config.gas == "methane" and is_m9_methane_kinetics(config.kineticsModel) and mechanism is None
+    is_m9_propane = config.gas == "propane" and is_m9_propane_2tier_kinetics(config.kineticsModel) and mechanism is None
+    has_light_pah = is_m9_methane or is_m9_propane
+    has_heavy_pah = is_m7_pah or is_m8_propane_pah or has_light_pah
+    has_ch4_bypass = is_m8_propane_pah or is_m9_propane
     if is_dual:
         eps0 = float(np.clip(1.0 - config.initialDensity / config.fiberDensity, 0.08, 0.99))
         dual_part = dual_scale_initial_partition(
@@ -968,6 +974,8 @@ def run_simulation(
         c_tot_local = p_pa / (R_GAS * np.maximum(therm_curr.temperature_k, 250.0))
         c5_field = spec_curr.c5 if spec_curr.c5 is not None else np.zeros_like(spec_curr.c4)
         c_active_sum = spec_curr.c1 + spec_curr.c2 + spec_curr.c3 + spec_curr.c4 + c5_field
+        if spec_curr.c_a2 is not None:
+            c_active_sum = c_active_sum + spec_curr.c_a2
         if spec_curr.c6 is not None:
             c_active_sum = c_active_sum + spec_curr.c6
         if spec_curr.c_ch4 is not None:
@@ -1085,6 +1093,8 @@ def run_simulation(
     step_peak_soot_areas: list[float] = []
     step_outlet_pah_ppm: list[float] = []
     step_peak_pah_mol_m3: list[float] = []
+    step_outlet_light_pah_ppm: list[float] = []
+    step_peak_light_pah_mol_m3: list[float] = []
     step_h_imbalance_pct: list[float] = []
     step_outlet_ch4_mol_pct: list[float] = []
     for step_idx, stage in enumerate(stages):
@@ -1320,7 +1330,10 @@ def run_simulation(
                 step_peak_pah_mol_m3.append(float(spec_res.peak_pah_mol_m3))
                 if spec_res.h_imbalance_pct is not None:
                     step_h_imbalance_pct.append(float(spec_res.h_imbalance_pct))
-            if is_m8_propane_pah:
+            if has_light_pah:
+                step_outlet_light_pah_ppm.append(float(spec_res.outlet_light_pah_ppm or 0.0))
+                step_peak_light_pah_mol_m3.append(float(spec_res.peak_light_pah_mol_m3 or 0.0))
+            if has_ch4_bypass:
                 step_outlet_ch4_mol_pct.append(float(spec_res.outlet_ch4_mol_pct))
             c_sum_diag = compute_c_sum_over_c_ideal(active, grid, micro, T_k, spec_res)
             c_sum_val = c_sum_diag["openFeltMean"] if c_sum_diag["openFeltMean"] is not None else c_sum_diag["activeMean"]
@@ -1432,7 +1445,11 @@ def run_simulation(
             cb_entry["pahCarbonFluxMolS"] = float(spec_res.pah_c_flux)
             cb_entry["outletPahPpm"] = float(spec_res.outlet_pah_ppm)
             cb_entry["peakPahMolM3"] = float(spec_res.peak_pah_mol_m3)
-        if is_m8_propane_pah:
+        if has_light_pah:
+            cb_entry["lightPahCarbonFluxMolS"] = float(spec_res.light_pah_carbon_flux or 0.0)
+            cb_entry["outletLightPahPpm"] = float(spec_res.outlet_light_pah_ppm or 0.0)
+            cb_entry["peakLightPahMolM3"] = float(spec_res.peak_light_pah_mol_m3 or 0.0)
+        if has_ch4_bypass:
             cb_entry["ch4CarbonFluxMolS"] = float(spec_res.ch4_c_flux)
             cb_entry["outletCh4MolPct"] = float(spec_res.outlet_ch4_mol_pct)
         carbon_balance.append(cb_entry)
@@ -1450,6 +1467,8 @@ def run_simulation(
             c_tot_local = p_pa / (R_GAS * np.maximum(T_k, 250.0))
             c5_sensor = spec_res.c5 if spec_res.c5 is not None else np.zeros_like(spec_res.c4)
             c_active_sensor = spec_res.c1 + spec_res.c2 + spec_res.c3 + spec_res.c4 + c5_sensor
+            if spec_res.c_a2 is not None:
+                c_active_sensor = c_active_sensor + spec_res.c_a2
             if spec_res.c6 is not None:
                 c_active_sensor = c_active_sensor + spec_res.c6
             if spec_res.c_ch4 is not None:
@@ -1530,7 +1549,11 @@ def run_simulation(
                 )
             else:
                 c2_tot = spec_res.c2 + (spec_res.c5 if spec_res.c5 is not None else 0.0)
-                c_pah_tex = (spec_res.c3 + spec_res.c6) if spec_res.c6 is not None else spec_res.c3
+                c_pah_tex = spec_res.c3
+                if spec_res.c_a2 is not None:
+                    c_pah_tex = c_pah_tex + spec_res.c_a2
+                if spec_res.c6 is not None:
+                    c_pah_tex = c_pah_tex + spec_res.c6
                 deposit_density = 1000.0 * texture_coupled_pyrocarbon_density(
                     c2_tot, c_pah_tex, spec_res.c4, config.pyrocarbonDensity,
                 )
@@ -1847,6 +1870,16 @@ def run_simulation(
     peak_pah_summary = (
         max(step_peak_pah_mol_m3) if step_peak_pah_mol_m3 else float(spec_res.peak_pah_mol_m3)
     )
+    outlet_light_pah_ppm_summary = (
+        step_outlet_light_pah_ppm[-1]
+        if step_outlet_light_pah_ppm
+        else float(spec_res.outlet_light_pah_ppm or 0.0)
+    )
+    peak_light_pah_summary = (
+        max(step_peak_light_pah_mol_m3)
+        if step_peak_light_pah_mol_m3
+        else float(spec_res.peak_light_pah_mol_m3 or 0.0)
+    )
     outlet_ch4_mol_pct_summary = (
         step_outlet_ch4_mol_pct[-1] if step_outlet_ch4_mol_pct else float(spec_res.outlet_ch4_mol_pct)
     )
@@ -1898,7 +1931,11 @@ def run_simulation(
         audit["outletPahPpm"] = round(float(outlet_pah_ppm_summary), 4)
         audit["peakPahMolM3"] = float(peak_pah_summary)
         audit["maxHydrogenImbalancePct"] = max_h_imbalance_pct_summary
-    if is_m8_propane_pah:
+    if has_light_pah:
+        audit["lightPahCarbonFluxMolS"] = float(spec_res.light_pah_carbon_flux or 0.0)
+        audit["outletLightPahPpm"] = round(float(outlet_light_pah_ppm_summary), 4)
+        audit["peakLightPahMolM3"] = float(peak_light_pah_summary)
+    if has_ch4_bypass:
         audit["ch4CarbonFluxMolS"] = float(spec_res.ch4_c_flux)
         audit["outletCh4MolPct"] = round(float(outlet_ch4_mol_pct_summary), 4)
     final_diag = sub_diagnostics[-1]
@@ -1922,9 +1959,17 @@ def run_simulation(
             "peak_soot_area_m_inv": float(peak_soot_area_summary),
         }
         if has_heavy_pah:
-            soot_risk_kwargs["c_heavy_pah"] = spec_res.c6
+            c_pah_extra = (
+                (spec_res.c6 + spec_res.c_a2)
+                if (spec_res.c6 is not None and spec_res.c_a2 is not None)
+                else spec_res.c6
+            )
+            soot_risk_kwargs["c_heavy_pah"] = c_pah_extra
             soot_risk_kwargs["outlet_pah_ppm"] = float(outlet_pah_ppm_summary)
             soot_risk_kwargs["peak_pah_mol_m3"] = float(peak_pah_summary)
+            if has_light_pah:
+                soot_risk_kwargs["outlet_light_pah_ppm"] = float(outlet_light_pah_ppm_summary)
+                soot_risk_kwargs["peak_light_pah_mol_m3"] = float(peak_light_pah_summary)
     soot_risk = compute_soot_risk(
         therm_res.temperature_k,
         config.pressure * 1000.0,
@@ -1998,6 +2043,12 @@ def run_simulation(
     elif is_m8_propane_pah:
         physics_provenance["kinetics"] = M8_PROPANE_PAH_KINETICS_PROVENANCE
         physics_provenance["wallReactionMode"] = config.wallReactionMode
+    elif is_m9_methane:
+        physics_provenance["kinetics"] = M9_METHANE_CRECK_PROVENANCE
+        physics_provenance["wallReactionMode"] = config.wallReactionMode
+    elif is_m9_propane:
+        physics_provenance["kinetics"] = M9_PROPANE_2TIER_PROVENANCE
+        physics_provenance["wallReactionMode"] = config.wallReactionMode
     elif config.wallReactionMode != "off":
         physics_provenance["wallReactionMode"] = config.wallReactionMode
         physics_provenance["wallClosure"] = M6_METHANE_KINETICS_PROVENANCE["surfaceCeilings"]
@@ -2059,9 +2110,15 @@ def run_simulation(
         diagnostics_payload["peakPahMolM3"] = float(peak_pah_summary)
         diagnostics_payload["pahFluxMolS"] = float(spec_res.pah_flux_mol_s)
         diagnostics_payload["pahCarbonFluxMolS"] = float(spec_res.pah_c_flux)
-    if is_m8_propane_pah:
+    if has_light_pah:
+        diagnostics_payload["outletLightPahPpm"] = round(float(outlet_light_pah_ppm_summary), 4)
+        diagnostics_payload["peakLightPahMolM3"] = float(peak_light_pah_summary)
+        diagnostics_payload["lightPahCarbonFluxMolS"] = float(spec_res.light_pah_carbon_flux or 0.0)
+        diagnostics_payload["kineticsProvenance"] = physics_provenance["kinetics"]
+    if has_ch4_bypass:
         diagnostics_payload["outletCh4MolPct"] = round(float(outlet_ch4_mol_pct_summary), 4)
         diagnostics_payload["ch4CarbonFluxMolS"] = float(spec_res.ch4_c_flux)
+    if is_m8_propane_pah or has_light_pah:
         diagnostics_payload["maxHydrogenImbalancePct"] = max_h_imbalance_pct_summary
     if is_dual and dual_part is not None and eps_micro is not None and eps_macro is not None:
         diagnostics_payload["dualScale"] = dual_scale_diagnostics_summary(
