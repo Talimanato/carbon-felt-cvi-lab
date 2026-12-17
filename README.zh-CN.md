@@ -19,7 +19,7 @@
 - **流场**：交错网格（MAC FVM）求解变物性 Navier–Stokes–Brinkman + Boussinesq 自然对流，随孔隙演化实时更新渗透率。
 - **热场与辐射**：全隐式 Newton 耦合能量方程与 P1 辐射传输（可选 3D 漫灰面对面辐射与 Danckwerts 入口热边界）。
 - **电磁场**：复矢量磁位 Helmholtz 方程求解感应涡流，直流电势方程求解 E-CVI 电流密度与焦耳热。
-- **反应动力学、炭黑与微结构演化**：覆盖**甲烷**与**丙烷**多组分裂解沉积、可选重质多环芳烃（芘 $\text{C}_{16}\text{H}_{10}$）、慢速 $\text{CH}_4$ 旁路与碳守恒炭黑气溶胶输运、高温石墨壁面反应，以及单尺度随机碳毡、**双尺度编织/针刺纤维束**或**一次炭化碳布层合体微裂纹**孔隙演化——默认零运行时 Cantera 依赖，同时支持自定义 Cantera YAML 导入与 **OpenFOAM + Cantera** 算例包导出。
+- **反应动力学、炭黑与微结构演化**：覆盖**甲烷**与**丙烷**多组分裂解沉积、可选双层多环芳烃（萘 $\text{C}_{10}\text{H}_8$ + 芘 $\text{C}_{16}\text{H}_{10}$）、慢速 $\text{CH}_4$ 旁路与线性热解碳守恒炭黑气溶胶输运、高温石墨壁面反应，以及单尺度随机碳毡、**双尺度编织/针刺纤维束**或**一次炭化碳布层合体微裂纹**孔隙演化——默认零运行时 Cantera 依赖，同时支持自定义 Cantera YAML 导入与 **OpenFOAM + Cantera** 算例包导出。
 
 ### 3. 交互式三维可视化与工艺分析（`src/`）
 - **Three.js 8 物理场实时云图**：表观密度、开孔孔隙率、温度、相对表压、气相组分 / Thiele 模数 $\Phi$、电磁场、表观流速与体积沉积速率。
@@ -29,7 +29,7 @@
 ### 4. 可信度验证、实炉标定与独立盲测
 - **内建数值审计**：四通道碳收支（气相出口 + 碳毡沉积 + 壁面沉积 + 炭黑气溶胶）、氢原子与流量平衡、固体质量守恒残差、STP 入口边界审计、网格/时间步敏感性与拉丁超立方（LHS）不确定度分析。
 - **实炉标定与防泄漏护栏**：支持单参数 `kineticScale` 或正则化多参数联合标定、按炉次严格隔离训练/留出盲测、95% 置信区间输出，以及独立预检 CLI（`python -m backend.cvi_sim.intake_audit`）。
-- **内置文献基准与盲测面板**：在「结果 → 可信度」一键复算 `CVI-7/1` 固定基线、`Li 2008` 跨工况复核，以及只读 **8 组国际期刊 / 55 工况 / 138 空间读数**（17 套冻结预设）独立盲测。
+- **内置文献基准与盲测面板**：在「结果 → 可信度」一键复算 `CVI-7/1` 固定基线、`Li 2008` 跨工况复核，以及只读 **8 组国际期刊 / 55 工况 / 138 空间读数**（23 套冻结预设）独立盲测。
 
 ```mermaid
 flowchart LR
@@ -69,7 +69,7 @@ npm run build:offline         # 生成内嵌 WebWorker 3D 工作台的 dist-offl
 | 运行模式 | 适用场景 | 限制说明 |
 |---|---|---|
 | **在线 Python FVM（默认）** | 2D/3D 耦合求解、多段工艺、扫参、Pareto 寻优、实炉标定、独立盲测、VTU 导出 | 须核查碳守恒、网格/时间步收敛与适用窗口告警 |
-| **离线单文件** | 无后端环境下演示炉内排布、浏览 3D 场与定性工艺趋势 | 精简 WebWorker 内核，不支持固定验收、高级 M3–M8 物理模型、盲测或标定 |
+| **离线单文件** | 无后端环境下演示炉内排布、浏览 3D 场与定性工艺趋势 | 精简 WebWorker 内核，不支持固定验收、高级 M3–M9 物理模型、盲测或标定 |
 | **OpenFOAM + Cantera 扩展** | 导出可运行的 OpenFOAM v2406 + Cantera 算例包对接外部集群/容器求解 | 依赖外部 Linux/Docker/K8s 运行时；下文 FVM 定量精度不适用于该引擎 |
 
 ## 物理模型选型指南
@@ -80,8 +80,8 @@ npm run build:offline         # 生成内嵌 WebWorker 3D 工作台的 dist-offl
 |---|---|---|
 | **固定基线复算 / 快速试算** | 默认（`legacy`、固定迭代） | 与冻结 `CVI-7/1` 基线逐位一致 |
 | **无规碳毡 · 常规甲烷 ICVI** | `speciesConvergenceMode="adaptive"`（`ω=0.7`）、`microstructureModel="ts-bosanquet"`（或 `rikvold-stell-ts`）、`kineticsModel="m3-lh-pathway"` | 标准 `800–1300 °C`、`1–100 kPa`；在 `~1050–1120 °C、15–35 kPa` 可叠加 `textureDensityModel="zhang2002-h2-ch4"` |
-| **高温 / 低压甲烷 · 炭黑与热石墨壁** | `kineticsModel="m7-high-t-pah-soot"`（六组分芘 $\text{C}_{16}\text{H}_{10}$ + 纯 PAH 二聚炭黑）+ `wallReactionMode="graphite-wall"` | 条件放开 `800–1450 °C` 与 `0.25–100 kPa`；亦保留五组分 `m6-high-t-soot` |
-| **丙烷（$\text{C}_3\text{H}_8$）CVI · 重质 PAH 与炭黑** | `kineticsModel="m8-propane-pah"`（七组分重质 PAH $\text{C}_{16}\text{H}_{10}$ + 慢速 $\text{CH}_4$ 旁路 + 纯 PAH 二聚炭黑） | 仅限内置丙烷（`800–1450 °C`、`0.25–100 kPa`，严格 C/H 守恒）；亦保留五组分 `m6-propane-pathway`（`800–1300 °C`） |
+| **高温 / 低压 / 高氢甲烷与热石墨壁** | `kineticsModel="m9-methane-creck-pah"`（七组分 CRECK 双层 PAH $\text{C}_{10}\text{H}_8$/$\text{C}_{16}\text{H}_{10}$ + 直接 C1 + 线性石墨炭黑）+ `wallReactionMode="graphite-wall"` | 条件放开 `800–1450 °C` 与 `0.25–100 kPa`；最适强 $\text{H}_2$/低压甲烷与 `1300/1400 °C` 拐点；亦保留 `m7-high-t-pah-soot` 与 `m6-high-t-soot` |
+| **丙烷（$\text{C}_3\text{H}_8$）CVI · 双层 PAH 与炭黑** | `kineticsModel="m9-propane-2tier-pah"`（八组分双层 PAH $\text{C}_{10}\text{H}_8$/$\text{C}_{16}\text{H}_{10}$ + 慢速 $\text{CH}_4$ 旁路 + 线性热解炭黑 + 低压边/基面 $\text{H}_2$ 闭合） | 仅限内置丙烷（`800–1450 °C`、`0.25–100 kPa`，严格 C/H 守恒）；亦保留 `m8-propane-pah` 与五组分 `m6-propane-pathway`（`800–1300 °C`） |
 | **2.5D/3D 未浸渍编织/针刺纤维束预制体** | `microstructureModel="m7-dual-scale-tow"`（X 射线 CMT 锚定束内微孔 + 束间大孔） | 可解析 `12–24 µm` 束间涂层与束内堵孔；无规随机碳毡建议仍用 `ts-bosanquet` |
 | **一次炭化碳布/树脂炭层合体（$\varepsilon_0 \approx 12\text{–}35\%$）** | `microstructureModel="m8-laminate-crack"`（微裂纹等效缝宽 $H_{c0}=11.46\text{ }\mu\text{m}$、`8%` 闭孔阈值、各向异性渗透） | 仅限一次炭化树脂/沥青炭碳布层合体；**严禁**用于原始碳毡、泡沫或未浸渍 2.5D 纤维束（$\varepsilon_0 > 45\%$ 自动告警） |
 | **多件三维炉膛与长周期工艺** | `thermalBoundaryMode="danckwerts-pid"`、`substepConservationMode="reconcile-outlet"`（或 `"pfr-damped"`） | 消除三维入口冷壁辐射汇与子步碳漂移；另有试验性 `molarExpansionFlow`（耗时约增 3.5×） |
@@ -94,7 +94,7 @@ npm run build:offline         # 生成内嵌 WebWorker 3D 工作台的 dist-offl
 |---|---|---|---|
 | **固定基线（`CVI-7/1`）** | 3 篇文献 7 个单件代理案例（`Benzinger 1999`、`Tang 2018`、`Li 2006`），名义 `legacy`、标准网格 4 宏步 | 平均增密误差 **`9.14%`**、最大端点 `20.36%`、Li 径向 RMSE `0.2852 g/cm³`、最大碳差 `0.547%` | 仅覆盖 3 篇论文与 6 个径向测点；所有试算模型均不计入 `CVI-7/1` 达标评分 |
 | **跨工况复核（`Li 2008`）** | 2 种纤维体积分数（`7.1%` / `14.2%`）、11 个均密度、28 个轴向切片、5 种边界对照 | M3 试算将 `14.2%` RMSE 由 `0.151 → 0.041 g/cm³`（`p90` `0.122 → 0.073`） | 同属卡尔斯鲁厄体系；`7.1%` RMSE 在 M3 下偏高；环隙假设可翻转 30 h 梯度方向 |
-| **独立盲测集**（只读、零拟合、17 套冻结预设） | **8 组国际期刊 · 55 个工况 · 138 个空间读数 · 15 个丙烷工况**（`jeong2019`、`nam2020`、`benzinger23`、`vignoles2012`、`park1994`、`sohda1997`、`burgio2014`、`sohda1998`） | • **Sohda 1997**（45 壁面点）：`m7-high-t-pah-soot + wall` 降误 `-47.8%`（`3.86 → 2.01 µm/h`），命中 `τ=0.12 s` 苯浓度至 `0.4%`<br>• **Vignoles 2012**（丙烷 2.5D + 泡沫）：`m8-propane-pah + dual` 将大孔边/芯 MAPE 由 `130/534% → 85/242%`（`P5-3`: `13.6/8.2` vs. `13/3 µm`）；`ts` 下 `950 °C` 泡沫降误 `66.3% → 44.4%`（`F2 = 24.2 µm`）<br>• **Park 1994**（8 工况 + 64 切片）：`m8-propane-pah` 将 RMSE 降低 `-28%..-35%`（`ts: 0.0946`、`dual: 0.140`、`laminate: 0.143`），$\Delta\rho_{\text{S-C}}$ 降至 `0.061–0.072`<br>• **Nam 2020**（层合体）：`m8-laminate-crack` 将 `≥60 kPa` 平台高估削减 `70–93%`，达最佳 RMSE `0.0382 g/cm³` | • **工业级实测缺口**：大筒实测 `large_tube_experimental` **`3 / 3`（由 ENEA `ID = 300 mm` 中试炉附带试样尺寸/图 6 氦骨架密度限定说明达成）**；**多层完整炉（`0 / 3`）**与**独立工业盲测（`0 / 10`）**仍待实炉数据闭环<br>• **Park `900 °C`（`No. 1/2`）**在三种微结构下仍偏高（拉低 Spearman $r$）<br>• **Burgio `75% H₂`**、**Jeong `95% H₂`** 与 `1100 °C` 黏胶毡（`Sohda 3B`）仍偏低<br>• **Sohda 1998** `9 vs. 15 mm` 环隙 $V/S$ 炭黑翻转、短停留萘（`C₁₀H₈`）泡沫 `F1` 与氧化铝陶瓷超出当前闭合域 |
+| **独立盲测集**（只读、零拟合、23 套冻结预设） | **8 组国际期刊 · 55 个工况 · 138 个空间读数 · 15 个丙烷工况**（`jeong2019`、`nam2020`、`benzinger23`、`vignoles2012`、`park1994`、`sohda1997`、`burgio2014`、`sohda1998`） | • **甲烷（`Jeong / Burgio / Sohda`）**：`m9-methane-creck-pah + wall` 将 `Jeong P5 (95% H₂)` 提升 `11.6×`（`0.76 → 8.84 nm/h`，`P100 = 154.5`），修正 `Burgio CVI3` 炭黑失控（`55.9% → 6.5%` vs. CRECK `5.5%`；`9.5×/3.1×/3.7×` 增益与细网格 `2.3×` 外壳封孔），复现 `Sohda 3B` `1300/1400 °C` 拐点（`1.301 → 1.226`）；`m7-high-t-pah-soot + wall` 仍保持最低 `Sohda 3A` RMSE（`2.01 µm/h`）<br>• **丙烷（`Vignoles 2012 / Park 1994`）**：`m9-propane-2tier-pah` 将 0D CRECK 炭黑 MAE 降 `4.0×`（`16.3% → 4.1%`），`Vignoles` 泡沫 MAPE 由 `44.4% → 13.6%`（`ts: 20.9/33.0 µm`）、双尺度大孔芯部 MAPE 由 `247% → 116–119%`（`P5-3: 12.0/3.5` vs. `13/3`），`Park` `dual` RMSE 降 `-28%`（`0.101`、$r=0.675$、$\Delta\rho_{\text{S-C}}=0.024$）、`laminate` 降 `-20%`（`0.115`、$r=0.615$、$\Delta\rho_{\text{S-C}}=0.031$）<br>• **层合体（`Nam 2020`）**：`m8-laminate-crack` 将 `≥60 kPa` 平台高估削减 `70–93%`，达最佳 RMSE `0.0382 g/cm³` | • **工业级实测缺口**：大筒实测 `large_tube_experimental` **`3 / 3`（由 ENEA `ID = 300 mm` 中试炉附带试样尺寸/图 6 氦骨架密度限定说明达成）**；**多层完整炉（`0 / 3`）**与**独立工业盲测（`0 / 10`）**仍待实炉数据闭环<br>• **等温 CRECK 证伪边界**：全 452 组分 CRECK + 表面机理给出 `Sohda 1998` `15/9 = 0.99×/1.02×`（非 `1.96×`）；`Burgio CVI1` 触及 CRECK 硬上限（`0.005–0.017 µm/h`）<br>• **诚实 M9 权衡**：`Park No. 1/5` 残余高估（`0.16–0.21 g/cm³`）、`ts` 下 Park RMSE `0.0946 → 0.1067`、`P5-2` 细网格边界层敏感性、M9-A 在 `Nam`/`Sohda 3A 1400 °C` 的权衡及氧化铝陶瓷仍待后续阶段 |
 
 若需接入真实工厂多炉次数据进行无泄漏标定与盲测验证，请参考 [examples/furnace-campaign.synthetic.json](examples/furnace-campaign.synthetic.json) 准备 JSON 后先执行本地严格预检：
 
@@ -115,8 +115,9 @@ carbon-felt-cvi-lab/
 │       ├── solver_em.py         # 高频感应 Helmholtz 与直流 E-CVI 焦耳热
 │       ├── solver_species.py    # 多组分输运、非线性自适应 Picard 收敛与炭黑气溶胶
 │       ├── m6_propane_kinetics.py / m6_methane_kinetics.py / m7_pah_kinetics.py / m8_propane_pah_kinetics.py
+│       ├── m9_methane_creck_kinetics.py / m9_propane_2tier_kinetics.py  # 统一双层 PAH 与线性炭黑动力学
 │       ├── m7_dual_scale.py / m8_laminate.py  # 双尺度纤维束与碳布层合体裂纹孔隙演化
-│       ├── blind_validation.py  # 8 集 / 17 预设只读独立期刊盲测套件
+│       ├── blind_validation.py  # 8 集 / 23 预设只读独立期刊盲测套件
 │       ├── calibration.py / intake_audit.py / digital_twin.py / optimizer.py / openfoam_engine.py
 │       └── persistence.py / queue_jobs.py / i18n_backend.py
 ├── src/                         # TypeScript + Three.js 3D 工作台、EN/ZH 双语界面与工程报告
@@ -156,8 +157,8 @@ python -m backend.cvi_sim.intake_audit examples/furnace-campaign.synthetic.json
 
 ## 研究文档
 
-- [独立盲测 GT 注册表与复核账本 *(英文)*](docs/research/independent-gt-registry.md) — 完整 §5 元数据卡（8 集 / 55 工况 / 138 空间读数）、原始实验真值表、冻结模型盲测复核（17 预设）、34 条排除候选清单与缺口追踪。
-- [研发里程碑归档与扩展求解说明（M0–M8） *(英文)*](docs/research/milestone-history.md) — 历次阶段数值消融归档，以及面对面辐射、两尺度、CAD 导入与自定义机理技术说明。
+- [独立盲测 GT 注册表与复核账本 *(英文)*](docs/research/independent-gt-registry.md) — 完整 §5 元数据卡（8 集 / 55 工况 / 138 空间读数）、原始实验真值表、冻结模型盲测复核（23 预设）、34 条排除候选清单与缺口追踪。
+- [研发里程碑归档与扩展求解说明（M0–M9） *(英文)*](docs/research/milestone-history.md) — 历次阶段数值消融归档，以及面对面辐射、两尺度、CAD 导入与自定义机理技术说明。
 - [标定与验证方法说明](docs/research/validation-and-calibration.md) — `CVI-7/1` 固定验收协议、`Li 2008` 五边界敏感性、三维排布复核与实炉标定工作流。
 - [多物理场综述](docs/research/cvi-multiphysics-review.md) · [数值架构设计](docs/research/numerical-architecture.md) · [研发交接任务书](docs/research/gemini-handoff.md)
 
