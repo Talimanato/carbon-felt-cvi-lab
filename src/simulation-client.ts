@@ -437,6 +437,72 @@ function hasNonDefaultM9Options(config: Config): boolean {
     || config.kineticsModel === 'm9-propane-2tier-pah';
 }
 
+export function getWorkerUnsupportedReason(config: Config): string | null {
+  if (config.solverEngine === 'openfoam-cantera') return t('client.offline.openfoam');
+  if (config.schedule.length) return t('client.offline.schedule');
+  if (config.feltMesh.length) return t('client.offline.stl');
+  if (config.radiationMode === 'surface') return t('client.offline.surfaceRad');
+  if (config.couplingMode === 'two-scale') return t('client.offline.twoScale');
+  if (config.poreDiameterLogStd) return t('client.offline.poreStd');
+  if (hasNonDefaultM4Options(config)) return t('client.offline.m4');
+  if (config.hydrogenSiteSaturation || config.textureDensityCoupling) return t('client.offline.textureSite');
+  if (config.surfaceActivationScale !== 1 || config.hydrogenInhibitionScale !== 1) return t('client.offline.activationInhib');
+  if (config.mechanismYaml) return t('client.offline.mechanism');
+  if (config.inletControlMode === 'velocity') return t('client.offline.velocity');
+  if (config.speciesConvergenceMode === 'adaptive') return t('client.offline.adaptive');
+  if (hasNonDefaultM10Options(config)) return t('client.offline.m10');
+  if (hasNonDefaultM9Options(config)) return t('client.offline.m9');
+  if (hasNonDefaultM8Options(config)) return t('client.offline.m8');
+  if (hasNonDefaultM7Options(config)) return t('client.offline.m7');
+  if (hasNonDefaultM6Options(config)) return t('client.offline.m6');
+  if ((config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy') {
+    return t('client.offline.m3');
+  }
+  if ([config.permeabilityRadial, config.permeabilityAxial, config.diffusivityRadial, config.diffusivityAxial].some(value => value !== 1)) {
+    return t('client.offline.anisotropy');
+  }
+  return null;
+}
+
+export function calculateLocalTrial(
+  config: Config,
+  arrangement?: ArrangementObject[],
+  onProgress?: (progress: SimulationProgress) => void,
+  signal?: AbortSignal,
+): Promise<Simulation> {
+  if (signal?.aborted) {
+    const abortErr = new Error(t('client.simCancelled'));
+    abortErr.name = 'AbortError';
+    return Promise.reject(abortErr);
+  }
+  const unsupported = getWorkerUnsupportedReason(config);
+  if (unsupported) {
+    return Promise.reject(new Error(unsupported));
+  }
+  return new Promise<Simulation>((resolve, reject) => {
+    const onAbort = () => {
+      const abortErr = new Error(t('client.simCancelled'));
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    calculateWorker(config, arrangement, prog => {
+      if (!signal?.aborted) onProgress?.(prog);
+    }).then(
+      sim => {
+        signal?.removeEventListener('abort', onAbort);
+        if (signal?.aborted) return;
+        resolve(sim);
+      },
+      err => {
+        signal?.removeEventListener('abort', onAbort);
+        if (signal?.aborted) return;
+        reject(err);
+      },
+    );
+  });
+}
+
 export function calculateWorker(
   config: Config,
   arrangement?: ArrangementObject[],
@@ -635,46 +701,8 @@ export async function calculate(
       }
     }
   }
-  if (config.schedule.length) throw new Error(t('client.offline.schedule'));
-  if (config.feltMesh.length) throw new Error(t('client.offline.stl'));
-  if (config.radiationMode === 'surface') throw new Error(t('client.offline.surfaceRad'));
-  if (config.couplingMode === 'two-scale') throw new Error(t('client.offline.twoScale'));
-  if (config.poreDiameterLogStd) throw new Error(t('client.offline.poreStd'));
-  if (hasNonDefaultM4Options(config)) {
-    throw new Error(t('client.offline.m4'));
-  }
-  if (config.hydrogenSiteSaturation || config.textureDensityCoupling) throw new Error(t('client.offline.textureSite'));
-  if (config.surfaceActivationScale !== 1 || config.hydrogenInhibitionScale !== 1) {
-    throw new Error(t('client.offline.activationInhib'));
-  }
-  if (config.mechanismYaml) throw new Error(t('client.offline.mechanism'));
-  if (config.inletControlMode === 'velocity') {
-    throw new Error(t('client.offline.velocity'));
-  }
-  if (config.speciesConvergenceMode === 'adaptive') {
-    throw new Error(t('client.offline.adaptive'));
-  }
-  if (hasNonDefaultM10Options(config)) {
-    throw new Error(t('client.offline.m10'));
-  }
-  if (hasNonDefaultM9Options(config)) {
-    throw new Error(t('client.offline.m9'));
-  }
-  if (hasNonDefaultM8Options(config)) {
-    throw new Error(t('client.offline.m8'));
-  }
-  if (hasNonDefaultM7Options(config)) {
-    throw new Error(t('client.offline.m7'));
-  }
-  if (hasNonDefaultM6Options(config)) {
-    throw new Error(t('client.offline.m6'));
-  }
-  if ((config.microstructureModel ?? 'legacy') !== 'legacy' || (config.kineticsModel ?? 'legacy') !== 'legacy') {
-    throw new Error(t('client.offline.m3'));
-  }
-  if ([config.permeabilityRadial, config.permeabilityAxial, config.diffusivityRadial, config.diffusivityAxial].some(value => value !== 1)) {
-    throw new Error(t('client.offline.anisotropy'));
-  }
+  const unsupported = getWorkerUnsupportedReason(config);
+  if (unsupported) throw new Error(unsupported);
   return calculateWorker(config, arrangement, onProgress);
 }
 

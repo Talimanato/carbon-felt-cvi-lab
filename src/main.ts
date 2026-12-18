@@ -69,11 +69,13 @@ import {
   ApiError,
   calculate,
   calculateBackground,
+  calculateLocalTrial,
   cancelBackgroundJob,
   checkBackendHealth,
   exportOpenFoamCase,
   fetchAuthStatus,
   fetchBackgroundJobResult,
+  getWorkerUnsupportedReason,
   listBackgroundJobs,
   logoutUser,
   requestStudy,
@@ -268,7 +270,7 @@ let syncActivePortSlider: ((config: Config) => void) | null = null;
 
 type CalcStatusState =
   | { kind: 'ready' | 'dirty' | 'updated' | 'starting' | 'submitting-bg' | 'resuming-bg' | 'prev-done-dirty' | 'done-dirty' | 'aborted' | 'auth-required' | 'failed' | 'loaded-cloud' }
-  | { kind: 'done'; cacheHit: boolean; elapsedMs: number }
+  | { kind: 'done'; cacheHit: boolean; elapsedMs: number; guestLocal?: boolean }
   | { kind: 'live'; progress: SimulationProgress };
 let calcStatusState: CalcStatusState = { kind: 'ready' };
 let hasRunCleared = false;
@@ -1615,9 +1617,11 @@ function renderCalcStatus(): void {
     case 'resuming-bg': statusEl.textContent = t('main.statusResumingBg'); break;
     case 'prev-done-dirty': statusEl.textContent = t('main.statusPrevDoneDirty'); break;
     case 'done':
-      statusEl.textContent = s.cacheHit
-        ? t('main.statusDoneCache')
-        : t('main.statusDoneElapsed', { elapsed: formatElapsedLabel(s.elapsedMs) });
+      statusEl.textContent = s.guestLocal
+        ? t('main.statusDoneGuest', { elapsed: formatElapsedLabel(s.elapsedMs) })
+        : s.cacheHit
+          ? t('main.statusDoneCache')
+          : t('main.statusDoneElapsed', { elapsed: formatElapsedLabel(s.elapsedMs) });
       break;
     case 'done-dirty': statusEl.textContent = t('main.statusDoneDirty'); break;
     case 'aborted': statusEl.textContent = t('main.statusAborted'); break;
@@ -1659,7 +1663,9 @@ function updateResultMeta(): void {
   const engineTag =
     sim.solverModeUsed === '3d' ? t('main.engineTag3d')
       : sim.solverModeUsed === 'axisymmetric' ? t('main.engineTag2d')
-        : t('main.engineTagWorker');
+        : sim.engine === 'worker-reduced' && isGuestAuthRequired()
+          ? t('main.engineTagGuestWorker')
+          : t('main.engineTagWorker');
   const isHit = Boolean(sim.diagnostics?.cacheHit);
   const elapsedLabel = formatElapsedLabel(sim.elapsedMs ?? 0);
   const reductionIds = sim.solverReductions?.map(item => item.id) ?? [];
@@ -1966,6 +1972,28 @@ async function startSimulation(savedJob?: string): Promise<void> {
 
   const effectiveArrangement = effectiveArrangementFor(cfg);
   const background = Boolean(savedJob) || element<HTMLSelectElement>('#run-location').value === 'background';
+  const guestAuthRequired = isGuestAuthRequired();
+
+  if (guestAuthRequired && background && !savedJob) {
+    element('#form-error').textContent = t('main.authRequiredErr');
+    element('#form-error').hidden = false;
+    setCalcStatus({ kind: 'auth-required' });
+    toast(t('main.authRequiredToast'));
+    return;
+  }
+
+  let usedGuestLocalTrial = !savedJob && !background && guestAuthRequired;
+  if (usedGuestLocalTrial) {
+    const unsupported = getWorkerUnsupportedReason(cfg);
+    if (unsupported) {
+      element('#form-error').textContent = t('main.guestLocalUnsupported', { reason: unsupported });
+      element('#form-error').hidden = false;
+      setCalcStatus({ kind: 'auth-required' });
+      toast(t('main.authRequiredToast'));
+      return;
+    }
+  }
+
   storedConfig = cfg;
   dirty = false;
   const runId = ++simRunCounter;
@@ -2004,7 +2032,31 @@ async function startSimulation(savedJob?: string): Promise<void> {
     const job = background
       ? await calculateBackground(cfg, effectiveArrangement, controller.signal, onProgress, rememberJob, savedJob)
       : null;
-    const sim = job?.simulation ?? await calculate(cfg, effectiveArrangement, onProgress, controller.signal);
+    let sim: Simulation;
+    if (job?.simulation) {
+      sim = job.simulation;
+    } else if (usedGuestLocalTrial) {
+      sim = await calculateLocalTrial(cfg, effectiveArrangement, onProgress, controller.signal);
+    } else {
+      try {
+        sim = await calculate(cfg, effectiveArrangement, onProgress, controller.signal);
+      } catch (err) {
+        if (!background && err instanceof ApiError && err.status === 401) {
+          const freshAuth = await fetchAuthStatus().catch(() => currentAuth);
+          renderAuthSlot(freshAuth);
+          updateRunLocationLabels();
+          const unsupported = getWorkerUnsupportedReason(cfg);
+          if (!unsupported) {
+            usedGuestLocalTrial = true;
+            sim = await calculateLocalTrial(cfg, effectiveArrangement, onProgress, controller.signal);
+          } else {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
+    }
     if (runId !== simRunCounter) return;
 
     const runArrangement = job ? (job.arrangement ?? generateArrangement(sim.config)) : effectiveArrangement;
@@ -2020,7 +2072,7 @@ async function startSimulation(savedJob?: string): Promise<void> {
       dirty = true;
     }
     if (!panelMedia.matches) togglePanel('results', true);
-    updateEngineBadge(sim.engine === 'python-fvm-coupled', sim.engine);
+    updateEngineBadge(latestHealth.online || sim.engine === 'python-fvm-coupled', sim.engine);
     updateResultMeta();
     scene?.setSimulation(sim);
     syncSubbars();
@@ -2036,10 +2088,11 @@ async function startSimulation(savedJob?: string): Promise<void> {
     const elapsedMs = sim.elapsedMs ?? 0;
     const hasPendingEdits = formRevision !== revAtStart || dirty;
     setCalcStatus(
-      hasPendingEdits ? { kind: 'done-dirty' } : { kind: 'done', cacheHit: isHit, elapsedMs },
+      hasPendingEdits ? { kind: 'done-dirty' } : { kind: 'done', cacheHit: isHit, elapsedMs, guestLocal: usedGuestLocalTrial },
       hasPendingEdits,
     );
     if (background) toast(t('main.bgDoneToast'));
+    else if (usedGuestLocalTrial) toast(t('main.guestLocalDoneToast'));
     persist();
   } catch (err) {
     if (runId !== simRunCounter) return;
@@ -2048,7 +2101,10 @@ async function startSimulation(savedJob?: string): Promise<void> {
       setCalcStatus({ kind: 'aborted' }, false);
     } else {
       if (err instanceof ApiError && err.status === 401) {
-        element('#form-error').textContent = t('main.authRequiredErr');
+        const unsupported = !background ? getWorkerUnsupportedReason(cfg) : null;
+        element('#form-error').textContent = unsupported
+          ? t('main.guestLocalUnsupported', { reason: unsupported })
+          : t('main.authRequiredErr');
         element('#form-error').hidden = false;
         setCalcStatus({ kind: 'auth-required' });
         toast(t('main.authRequiredToast'));
@@ -2074,11 +2130,15 @@ async function startSimulation(savedJob?: string): Promise<void> {
 
 let engineBadgeState: { checked: boolean; online: boolean; engineName?: string } = { checked: false, online: false };
 
+function isGuestAuthRequired(): boolean {
+  return currentAuth.authRequired && !currentAuth.authenticated;
+}
+
 function updateEngineBadge(online: boolean, engineName?: string): void {
   engineBadgeState = { checked: true, online, engineName };
   const badge = element('#engine-badge');
   badge.textContent = online
-    ? t('app.engineOnline')
+    ? (isGuestAuthRequired() ? t('app.engineGuestLocal') : t('app.engineOnline'))
     : engineName === 'worker-reduced'
       ? t('app.engineWorker')
       : t('app.engineOffline');
@@ -3445,6 +3505,8 @@ function renderAuthSlot(auth: AuthStatus): void {
     slot.querySelector<HTMLButtonElement>('#auth-logout-btn')?.addEventListener('click', async () => {
       await logoutUser();
       renderAuthSlot(await fetchAuthStatus());
+      updateRunLocationLabels();
+      if (engineBadgeState.checked) updateEngineBadge(latestHealth.online, result?.engine ?? latestHealth.engine);
       toast(t('auth.loggedOutToast'));
     });
     return;
@@ -3614,11 +3676,19 @@ element('#jobs-list').addEventListener('click', async (event) => {
 });
 
 function updateRunLocationLabels(): void {
+  const connectedOption = document.querySelector<HTMLOptionElement>('#run-location option[value="connected"]');
+  if (connectedOption) {
+    connectedOption.textContent = latestHealth.online && isGuestAuthRequired()
+      ? t('solver.runGuestLocal')
+      : t('solver.runConnected');
+  }
   const backgroundOption = document.querySelector<HTMLOptionElement>('#run-location option[value="background"]');
   if (!backgroundOption) return;
-  backgroundOption.textContent = latestHealth.queueMode === 'vercel-queue'
-    ? t('solver.runCloudBackground')
-    : t('solver.runBackground');
+  backgroundOption.textContent = latestHealth.online && isGuestAuthRequired()
+    ? t('solver.runCloudBackgroundAuth')
+    : latestHealth.queueMode === 'vercel-queue'
+      ? t('solver.runCloudBackground')
+      : t('solver.runBackground');
 }
 
 function updateOpenFoamStatus(): void {
@@ -3773,6 +3843,7 @@ function refreshLocaleUi(): void {
   if (engineBadgeState.checked) updateEngineBadge(engineBadgeState.online, engineBadgeState.engineName);
   updateOpenFoamStatus();
   renderAuthSlot(currentAuth);
+  updateRunLocationLabels();
   updateResultMeta();
   renderCalcStatus();
   playBtn.setAttribute('aria-label', playing ? t('viewport.pauseAria') : t('viewport.playAria'));
@@ -3837,8 +3908,11 @@ try {
   if (baselineConfig) {
     baselineGeneration++;
     const bgGen = baselineGeneration;
-    calculate(baselineConfig, baselineArrangement ?? undefined)
-      .then(b => {
+    const baselineRunner = isGuestAuthRequired()
+      ? (getWorkerUnsupportedReason(baselineConfig) ? null : calculateLocalTrial(baselineConfig, baselineArrangement ?? undefined))
+      : calculate(baselineConfig, baselineArrangement ?? undefined);
+    baselineRunner
+      ?.then(b => {
         if (bgGen === baselineGeneration) {
           baseline = b;
           updateBaselineCount();

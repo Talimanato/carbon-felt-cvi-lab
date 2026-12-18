@@ -866,6 +866,32 @@ test('validateConfig, constrainArrangement, and offline worker refusals localize
       () => client.calculateWorker(velCfg),
       /给定入口速度模式 \(velocity\) 需要连接 Python FVM 后端/,
     );
+
+    // Guest local trial compatibility helper + AbortSignal support
+    assert.equal(client.getWorkerUnsupportedReason(DEFAULT), null);
+    const ofCfg = validateConfig({ ...DEFAULT, solverEngine: 'openfoam-cantera' });
+    const m10Cfg = validateConfig({ ...DEFAULT, buoyancyMode: 'variable-density' });
+    const zhOfReason = client.getWorkerUnsupportedReason(ofCfg);
+    assert.ok(zhOfReason && /OpenFOAM/.test(zhOfReason));
+    assert.ok(client.getWorkerUnsupportedReason(m10Cfg));
+    setLocale('en');
+    const enOfReason = client.getWorkerUnsupportedReason(ofCfg);
+    assert.ok(enOfReason && /OpenFOAM/i.test(enOfReason));
+    assertNoCjk(enOfReason, 'getWorkerUnsupportedReason openfoam EN');
+    await assert.rejects(
+      () => client.calculateLocalTrial(m10Cfg),
+      err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'calculateLocalTrial M10 refusal EN');
+        return /Python FVM/i.test(err.message);
+      },
+    );
+    const aborted = new AbortController();
+    aborted.abort();
+    await assert.rejects(
+      () => client.calculateLocalTrial(DEFAULT, undefined, undefined, aborted.signal),
+      err => err instanceof Error && err.name === 'AbortError',
+    );
   } finally {
     setLocale('en');
     hooks.deregister();
