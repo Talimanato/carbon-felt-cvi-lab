@@ -554,7 +554,7 @@ def test_m9_methane_bit_exact_pre_m9_invariance():
 # ---------------------------------------------------------------------------
 
 def test_m9_methane_blind_presets_regression_guards_and_bilingual_api():
-    assert len(FROZEN_BLIND_MODEL_PRESETS) == 23
+    assert len(FROZEN_BLIND_MODEL_PRESETS) == 26
     assert "m9-methane-creck-pah" in FROZEN_BLIND_MODEL_PRESETS
     assert "m9-methane-creck-pah-wall" in FROZEN_BLIND_MODEL_PRESETS
     assert FROZEN_BLIND_MODEL_PRESETS["m9-methane-creck-pah"]["supportedGases"] == ["methane"]
@@ -613,7 +613,7 @@ def test_m9_methane_blind_presets_regression_guards_and_bilingual_api():
     assert cat_en.status_code == 200
     body_cat_en = cat_en.json()
     _assert_no_cjk(body_cat_en, context="m9a-blind-catalog-en")
-    assert len(body_cat_en["frozenModelPresets"]) == 23
+    assert len(body_cat_en["frozenModelPresets"]) == 26
 
     cat_zh = client.get("/api/validation/blind-catalog", headers={"Accept-Language": "zh-CN"})
     assert cat_zh.status_code == 200

@@ -593,7 +593,7 @@ def test_m9_propane_blind_presets_regression_guards_and_bilingual_api():
         "m9-dual-scale-propane-2tier-pah-wall",
         "m9-laminate-propane-2tier-pah",
     )
-    assert len(FROZEN_BLIND_MODEL_PRESETS) == 23
+    assert len(FROZEN_BLIND_MODEL_PRESETS) == 26
     for pid in expected_m9b:
         assert pid in FROZEN_BLIND_MODEL_PRESETS
         assert FROZEN_BLIND_MODEL_PRESETS[pid]["supportedGases"] == ["propane"]

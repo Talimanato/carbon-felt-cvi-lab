@@ -35,21 +35,28 @@ import { constrainArrangement, moveArrangementObject } from '../src/physics/arra
 import { FIELD_LABELS } from '../src/field-data.ts';
 import { fieldBounds } from '../src/scene.ts';
 import {
+  AXIAL_WALL_PROFILE_MODE_LABELS,
+  BUOYANCY_MODE_LABELS,
   FIBER_ORIENTATION_LABELS,
   INLET_AREA_BASIS_LABELS,
   INLET_VELOCITY_TEMP_BASIS_LABELS,
   KINETICS_MODEL_LABELS,
   MICROSTRUCTURE_MODEL_LABELS,
+  OVERCOAT_MODEL_LABELS,
   SUBSTEP_CONSERVATION_MODE_LABELS,
   TEXTURE_DENSITY_MODEL_LABELS,
   THERMAL_BOUNDARY_MODE_LABELS,
   WALL_REACTION_MODE_LABELS,
   auditSummary,
+  axialWallProfileModeOptions,
   blindCatalogSummary,
   blindGapLedgerHtml,
+  blindPresetLabel,
   blindValidationResultsHtml,
   boundaryAuditSummary,
+  buoyancyModeOptions,
   fiberOrientationOptions,
+  formatBenchmarkInterpretation,
   formatBoundaryWarnings,
   formatSolverWarnings,
   formatValidationAccuracy,
@@ -57,6 +64,7 @@ import {
   kineticsModelOptions,
   liBoundaries,
   microstructureModelOptions,
+  overcoatModelOptions,
   siteModelOptions,
   speciesConvergenceStepTable,
   substepConservationModeOptions,
@@ -1016,7 +1024,9 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     'WINDOW_M3_LH_SATURATED', 'WINDOW_M3_LH_PATHWAY', 'WINDOW_M6_PROPANE_PATHWAY', 'WINDOW_M6_HIGH_T_SOOT',
     'WINDOW_M6_GRAPHITE_WALL', 'WINDOW_M7_DUAL_SCALE_TOW', 'WINDOW_M7_HIGH_T_PAH_SOOT',
     'WINDOW_M8_PROPANE_PAH', 'WINDOW_M8_LAMINATE_CRACK', 'WINDOW_M8_LAMINATE_HIGH_POROSITY_OOW',
-    'WINDOW_M9_METHANE_CRECK_PAH', 'WINDOW_M9_PROPANE_2TIER_PAH', 'WINDOW_HIGH_T_ABOVE_1300C',
+    'WINDOW_M9_METHANE_CRECK_PAH', 'WINDOW_M9_PROPANE_2TIER_PAH',
+    'WINDOW_M10_BUOYANCY', 'WINDOW_M10_AXIAL_WALL_PROFILE', 'WINDOW_M10_OVERCOAT_CRUST',
+    'WINDOW_HIGH_T_ABOVE_1300C',
     'WINDOW_M4_THERMAL_DANCKWERTS',
     'WINDOW_M4_SUBSTEP_CONSERVATION', 'WINDOW_M4_TEXTURE_ZHANG2002', 'WINDOW_M4_MOLAR_EXPANSION',
     'WINDOW_M3_KINETICS_PLUS_M4_TEXTURE', 'WINDOW_M3_KINETICS_PLUS_LEGACY_TEXTURE',
@@ -1043,18 +1053,20 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     requiredForPaperReproduction: [],
   };
   const solverSim = {
-    solverWarnings: ['旧中文求解器告警1', '旧中文求解器告警2', '旧中文求解器告警3', '旧中文求解器告警4'],
+    solverWarnings: ['旧中文求解器告警1', '旧中文求解器告警2', '旧中文求解器告警3', '旧中文求解器告警4', '旧中文求解器告警5'],
     solverWarningCodes: [
       'SOLVER_ISOTHERMAL_CONTROL',
       'SOLVER_AXISYMMETRIC_REDUCTION',
       'SOLVER_SUBCELL_STRIP',
       'SOLVER_3D_RESISTANCE_NO_HEATER',
+      'SOLVER_BUOYANCY_HIGH_RA_UNSTEADY',
     ],
     solverWarningEntries: [
       { code: 'SOLVER_ISOTHERMAL_CONTROL', params: {} },
       { code: 'SOLVER_AXISYMMETRIC_REDUCTION', params: { ids: ['h1', 'h2', 'h3', 'h4', 'h5'], totalCount: 5 } },
       { code: 'SOLVER_SUBCELL_STRIP', params: { depthMm: 2.0 } },
       { code: 'SOLVER_3D_RESISTANCE_NO_HEATER', params: {} },
+      { code: 'SOLVER_BUOYANCY_HIGH_RA_UNSTEADY', params: { rayleighNumber: 2.5e7 } },
     ],
   };
 
@@ -1072,16 +1084,17 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     assert.ok(accEn.includes('nominal') && accEn.includes('trend analysis'));
 
     const wEn = formatValidationIssues(validation);
-    assert.equal(wEn.length, 38);
+    assert.equal(wEn.length, 41);
     for (const line of wEn) assertNoCjk(line, 'formatValidationIssues en');
     assert.ok(wEn.some(s => s.includes('planar-xy')));
     assert.ok(wEn.some(s => s.includes('pfr-damped')));
 
     const sEn = formatSolverWarnings(solverSim);
-    assert.equal(sEn.length, 4);
+    assert.equal(sEn.length, 5);
     for (const line of sEn) assertNoCjk(line, 'formatSolverWarnings en');
     assert.ok(sEn[1].includes('h1, h2, h3, h4') && sEn[1].includes('5 total'));
     assert.ok(sEn[2].includes('2 mm'));
+    assert.ok(sEn[4].includes('Ra=2.50e+7'));
 
     const sim = simulate(validateConfig({ ...DEFAULT, hours: 10 }));
     sim.validation = validation;
@@ -1099,7 +1112,7 @@ test('M5 0ms structured-code re-localization translates all boundary, validation
     assert.ok(bZh[5].startsWith('第 0 步') && bZh[5].includes('+0.041%'));
     assert.ok(bZh[6].startsWith('第 2 步') && bZh[6].includes('-0.125%'));
     assert.ok(CJK_RE.test(formatValidationAccuracy(validation)));
-    assert.equal(formatValidationIssues(validation).length, 38);
+    assert.equal(formatValidationIssues(validation).length, 41);
     assert.ok(formatSolverWarnings(solverSim)[1].includes('等 5 件'));
     const notFittedZh = formatCalibrationNotFitted(['activation energies', 'gas-phase cracking rates', 'effective diffusivity correlations', 'reactor inlet geometry']);
     assert.deepEqual(notFittedZh, ['活化能', '气相裂解速率', '有效扩散率关联式', '反应器入口几何']);
@@ -1572,6 +1585,217 @@ test('M9 i18n parity: 1:1 EN/ZH keys, 0 CJK in en.ts, M9 kinetics options, valid
     assertNoCjk(blindEn, 'blindValidationResultsHtml M9 skips');
     assert.ok(blindEn.includes('Methane-only M9 CRECK 2-tier PAH'));
     assert.ok(blindEn.includes('Propane-only M9 2-tier PAH'));
+    assert.doesNotMatch(blindEn, /score-cell|\bPass\b|达标/);
+  });
+});
+
+test('M10 i18n parity: 1:1 EN/ZH keys, 0 CJK in en.ts, M10 buoyancy/preheat/overcoat controls, telemetry, warnings, and 3 blind presets', () => {
+  const enSrc = readFileSync(resolve(process.cwd(), 'src/locales/en.ts'), 'utf8');
+  assert.equal(/[\u4e00-\u9fff]/.test(enSrc), false, 'src/locales/en.ts must contain zero CJK characters');
+
+  const enKeys = Object.keys(en).sort();
+  const zhKeys = Object.keys(zhCN).sort();
+  assert.deepEqual(enKeys, zhKeys, 'en.ts and zh-CN.ts must maintain strict 1:1 key parity');
+
+  const requiredM10Keys: MessageKey[] = [
+    'solver.buoyancyModeLabel',
+    'solver.axialWallProfileLabel',
+    'solver.inletGasTempLabel',
+    'solver.inletPreheatLengthLabel',
+    'solver.outletCooldownLengthLabel',
+    'solver.wallInletTempLabel',
+    'solver.wallOutletTempLabel',
+    'solver.wallTempAutoPlaceholder',
+    'solver.axialWallProfilePtsLabel',
+    'solver.overcoatModelLabel',
+    'solver.m10Hint',
+    'acceptance.buoyancyMode.legacy',
+    'acceptance.buoyancyMode.off',
+    'acceptance.buoyancyMode.boussinesq',
+    'acceptance.buoyancyMode.variable-density',
+    'acceptance.axialWallProfile.off',
+    'acceptance.axialWallProfile.preheat-ramp',
+    'acceptance.axialWallProfile.trapezoid',
+    'acceptance.axialWallProfile.tabulated',
+    'acceptance.overcoatModel.off',
+    'acceptance.overcoatModel.external-crust',
+    'acceptance.parseErr.buoyancyMode',
+    'acceptance.parseErr.axialWallProfile',
+    'acceptance.parseErr.overcoatModel',
+    'acceptance.window.WINDOW_M10_BUOYANCY',
+    'acceptance.window.WINDOW_M10_AXIAL_WALL_PROFILE',
+    'acceptance.window.WINDOW_M10_OVERCOAT_CRUST',
+    'acceptance.solverWarn.SOLVER_BUOYANCY_HIGH_RA_UNSTEADY',
+    'acceptance.benchInterp.BENCHMARK_INTERP_M10_TRIAL',
+    'acceptance.audit.dtBuoyancyMode',
+    'acceptance.audit.dtBuoyancyDimless',
+    'acceptance.audit.dtBuoyancyPlume',
+    'acceptance.audit.dtAxialWallProfile',
+    'acceptance.audit.dtOvercoatShare',
+    'acceptance.audit.dtOvercoatThickness',
+    'acceptance.audit.dtOvercoatSealed',
+    'acceptance.transfer.m10Buoyancy',
+    'acceptance.transfer.m10Overcoat',
+    'acceptance.transfer.m10Config',
+    'acceptance.val.trialPartBuoyancy',
+    'acceptance.val.trialPartOvercoat',
+    'acceptance.val.bannerBuoyancy',
+    'acceptance.val.bannerOvercoat',
+    'acceptance.blind.preset.m10-methane-creck-pah-wall-overcoat',
+    'acceptance.blind.preset.m10-dual-scale-propane-2tier-pah-wall-overcoat',
+    'acceptance.blind.preset.m10-laminate-propane-2tier-pah-overcoat',
+    'acceptance.blind.skipM10MethaneOnly',
+    'acceptance.blind.skipM10PropaneOnly',
+    'acceptance.blind.colOvercoatUm',
+    'studies.diag.colOvercoat',
+    'studies.panel.m10Summary',
+    'studies.panel.buoyancyLabel',
+    'studies.panel.overcoatLabel',
+    'studies.msg.runM10',
+    'studies.err.mismatchBuoyancy',
+    'studies.err.mismatchOvercoat',
+    'prod.buoyancyConvOk',
+    'prod.buoyancyConvUnsteady',
+    'prod.buoyancySummary',
+    'prod.axialWallSummary',
+    'prod.overcoatSummary',
+    'report.bullet.m10Buoyancy',
+    'report.bullet.m10AxialWall',
+    'report.bullet.m10Overcoat',
+    'report.rowBuoyancyMode',
+    'report.rowAxialWallProfile',
+    'report.rowOvercoatModel',
+    'report.kpiBuoyancy',
+    'report.kpiAxialWall',
+    'report.kpiOvercoatCrust',
+    'report.kpiOvercoatBalance',
+    'validate.m10BuoyancyEngine',
+    'validate.m10AxialWallEngine',
+    'validate.m10OvercoatEngine',
+    'validate.m10PreheatRamp',
+    'validate.m10Trapezoid',
+    'validate.m10Tabulated',
+    'client.offline.m10',
+  ];
+  for (const key of requiredM10Keys) {
+    assertNoCjk(tFor('en', key), key);
+    assert.ok(tFor('zh-CN', key).length > 0, `zh-CN missing non-empty copy for ${key}`);
+  }
+
+  withLocale('en', () => {
+    for (const label of Object.values(BUOYANCY_MODE_LABELS)) assertNoCjk(label, 'BUOYANCY_MODE_LABELS');
+    for (const label of Object.values(AXIAL_WALL_PROFILE_MODE_LABELS)) assertNoCjk(label, 'AXIAL_WALL_PROFILE_MODE_LABELS');
+    for (const label of Object.values(OVERCOAT_MODEL_LABELS)) assertNoCjk(label, 'OVERCOAT_MODEL_LABELS');
+    assertNoCjk(buoyancyModeOptions('variable-density'), 'buoyancyModeOptions');
+    assertNoCjk(axialWallProfileModeOptions('tabulated'), 'axialWallProfileModeOptions');
+    assertNoCjk(overcoatModelOptions('external-crust'), 'overcoatModelOptions');
+    assertNoCjk(formatBenchmarkInterpretation({ interpretationCode: 'BENCHMARK_INTERP_M10_TRIAL' }), 'BENCHMARK_INTERP_M10_TRIAL');
+    assertNoCjk(blindPresetLabel({ id: 'm10-methane-creck-pah-wall-overcoat', label: '' }), 'm10 methane preset label');
+    assertNoCjk(blindPresetLabel({ id: 'm10-dual-scale-propane-2tier-pah-wall-overcoat', label: '' }), 'm10 dual-scale preset label');
+    assertNoCjk(blindPresetLabel({ id: 'm10-laminate-propane-2tier-pah-overcoat', label: '' }), 'm10 laminate preset label');
+
+    assert.throws(
+      () => validateConfig({ ...DEFAULT, overcoatModel: 'external-crust', gas: 'argon' }),
+      err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'validateConfig m10 overcoat argon');
+        return /external-crust/i.test(err.message);
+      },
+    );
+    assert.throws(
+      () => validateConfig({ ...DEFAULT, axialWallProfileMode: 'preheat-ramp', inletPreheatLengthMm: 0 }),
+      err => {
+        assert.ok(err instanceof Error);
+        assertNoCjk(err.message, 'validateConfig m10 preheat-ramp');
+        return /inletPreheatLengthMm/i.test(err.message);
+      },
+    );
+
+    const auditEn = auditSummary(
+      {
+        carbonLimitPct: 1,
+        carbonImbalancePct: 8.8e-5,
+        carbonImbalanceG: 1e-6,
+        maxFlowImbalancePct: 0.012,
+        solidInventoryDefectG: 1e-12,
+        maxAbsEnergyEquationDefectW: 0.1,
+        overcoatDepositionPct: 3.1,
+        overcoatMassG: 12.4,
+      },
+      {
+        buoyancy: {
+          mode: 'variable-density',
+          grashofNumber: 1.44e6,
+          reynoldsNumber: 12.6,
+          richardsonNumber: 8900,
+          rayleighNumber: 1.11e6,
+          pecletNumber: 9.78,
+          stokesBuoyancyNumber: 1.14e5,
+          maxBuoyancyVelocityMs: 0.544,
+          recirculationFractionPct: 31.1,
+          thermalStratificationC: 746.6,
+          densityContrastRatio: 4.41,
+          outerCouplingIterations: 10,
+          converged: false,
+        },
+        axialWallProfile: {
+          mode: 'preheat-ramp',
+          inletGasTempC: 100,
+          wallTempMinC: 600,
+          wallTempMaxC: 1050,
+          inletPreheatLengthMm: 150,
+          outletCooldownLengthMm: 0,
+        },
+        overcoat: {
+          model: 'external-crust',
+          overcoatDepositionPct: 3.1,
+          overcoatMassG: 12.4,
+          overcoatRemovedG: 0,
+          meanThicknessUm: 18.2,
+          maxThicknessUm: 95.4,
+          bottomThicknessUm: 22.0,
+          topThicknessUm: 8.5,
+          sideThicknessUm: 31.4,
+          sealedExternalAreaFractionPct: 72.5,
+          externalAreaCm2: 16356,
+          inventoryDefectG: 1e-12,
+        },
+        overcoatActive: true,
+      },
+    );
+    assertNoCjk(auditEn, 'auditSummary M10 EN');
+    assert.ok(auditEn.includes('Gr=1.44e+6') && auditEn.includes('31.1%') && auditEn.includes('18.20 / 95.40 µm'));
+
+    const blindEn = blindValidationResultsHtml({
+      protocol: 'Phase-M10-Blind',
+      split: 'blind',
+      scored: false,
+      scorecard: null,
+      frozenParameters: true,
+      zeroFitting: true,
+      gridResolution: 'standard',
+      elapsedSec: 3.0,
+      results: {
+        'park1994-krict-propane': {
+          sourceId: 'park1994-krict-propane',
+          split: 'blind',
+          presets: [
+            { modelPreset: 'm10-methane-creck-pah-wall-overcoat', skipped: true, skipCode: 'PRESET_METHANE_ONLY' },
+          ],
+        },
+        'burgio2014-enea-pilot-methane': {
+          sourceId: 'burgio2014-enea-pilot-methane',
+          split: 'blind',
+          presets: [
+            { modelPreset: 'm10-dual-scale-propane-2tier-pah-wall-overcoat', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+            { modelPreset: 'm10-laminate-propane-2tier-pah-overcoat', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+          ],
+        },
+      },
+    });
+    assertNoCjk(blindEn, 'blindValidationResultsHtml M10 skips');
+    assert.ok(blindEn.includes('Methane-only M10 overcoat preset'));
+    assert.ok(blindEn.includes('Propane-only M10 overcoat preset'));
     assert.doesNotMatch(blindEn, /score-cell|\bPass\b|达标/);
   });
 });

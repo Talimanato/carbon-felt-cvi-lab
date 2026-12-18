@@ -206,6 +206,17 @@ _EXACT_ERRORS_EN: dict[str, str] = {
     "M9 丙烷双层多环芳烃烟炱动力学模型 (m9-propane-2tier-pah) 仅支持 Python FVM 双向耦合内置丙烷机理": "M9 propane 2-tier PAH soot kinetics model (m9-propane-2tier-pah) only supports the built-in propane mechanism in Python FVM two-way coupled mode",
     "M9 丙烷双层多环芳烃烟炱动力学模型不能与传统氢气双位点/局部饱和模型同时启用": "M9 propane 2-tier PAH soot kinetics model cannot be combined with legacy hydrogen two-site or local saturation models",
     "高温石墨壁面反应模式 (graphite-wall) 仅支持 Python FVM 双向耦合内置甲烷或丙烷机理": "Hot graphite wall reaction mode (graphite-wall) only supports built-in methane or propane mechanisms in Python FVM two-way coupled mode",
+    "M10 热浮力对流模式 (buoyancyMode) 仅支持 Python FVM 双向耦合求解器": "M10 thermal buoyancy convection mode (buoyancyMode) only supports the Python FVM two-way coupled solver",
+    "M10 轴向壁温分布与进气预热模式仅支持 Python FVM 双向耦合求解器": "M10 axial wall temperature profile and inlet gas preheat only support the Python FVM two-way coupled solver",
+    "预热斜坡模式 (preheat-ramp) 要求 0 < inletPreheatLengthMm <= 0.8 × 炉膛高度": "Preheat-ramp mode (preheat-ramp) requires 0 < inletPreheatLengthMm <= 0.8 * furnace height",
+    "梯形壁温模式 (trapezoid) 要求预热段与冷却段至少一项大于 0 且之和不超过 0.9 × 炉膛高度": "Trapezoid wall profile mode (trapezoid) requires at least one of inletPreheatLengthMm or outletCooldownLengthMm > 0 and their sum <= 0.9 * furnace height",
+    "查表壁温模式 (tabulated) 至少需要 2 组 [y_mm, T_C] 测温点": "Tabulated wall profile mode (tabulated) requires at least 2 [y_mm, T_C] measurement points",
+    "查表壁温模式 (tabulated) 每个测温点必须包含 [y_mm, T_C] 两个数值": "Tabulated wall profile mode (tabulated) requires each point to contain 2 numeric values [y_mm, T_C]",
+    "查表壁温模式 (tabulated) 测温点必须为有限数值": "Tabulated wall profile mode (tabulated) points must contain finite numeric values",
+    "查表壁温模式 (tabulated) 高度坐标 y_mm 必须在 [0, 炉膛高度] 范围内": "Tabulated wall profile mode (tabulated) height coordinate y_mm must lie within [0, furnace height]",
+    "查表壁温模式 (tabulated) 温度 T_C 必须在 [20, 1450] °C 范围内": "Tabulated wall profile mode (tabulated) temperature T_C must lie within [20, 1450] °C",
+    "查表壁温模式 (tabulated) 高度坐标 y_mm 必须严格递增": "Tabulated wall profile mode (tabulated) height coordinates y_mm must be strictly increasing",
+    "M10 闭孔后外表面结壳模型 (external-crust) 仅支持 Python FVM 双向耦合内置甲烷或丙烷机理": "M10 post-closure external overcoat crust model (external-crust) only supports built-in methane or propane mechanisms in Python FVM two-way coupled mode",
     "炉温超过 1300 °C 仅支持 M6 高温炭黑动力学模型 (m6-high-t-soot)，当前模型须满足 800–1300 °C": "Temperatures above 1300 °C require the M6 high-temperature soot kinetics model (m6-high-t-soot); the selected model is limited to 800–1300 °C",
     "低于 1.0 kPa 的超低压工况仅支持 M6 高温炭黑动力学模型 (m6-high-t-soot)，当前模型须满足 1.0–100 kPa": "Ultra-low pressures below 1.0 kPa require the M6 high-temperature soot kinetics model (m6-high-t-soot); the selected model is limited to 1.0–100 kPa",
     "工艺时间表温度超过 1300 °C 仅支持 M6 高温炭黑动力学模型 (m6-high-t-soot)，当前模型须满足 800–1300 °C": "Process schedule temperatures above 1300 °C require the M6 high-temperature soot kinetics model (m6-high-t-soot); the selected model is limited to 800–1300 °C",
@@ -349,6 +360,7 @@ _EXACT_ERRORS_EN: dict[str, str] = {
     "OpenFOAM 算例导出与求解暂不支持 M3/M4/M6/M7 候选微结构、动力学、壁面反应、热边界、子步守恒、织构密度或摩尔膨胀流模型，请先切回 legacy 默认模型": "OpenFOAM case export and solve do not yet support M3/M4/M6/M7 microstructure, kinetics, wall reaction, thermal boundary, substep conservation, texture-density, or molar-expansion models; switch back to legacy defaults first",
     "OpenFOAM 算例导出与求解暂不支持 M3/M4/M6/M7/M8 候选微结构、动力学、壁面反应、热边界、子步守恒、织构密度或摩尔膨胀流模型，请先切回 legacy 默认模型": "OpenFOAM case export and solve do not yet support M3/M4/M6/M7/M8 microstructure, kinetics, wall reaction, thermal boundary, substep conservation, texture-density, or molar-expansion models; switch back to legacy defaults first",
     "OpenFOAM 算例导出与求解暂不支持 M3/M4/M6/M7/M8/M9 候选微结构、动力学、壁面反应、热边界、子步守恒、织构密度或摩尔膨胀流模型，请先切回 legacy 默认模型": "OpenFOAM case export and solve do not yet support M3/M4/M6/M7/M8/M9 microstructure, kinetics, wall reaction, thermal boundary, substep conservation, texture-density, or molar-expansion models; switch back to legacy defaults first",
+    "OpenFOAM 算例导出与求解暂不支持 M3/M4/M6/M7/M8/M9/M10 候选微结构、动力学、壁面反应、热边界、子步守恒、织构密度、摩尔膨胀流、热浮力、轴向壁温或外表面结壳模型，请先切回 legacy 默认模型": "OpenFOAM case export and solve do not yet support M3/M4/M6/M7/M8/M9/M10 microstructure, kinetics, wall reaction, thermal boundary, substep conservation, texture-density, molar-expansion, thermal buoyancy, axial wall profile, or external overcoat models; switch back to legacy defaults first",
     "OpenFOAM 引擎仅支持流量控制模式 (flow)": "OpenFOAM engine only supports flow-control mode (flow)",
     "OpenFOAM 仿真已取消": "OpenFOAM simulation cancelled",
     "OpenFOAM + Cantera 耦合求解": "OpenFOAM + Cantera coupled solve",
@@ -581,6 +593,25 @@ def _format_window_issue_en(code: str, params: Mapping[str, Any], fallback: str 
             f"M4 substep conservation mode ({mode}) active: reconciles outlet carbon flux against solid deposition increments "
             "during macro-step substepping while preserving instantaneous species PDE residuals; excluded from fixed CVI-7/1 acceptance."
         )
+    if code == "WINDOW_M10_BUOYANCY":
+        mode = params.get("mode", "")
+        return (
+            f"M10 thermal buoyancy convection mode ({mode}) active: introduces volume-weighted reference-density "
+            "gravity buoyancy source in momentum and two-way damped (u, T) outer coupling; excluded from fixed CVI-7/1 acceptance."
+        )
+    if code == "WINDOW_M10_AXIAL_WALL_PROFILE":
+        mode = params.get("mode", "off")
+        tin = float(params.get("inletGasTempC", 26.85))
+        return (
+            f"M10 explicit inlet preheat / axial wall temperature profile active ({mode}, inlet gas {tin:g} °C); "
+            "excluded from fixed CVI-7/1 acceptance."
+        )
+    if code == "WINDOW_M10_OVERCOAT_CRUST":
+        model = params.get("model", "external-crust")
+        return (
+            f"M10 post-closure external overcoat crust tracking active ({model}): tracks external pyrocarbon crust using "
+            "cut-cell external area, W1 closed-pore exposure weight, and gas-porous diffusion choke gate; excluded from fixed CVI-7/1 acceptance."
+        )
     if code in _WINDOW_ISSUE_EN:
         return _WINDOW_ISSUE_EN[code]
     return fallback
@@ -616,9 +647,18 @@ def _format_solver_warning_en(code: str, params: Mapping[str, Any], fallback: st
     if code == "SOLVER_SUBCELL_STRIP":
         depth = float(params.get("depthMm", 0.0))
         return f"Surface de-crust depth ({depth:g} mm) is below grid resolution; applied equivalent proportional stripping on surface porous cells."
+    if code == "SOLVER_BUOYANCY_HIGH_RA_UNSTEADY":
+        ra = float(params.get("rayleighNumber", 0.0))
+        return (
+            f"High-Rayleigh-number thermal buoyancy convection (Ra={ra:.2e} > 1e6) exhibits unsteady tendency; "
+            "steady outer (u, T) coupling did not fully converge."
+        )
     # Legacy fallback regex
     if fallback == "等温对照：全域含入口指定温度，未求解能量方程或加热功率":
         return _format_solver_warning_en("SOLVER_ISOTHERMAL_CONTROL", {})
+    m_buoy = re.match(r"^高瑞利数热浮力对流 \(Ra=([0-9.eE+\-]+) > 1e6\) 呈非定常倾向，稳态外循环未完全收敛$", fallback)
+    if m_buoy:
+        return _format_solver_warning_en("SOLVER_BUOYANCY_HIGH_RA_UNSTEADY", {"rayleighNumber": float(m_buoy.group(1))})
     m_strip = re.match(r"^表层去积碳深度 ([0-9.]+) mm 小于网格分辨尺度，已按表层单元体积比例等效剥离$", fallback)
     if m_strip:
         return _format_solver_warning_en("SOLVER_SUBCELL_STRIP", {"depthMm": float(m_strip.group(1))})
@@ -780,6 +820,9 @@ _BLIND_PRESET_LABELS_ZH: dict[str, str] = {
     "m9-dual-scale-propane-2tier-pah": "冻结 M7 双尺度纤维束 + M9 丙烷双层多环芳烃 (M1 自适应)",
     "m9-dual-scale-propane-2tier-pah-wall": "冻结 M7 双尺度纤维束 + M9 丙烷双层多环芳烃 + 石墨炉壁 (M1 自适应)",
     "m9-laminate-propane-2tier-pah": "冻结 M8 层合板裂纹 + M9 丙烷双层多环芳烃 (M1 自适应)",
+    "m10-methane-creck-pah-wall-overcoat": "冻结 TS-Bosanquet + M9 甲烷双层多环芳烃 CRECK + 石墨炉壁 + M10 外表面结壳 (M1 自适应)",
+    "m10-dual-scale-propane-2tier-pah-wall-overcoat": "冻结 M7 双尺度纤维束 + M9 丙烷双层多环芳烃 + 石墨炉壁 + M10 外表面结壳 (M1 自适应)",
+    "m10-laminate-propane-2tier-pah-overcoat": "冻结 M8 层合板裂纹 + M9 丙烷双层多环芳烃 + M10 外表面结壳 (M1 自适应)",
 }
 
 _BLIND_GAP_DETAIL_ZH: dict[str, str] = {
@@ -816,11 +859,42 @@ def _localize_interpretation_en(payload: Mapping[str, Any]) -> str:
     mm = payload.get("microstructureModel", "legacy")
     km = payload.get("kineticsModel", "legacy")
     wm = payload.get("wallReactionMode", "off")
+    bm = payload.get("buoyancyMode", "legacy")
+    om = payload.get("overcoatModel", "off")
     fo = payload.get("fiberOrientation", "isotropic")
     icm = payload.get("inletControlMode", "flow")
     scm = payload.get("speciesConvergenceMode", "fixed")
     hss = payload.get("hydrogenSiteSaturation", False)
 
+    is_m10 = (code == "BENCHMARK_INTERP_M10_TRIAL") or (bm != "legacy" or om != "off")
+    if is_m10:
+        parts: list[str] = []
+        if bm != "legacy":
+            parts.append(f"buoyancy={bm}")
+        if om != "off":
+            parts.append(f"overcoat={om}")
+        if mm != "legacy":
+            parts.append(f"microstructure={mm}")
+        if km != "legacy":
+            parts.append(f"kinetics={km}")
+        if wm != "off":
+            parts.append(f"wallReaction={wm}")
+        if fo != "isotropic":
+            parts.append(f"orientation={fo}")
+        if tb != "legacy":
+            parts.append(f"thermal={tb}")
+        if sc != "legacy-frozen":
+            parts.append(f"substep={sc}")
+        if tdm != "legacy":
+            parts.append(f"texture={tdm}")
+        elif tdc:
+            parts.append("textureCoupling=legacy")
+        if mef:
+            parts.append("molarExpansion=on")
+        return (
+            f"M10 candidate physics trial ({', '.join(parts)}), excluded from fixed CVI-7/1 acceptance; "
+            "comparative metrics are reported in developmentMetrics only."
+        )
     is_m9 = (code == "BENCHMARK_INTERP_M9_TRIAL") or (km in ("m9-methane-creck-pah", "m9-propane-2tier-pah"))
     if is_m9:
         parts: list[str] = []
@@ -1062,6 +1136,9 @@ def _localize_validation_en(val: Mapping[str, Any]) -> dict[str, Any]:
             m_fo = re.match(r"^M3 微结构已启用定向纤维取向张量 \((.+?)\)", s)
             m_sc = re.match(r"^已启用 M4 子步守恒模式 \((.+?)\)", s)
             m_lam = re.match(r"^当前初始孔隙率 ([0-9.]+)% 高于 45%，超出 m8-laminate-crack", s)
+            m_buoy = re.match(r"^已启用 M10 热浮力对流模式 \((.+?)\)", s)
+            m_awp = re.match(r"^已启用 M10 显式入口预热 / 轴向炉壁温场剖面 \((.+?)，入口气温度 ([0-9.]+) °C\)", s)
+            m_oc = re.match(r"^已启用 M10 闭孔后外表面结壳覆层追踪 \((.+?)\)", s)
             if m_fo:
                 en_issues.append(_format_window_issue_en("WINDOW_M3_FIBER_ORIENTATION", {"orientation": m_fo.group(1)}, s))
             elif m_sc:
@@ -1074,6 +1151,18 @@ def _localize_validation_en(val: Mapping[str, Any]) -> dict[str, Any]:
                         s,
                     )
                 )
+            elif m_buoy:
+                en_issues.append(_format_window_issue_en("WINDOW_M10_BUOYANCY", {"mode": m_buoy.group(1)}, s))
+            elif m_awp:
+                en_issues.append(
+                    _format_window_issue_en(
+                        "WINDOW_M10_AXIAL_WALL_PROFILE",
+                        {"mode": m_awp.group(1), "inletGasTempC": float(m_awp.group(2))},
+                        s,
+                    )
+                )
+            elif m_oc:
+                en_issues.append(_format_window_issue_en("WINDOW_M10_OVERCOAT_CRUST", {"model": m_oc.group(1)}, s))
             else:
                 en_issues.append(localize_error_message(s, "en"))
         out["windowIssues"] = en_issues
@@ -1163,7 +1252,9 @@ def _localize_blind_zh(payload: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(r, Mapping) and r.get("skipped") and r.get("skipCode") == "PRESET_METHANE_ONLY":
                 pid = str(r.get("modelPreset", ""))
                 km = str(r.get("kineticsModel", ""))
-                if km == "m9-methane-creck-pah":
+                if pid.startswith("m10-"):
+                    prefix = "M10 甲烷外表面结壳预设"
+                elif km == "m9-methane-creck-pah":
                     prefix = "M9 甲烷双层多环芳烃 CRECK 预设"
                 elif pid.startswith("m8-laminate-"):
                     prefix = "M8 层合板裂纹甲烷预设"
@@ -1182,7 +1273,9 @@ def _localize_blind_zh(payload: Mapping[str, Any]) -> dict[str, Any]:
             elif isinstance(r, Mapping) and r.get("skipped") and r.get("skipCode") == "PRESET_PROPANE_ONLY":
                 pid = str(r.get("modelPreset", ""))
                 km = str(r.get("kineticsModel", ""))
-                if km == "m9-propane-2tier-pah":
+                if pid.startswith("m10-"):
+                    prefix = "M10 丙烷外表面结壳预设"
+                elif km == "m9-propane-2tier-pah":
                     prefix = "M9 丙烷双层多环芳烃预设"
                 elif km == "m8-propane-pah":
                     prefix = "M8 丙烷重芳烃烟炱预设"
@@ -1194,6 +1287,21 @@ def _localize_blind_zh(payload: Mapping[str, Any]) -> dict[str, Any]:
                     **r,
                     "skipReason": f"{prefix}「{pid}」({km}) 仅支持丙烷 (C3H8)，已在甲烷数据集上自动跳过。",
                 })
+            elif isinstance(r, Mapping) and r.get("overcoatModel") == "external-crust" and isinstance(r.get("displayCases"), list):
+                loc_cases = []
+                for dc in r["displayCases"]:
+                    if isinstance(dc, Mapping) and isinstance(dc.get("predicted"), str):
+                        pred = (
+                            dc["predicted"]
+                            .replace(" · comb ", " · 合并外速 ")
+                            .replace(", oc ", "，外结壳 ")
+                            .replace(" · oc ", " · 外结壳 ")
+                            .replace(" · B/T ", " · 底/顶结壳 ")
+                        )
+                        loc_cases.append({**dc, "predicted": pred} if pred != dc["predicted"] else dc)
+                    else:
+                        loc_cases.append(dc)
+                res_rows.append({**r, "displayCases": loc_cases})
             else:
                 res_rows.append(r)
         return res_rows

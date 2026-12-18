@@ -3,17 +3,21 @@ import { escapeHtml } from './dom.ts';
 import { meshStudyTable, type MeshStudy } from './mesh-study.ts';
 import { formatSensorLabel, getLocale, t, type MessageKey } from '../i18n.ts';
 import {
+  AXIAL_WALL_PROFILE_MODE_LABELS,
+  BUOYANCY_MODE_LABELS,
   FIBER_ORIENTATION_LABELS,
   INLET_AREA_BASIS_LABELS,
   INLET_VELOCITY_TEMP_BASIS_LABELS,
   KINETICS_MODEL_LABELS,
   MICROSTRUCTURE_MODEL_LABELS,
+  OVERCOAT_MODEL_LABELS,
   SUBSTEP_CONSERVATION_MODE_LABELS,
   TEXTURE_DENSITY_MODEL_LABELS,
   THERMAL_BOUNDARY_MODE_LABELS,
   WALL_REACTION_MODE_LABELS,
   auditSummary,
   boundaryAuditSummary,
+  formatSolverWarnings,
   formatValidationAccuracy,
   formatValidationIssues,
   isM6KineticsModel,
@@ -191,6 +195,9 @@ export function generateEngineeringReportHtml(
   const substepConservationMode = cfg.substepConservationMode ?? provenance?.substepConservationMode ?? 'legacy-frozen';
   const textureDensityModel = cfg.textureDensityModel ?? provenance?.textureDensityModel ?? 'legacy';
   const molarExpansionFlow = cfg.molarExpansionFlow ?? provenance?.molarExpansionFlow ?? false;
+  const buoyancyMode = cfg.buoyancyMode ?? provenance?.buoyancyMode ?? 'legacy';
+  const axialWallProfileMode = cfg.axialWallProfileMode ?? provenance?.axialWallProfileMode ?? 'off';
+  const overcoatModel = cfg.overcoatModel ?? provenance?.overcoatModel ?? 'off';
   const microLabel = MICROSTRUCTURE_MODEL_LABELS[microModel] ?? microModel;
   const kineticsLabel = KINETICS_MODEL_LABELS[kineticsModel] ?? kineticsModel;
   const wallReactionLabel = WALL_REACTION_MODE_LABELS[wallReactionMode] ?? wallReactionMode;
@@ -198,6 +205,9 @@ export function generateEngineeringReportHtml(
   const thermalBoundaryLabel = THERMAL_BOUNDARY_MODE_LABELS[thermalBoundaryMode] ?? thermalBoundaryMode;
   const substepConservationLabel = SUBSTEP_CONSERVATION_MODE_LABELS[substepConservationMode] ?? substepConservationMode;
   const textureDensityLabel = TEXTURE_DENSITY_MODEL_LABELS[textureDensityModel] ?? textureDensityModel;
+  const buoyancyLabel = BUOYANCY_MODE_LABELS[buoyancyMode] ?? buoyancyMode;
+  const axialWallLabel = AXIAL_WALL_PROFILE_MODE_LABELS[axialWallProfileMode] ?? axialWallProfileMode;
+  const overcoatLabel = OVERCOAT_MODEL_LABELS[overcoatModel] ?? overcoatModel;
   const isExtendedTp = isExtendedTpKinetics(kineticsModel);
   const isM7Pah = isM7KineticsModel(kineticsModel);
   const isM8PropanePah = isM8KineticsModel(kineticsModel);
@@ -249,6 +259,51 @@ export function generateEngineeringReportHtml(
     ? `<div class="kpi"><span>${escapeHtml(t('report.kpiDualScaleEps'))}</span><strong>${ds.meanEpsMicro.toFixed(3)} / ${ds.meanEpsMacro.toFixed(3)} · ${escapeHtml(t('report.kpiMicroSealedInline', { pct: (ds.closedMicroFraction * 100).toFixed(1) }))}</strong></div>
       <div class="kpi"><span>${escapeHtml(t('report.kpiDualScaleCoat'))}</span><strong>${ds.meanMacroCoatingUm.toFixed(2)} µm · η=${ds.meanTowEffectiveness.toFixed(3)}</strong></div>`
     : '';
+  const buoyDiag = diag?.buoyancy ?? null;
+  const awpDiag = diag?.axialWallProfile ?? null;
+  const ocDiag = diag?.overcoat ?? null;
+  const ocDepPct = ocDiag?.overcoatDepositionPct ?? diag?.overcoatDepositionPct ?? diag?.numericalAudit?.overcoatDepositionPct;
+  const ocMassG = ocDiag?.overcoatMassG ?? diag?.overcoatMassG ?? diag?.numericalAudit?.overcoatMassG;
+  const ocMeanUm = ocDiag?.meanThicknessUm ?? diag?.meanOvercoatThicknessUm ?? diag?.numericalAudit?.meanOvercoatThicknessUm;
+  const ocMaxUm = ocDiag?.maxThicknessUm ?? diag?.maxOvercoatThicknessUm ?? diag?.numericalAudit?.maxOvercoatThicknessUm;
+  const ocBotUm = ocDiag?.bottomThicknessUm ?? diag?.numericalAudit?.bottomOvercoatThicknessUm;
+  const ocTopUm = ocDiag?.topThicknessUm ?? diag?.numericalAudit?.topOvercoatThicknessUm;
+  const ocSideUm = ocDiag?.sideThicknessUm ?? diag?.numericalAudit?.sideOvercoatThicknessUm;
+  const ocSealedPct = ocDiag?.sealedExternalAreaFractionPct ?? diag?.numericalAudit?.sealedExternalAreaFractionPct;
+  const showOvercoat = Boolean(
+    ocDiag
+    || overcoatModel === 'external-crust'
+    || (ocDepPct != null && Number.isFinite(ocDepPct) && ocDepPct > 0)
+    || (ocMeanUm != null && Number.isFinite(ocMeanUm) && ocMeanUm > 0),
+  );
+  const fmtUm = (v?: number | null) => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(2));
+  const buoyancyKpi = buoyDiag
+    ? `<div class="kpi"><span>${escapeHtml(t('report.kpiBuoyancy'))}</span><strong>Gr=${fmtPeakPah(buoyDiag.grashofNumber)} · Ri=${fmtPeakPah(buoyDiag.richardsonNumber)} · Ra=${fmtPeakPah(buoyDiag.rayleighNumber)} · ${escapeHtml(t('report.kpiBuoyancyRecircInline', { recirc: buoyDiag.recirculationFractionPct.toFixed(1), dT: buoyDiag.thermalStratificationC.toFixed(1) }))} · ${escapeHtml(buoyDiag.converged ? t('prod.buoyancyConvOk') : t('prod.buoyancyConvUnsteady'))}</strong></div>`
+    : '';
+  const axialWallKpi = awpDiag
+    ? `<div class="kpi"><span>${escapeHtml(t('report.kpiAxialWall'))}</span><strong>${escapeHtml(AXIAL_WALL_PROFILE_MODE_LABELS[awpDiag.mode as keyof typeof AXIAL_WALL_PROFILE_MODE_LABELS] ?? awpDiag.mode)} · ${awpDiag.wallTempMinC.toFixed(1)}–${awpDiag.wallTempMaxC.toFixed(1)} °C · T_in=${awpDiag.inletGasTempC.toFixed(1)} °C</strong></div>`
+    : '';
+  const overcoatKpi = showOvercoat
+    ? `<div class="kpi"><span>${escapeHtml(t('report.kpiOvercoatCrust'))}</span><strong>${fmtUm(ocMeanUm)} / ${fmtUm(ocMaxUm)} µm · ${escapeHtml(t('report.kpiOvercoatSidesInline', { bot: fmtUm(ocBotUm), top: fmtUm(ocTopUm), side: fmtUm(ocSideUm) }))}</strong></div>
+      <div class="kpi"><span>${escapeHtml(t('report.kpiOvercoatBalance'))}</span><strong>${ocDepPct != null && Number.isFinite(ocDepPct) ? `${ocDepPct.toFixed(2)}%` : '—'}${ocMassG != null && Number.isFinite(ocMassG) ? ` (${ocMassG.toPrecision(3)} g)` : ''} · ${escapeHtml(t('report.kpiOvercoatSealedInline', { pct: ocSealedPct != null && Number.isFinite(ocSealedPct) ? ocSealedPct.toFixed(1) : '—' }))}</strong></div>`
+    : '';
+  const buoyancyUnsteadyInAudit = Boolean(
+    diag?.numericalAudit && buoyDiag && !buoyDiag.converged && buoyDiag.rayleighNumber > 1e6,
+  );
+  const hasHighRaWarning = !buoyancyUnsteadyInAudit && Boolean(
+    result.solverWarningCodes?.includes('SOLVER_BUOYANCY_HIGH_RA_UNSTEADY')
+    || result.solverWarningEntries?.some(e => e.code === 'SOLVER_BUOYANCY_HIGH_RA_UNSTEADY'),
+  );
+  const highRaWarningLines = hasHighRaWarning
+    ? formatSolverWarnings({
+      solverWarnings: result.solverWarnings,
+      solverWarningCodes: result.solverWarningCodes?.filter(c => c === 'SOLVER_BUOYANCY_HIGH_RA_UNSTEADY'),
+      solverWarningEntries: result.solverWarningEntries?.filter(e => e.code === 'SOLVER_BUOYANCY_HIGH_RA_UNSTEADY'),
+    })
+    : [];
+  const showAxialCfg = axialWallProfileMode !== 'off'
+    || (cfg.inletGasTempC != null && Number.isFinite(cfg.inletGasTempC) && Math.abs(cfg.inletGasTempC - 26.85) > 1e-6)
+    || Boolean(awpDiag);
   const tempBasisLabel = INLET_VELOCITY_TEMP_BASIS_LABELS[cfg.inletVelocityTemperatureBasis] ?? cfg.inletVelocityTemperatureBasis;
   const areaBasisLabel = INLET_AREA_BASIS_LABELS[cfg.inletAreaBasis] ?? cfg.inletAreaBasis;
   const isVelocityControl = cfg.inletControlMode === 'velocity' || cfg.flow == null;
@@ -273,7 +328,12 @@ export function generateEngineeringReportHtml(
       m9PropaneActive: isM9Propane,
       wallActive: wallReactionMode === 'graphite-wall',
       dualScale: ds,
+      buoyancy: buoyDiag,
+      axialWallProfile: awpDiag,
+      overcoat: ocDiag,
+      overcoatActive: showOvercoat,
     })}
+    ${highRaWarningLines.length ? highRaWarningLines.map(w => `<p class="audit-warn">${escapeHtml(w)}</p>`).join('') : ''}
     ${boundaryAuditSummary(diag?.boundaryAudit)}
     <ul><li>${escapeHtml(result.engine === 'python-fvm-coupled' ? t('report.bullet.fvm') : t('report.bullet.worker'))}</li>
     <li>${escapeHtml(t('report.bullet.closure'))}</li>
@@ -323,6 +383,15 @@ export function generateEngineeringReportHtml(
     ${molarExpansionFlow
       ? `<li>${escapeHtml(t('report.bullet.m4MolarExpansion'))}</li>`
       : ''}
+    ${buoyancyMode !== 'legacy'
+      ? `<li>${escapeHtml(t('report.bullet.m10Buoyancy', { label: buoyancyLabel }))}</li>`
+      : ''}
+    ${showAxialCfg
+      ? `<li>${escapeHtml(t('report.bullet.m10AxialWall', { label: axialWallLabel, tIn: (cfg.inletGasTempC ?? 26.85).toFixed(1) }))}</li>`
+      : ''}
+    ${overcoatModel !== 'off'
+      ? `<li>${escapeHtml(t('report.bullet.m10Overcoat', { label: overcoatLabel }))}</li>`
+      : ''}
     ${cfg.textureDensityCoupling ? `<li>${escapeHtml(t('report.bullet.texture'))}</li>` : ''}
     ${cfg.mechanismYaml ? `<li>${escapeHtml(t('report.bullet.mechanism'))}</li>` : ''}
     ${cfg.radiationMode === 'surface' ? `<li>${escapeHtml(t('report.bullet.surfaceRad'))}</li>` : ''}
@@ -343,6 +412,9 @@ export function generateEngineeringReportHtml(
     <div class="cfg-row"><span>${escapeHtml(t('report.rowSubstepConservation'))}</span><strong>${escapeHtml(substepConservationLabel)}</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowTextureDensityModel'))}</span><strong>${escapeHtml(textureDensityLabel)}</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowMolarExpansion'))}</span><strong>${escapeHtml(molarExpansionFlow ? t('report.molarExpansionOn') : t('report.molarExpansionOff'))}</strong></div>
+    ${buoyancyMode !== 'legacy' || buoyDiag ? `<div class="cfg-row"><span>${escapeHtml(t('report.rowBuoyancyMode'))}</span><strong>${escapeHtml(buoyancyLabel)}</strong></div>` : ''}
+    ${showAxialCfg ? `<div class="cfg-row"><span>${escapeHtml(t('report.rowAxialWallProfile'))}</span><strong>${escapeHtml(axialWallLabel)} (T_in=${(cfg.inletGasTempC ?? 26.85).toFixed(1)} °C)</strong></div>` : ''}
+    ${overcoatModel !== 'off' || ocDiag ? `<div class="cfg-row"><span>${escapeHtml(t('report.rowOvercoatModel'))}</span><strong>${escapeHtml(overcoatLabel)}</strong></div>` : ''}
     <div class="cfg-row"><span>${escapeHtml(t('report.rowKinVer'))}</span><strong>${escapeHtml(cfg.kineticScaleModelVersion)} / ${escapeHtml(cfg.kineticScaleSource)}</strong></div>
     <div class="cfg-row"><span>${escapeHtml(t('report.rowGitCommit'))}</span><strong>${escapeHtml(provenance?.gitCommit || '—')}</strong></div>
     </div>
@@ -437,6 +509,9 @@ export function generateEngineeringReportHtml(
         ${pahKpi}
         ${hImbalKpi}
         ${dualScaleKpi}
+        ${buoyancyKpi}
+        ${axialWallKpi}
+        ${overcoatKpi}
         ${ecviMetric}
       </div>
     </section>

@@ -13,6 +13,7 @@ import {
   HIGH_T_METHANE_KINETICS_MODELS,
   METHANE_KINETICS_MODELS,
   PROPANE_KINETICS_MODELS,
+  hasNonDefaultM10Options,
   isExtendedTpKinetics,
   isHighTempMethaneKinetics,
   isKineticsModelCompatibleWithGas,
@@ -20,12 +21,18 @@ import {
   simulate,
   temperatureBoundsForKinetics,
   validateConfig,
+  type AxialWallProfileDiagnostics,
+  type AxialWallProfileMode,
   type BlindDatasetRunResult,
   type BlindPresetRunRow,
   type BoundaryAudit,
+  type BuoyancyDiagnostics,
+  type BuoyancyMode,
   type DualScaleDiagnostics,
   type KineticsModel,
   type MicrostructureModel,
+  type OvercoatDiagnostics,
+  type OvercoatModel,
   type SpeciesConvergenceStep,
   type SpeciesConvergenceSummary,
   type WallReactionMode,
@@ -34,16 +41,20 @@ import {
   RECOMMENDED_ADAPTIVE_SPECIES_RELAXATION,
   RECOMMENDED_INLET_VELOCITY_MS,
   auditSummary,
+  axialWallProfileModeOptions,
   blindCatalogSummary,
   blindGapLedgerHtml,
   blindPresetLabel,
   blindValidationResultsHtml,
   boundaryAuditSummary,
+  buoyancyModeOptions,
   datasetHasDomainBoundary,
   datasetIsPilotLargeTube,
   datasetIsSameLabExtension,
   datasetPrecursorGas,
   fiberOrientationOptions,
+  formatAxialWallProfilePts,
+  formatBenchmarkInterpretation,
   formatBoundaryWarnings,
   formatSolverWarnings,
   formatValidationAccuracy,
@@ -60,9 +71,14 @@ import {
   microstructureModelOptions,
   normalizeBlindCatalog,
   normalizeBlindCatalogResponse,
+  overcoatModelOptions,
+  parseAxialWallProfileMode,
+  parseAxialWallProfilePtsText,
+  parseBuoyancyMode,
   parseFiberOrientation,
   parseKineticsModel,
   parseMicrostructureModel,
+  parseOvercoatModel,
   parseSiteModel,
   parseSubstepConservationMode,
   parseTextureDensityModel,
@@ -4431,6 +4447,785 @@ test('M9 offline refusal guards (client.offline.m9), hydrateBackendSimulation li
   assert.ok(studies.includes('isM9KineticsModel('));
   assert.ok(studies.includes("lightPah: 'studies.eq.lightPah'"));
   assert.ok(studies.includes('outletLightPahPpm'));
+  assert.ok(reportWord.includes("element.matches('.cfg-row, .kpi')"));
+  assert.ok(css.includes('overflow-x: auto; max-width: 100%'));
+  assert.ok(css.includes('white-space: nowrap'));
+});
+
+test('M10 option builders, parsers, pre-M10 defaults, strict validators, and provenance demotion', () => {
+  // Bit-exact pre-M10 defaults
+  assert.equal(DEFAULT.buoyancyMode, 'legacy');
+  assert.equal(DEFAULT.axialWallProfileMode, 'off');
+  assert.equal(DEFAULT.inletGasTempC, 26.85);
+  assert.equal(DEFAULT.inletPreheatLengthMm, 0);
+  assert.equal(DEFAULT.outletCooldownLengthMm, 0);
+  assert.equal(DEFAULT.wallInletTempC, null);
+  assert.equal(DEFAULT.wallOutletTempC, null);
+  assert.deepEqual(DEFAULT.axialWallProfilePts, []);
+  assert.equal(DEFAULT.overcoatModel, 'off');
+  assert.equal(hasNonDefaultM10Options(DEFAULT), false);
+
+  const buoyModes: BuoyancyMode[] = ['legacy', 'off', 'boussinesq', 'variable-density'];
+  for (const mode of buoyModes) {
+    assert.equal(parseBuoyancyMode(mode), mode);
+    const optEn = withLocale('en', () => buoyancyModeOptions(mode));
+    assert.equal(/[\u4e00-\u9fff]/.test(optEn), false);
+    assert.ok(optEn.includes(`value="${mode}" selected`));
+  }
+  assert.throws(() => parseBuoyancyMode('boussinesq-v2'));
+
+  const axialModes: AxialWallProfileMode[] = ['off', 'preheat-ramp', 'trapezoid', 'tabulated'];
+  for (const mode of axialModes) {
+    assert.equal(parseAxialWallProfileMode(mode), mode);
+    const optEn = withLocale('en', () => axialWallProfileModeOptions(mode));
+    assert.equal(/[\u4e00-\u9fff]/.test(optEn), false);
+    assert.ok(optEn.includes(`value="${mode}" selected`));
+  }
+  assert.throws(() => parseAxialWallProfileMode('gaussian'));
+
+  const overcoatModes: OvercoatModel[] = ['off', 'external-crust'];
+  for (const mode of overcoatModes) {
+    assert.equal(parseOvercoatModel(mode), mode);
+    const optEn = withLocale('en', () => overcoatModelOptions(mode));
+    assert.equal(/[\u4e00-\u9fff]/.test(optEn), false);
+    assert.ok(optEn.includes(`value="${mode}" selected`));
+  }
+  assert.throws(() => parseOvercoatModel('delesse-w2'));
+
+  // Tabulated profile parser/formatter round-trip
+  const ptsText = formatAxialWallProfilePts([[0, 1233], [150, 1300], [300, 1257]]);
+  assert.deepEqual(parseAxialWallProfilePtsText(ptsText), [[0, 1233], [150, 1300], [300, 1257]]);
+  assert.deepEqual(parseAxialWallProfilePtsText('# comment\n\n0 1200\n450, 1300\n'), [[0, 1200], [450, 1300]]);
+  assert.throws(() => parseAxialWallProfilePtsText('0, 1200, 999'));
+  assert.throws(() => parseAxialWallProfilePtsText('abc, 1200'));
+
+  // Valid M10 configs + kineticScaleSource demotion ('calibrated' -> 'manual')
+  const validBuoy = validateConfig({
+    ...DEFAULT,
+    buoyancyMode: 'variable-density',
+    kineticScaleSource: 'calibrated',
+    kineticScaleModelVersion: CURRENT_KINETIC_MODEL_VERSION,
+  });
+  assert.equal(validBuoy.buoyancyMode, 'variable-density');
+  assert.equal(validBuoy.kineticScaleSource, 'manual');
+  assert.equal(hasNonDefaultM10Options(validBuoy), true);
+
+  const validRamp = validateConfig({
+    ...DEFAULT,
+    axialWallProfileMode: 'preheat-ramp',
+    inletGasTempC: 120,
+    inletPreheatLengthMm: 180,
+    wallInletTempC: 600,
+    kineticScaleSource: 'calibrated',
+    kineticScaleModelVersion: CURRENT_KINETIC_MODEL_VERSION,
+  });
+  assert.equal(validRamp.axialWallProfileMode, 'preheat-ramp');
+  assert.equal(validRamp.wallInletTempC, 600);
+  assert.equal(validRamp.wallOutletTempC, null);
+  assert.equal(validRamp.kineticScaleSource, 'manual');
+
+  const validTrap = validateConfig({
+    ...DEFAULT,
+    axialWallProfileMode: 'trapezoid',
+    inletPreheatLengthMm: 150,
+    outletCooldownLengthMm: 120,
+    wallInletTempC: 500,
+    wallOutletTempC: 700,
+  });
+  assert.equal(validTrap.axialWallProfileMode, 'trapezoid');
+
+  const validTab = validateConfig({
+    ...DEFAULT,
+    axialWallProfileMode: 'tabulated',
+    axialWallProfilePts: [[0, 1233], [450, 1300], [900, 1257]],
+  });
+  assert.equal(validTab.axialWallProfilePts.length, 3);
+
+  const validOc = validateConfig({
+    ...DEFAULT,
+    gas: 'propane',
+    kineticsModel: 'm9-propane-2tier-pah',
+    overcoatModel: 'external-crust',
+    kineticScaleSource: 'calibrated',
+    kineticScaleModelVersion: CURRENT_KINETIC_MODEL_VERSION,
+  });
+  assert.equal(validOc.overcoatModel, 'external-crust');
+  assert.equal(validOc.kineticScaleSource, 'manual');
+
+  // Engine / coupling rejections
+  assert.throws(() => validateConfig({ ...DEFAULT, buoyancyMode: 'variable-density', solverEngine: 'openfoam-cantera' }));
+  assert.throws(() => validateConfig({ ...DEFAULT, buoyancyMode: 'boussinesq', couplingMode: 'two-scale', layout: 'single' }));
+  assert.throws(() => validateConfig({ ...DEFAULT, axialWallProfileMode: 'preheat-ramp', inletPreheatLengthMm: 120, solverEngine: 'openfoam-cantera' }));
+  assert.throws(() => validateConfig({ ...DEFAULT, inletGasTempC: 200, solverEngine: 'openfoam-cantera' }));
+  assert.throws(() => validateConfig({ ...DEFAULT, overcoatModel: 'external-crust', solverEngine: 'openfoam-cantera' }));
+  assert.throws(() => validateConfig({ ...DEFAULT, overcoatModel: 'external-crust', couplingMode: 'two-scale', layout: 'single' }));
+  assert.throws(() => validateConfig({ ...DEFAULT, overcoatModel: 'external-crust', gas: 'argon' }));
+  assert.throws(() => validateConfig({ ...DEFAULT, overcoatModel: 'external-crust', mechanismYaml: 'description: custom' }));
+
+  // Axial wall profile geometry & point constraints
+  assert.throws(() => validateConfig({ ...DEFAULT, axialWallProfileMode: 'preheat-ramp', inletPreheatLengthMm: 0 }));
+  assert.throws(() => validateConfig({ ...DEFAULT, axialWallProfileMode: 'preheat-ramp', inletPreheatLengthMm: 750 })); // > 0.8 * 900
+  assert.throws(() => validateConfig({ ...DEFAULT, axialWallProfileMode: 'trapezoid', inletPreheatLengthMm: 0, outletCooldownLengthMm: 0 }));
+  assert.throws(() => validateConfig({ ...DEFAULT, axialWallProfileMode: 'trapezoid', inletPreheatLengthMm: 500, outletCooldownLengthMm: 400 })); // > 0.9 * 900
+  assert.throws(() => validateConfig({ ...DEFAULT, axialWallProfileMode: 'tabulated', axialWallProfilePts: [[0, 1000]] })); // < 2 pts
+  assert.throws(() => validateConfig({ ...DEFAULT, axialWallProfileMode: 'tabulated', axialWallProfilePts: [[100, 1000], [100, 1100]] })); // non-increasing y
+  assert.throws(() => validateConfig({ ...DEFAULT, axialWallProfileMode: 'tabulated', axialWallProfilePts: [[0, 1000], [950, 1100]] })); // y > height
+  assert.throws(() => validateConfig({ ...DEFAULT, axialWallProfileMode: 'tabulated', axialWallProfilePts: [[0, 15], [500, 1100]] })); // T < 20
+  assert.throws(() => validateConfig({ ...DEFAULT, wallInletTempC: 1500 }));
+  assert.throws(() => validateConfig({ ...DEFAULT, inletGasTempC: 10 }));
+});
+
+test('M10 validationTable trial exclusion (BENCHMARK_INTERP_M10_TRIAL), transferTable header, WINDOW_M10_* and SOLVER_BUOYANCY_HIGH_RA_UNSTEADY in EN (0 CJK) and zh-CN', () => {
+  const windowCodes = [
+    'WINDOW_M10_BUOYANCY',
+    'WINDOW_M10_AXIAL_WALL_PROFILE',
+    'WINDOW_M10_OVERCOAT_CRUST',
+  ];
+  const winEn = withLocale('en', () => formatValidationIssues({
+    quantitativeStatus: 'uncalibrated-nominal-model',
+    kineticScale: 1,
+    accuracyStatement: '',
+    windowIssueCodes: windowCodes,
+    requiredForPaperReproduction: [],
+  }));
+  assert.equal(winEn.length, 3);
+  for (const msg of winEn) {
+    assert.equal(/[\u4e00-\u9fff]/.test(msg), false, `EN M10 window warning must have 0 CJK: ${msg}`);
+    assert.ok(msg.includes('M10'));
+  }
+  const winZh = withLocale('zh-CN', () => formatValidationIssues({
+    quantitativeStatus: 'uncalibrated-nominal-model',
+    kineticScale: 1,
+    accuracyStatement: '',
+    windowIssueCodes: windowCodes,
+    requiredForPaperReproduction: [],
+  }));
+  assert.ok(winZh[0].includes('热浮力'));
+  assert.ok(winZh[1].includes('轴向'));
+  assert.ok(winZh[2].includes('外表面结壳'));
+
+  // Parameterized client re-localization of WINDOW_M10_BUOYANCY & WINDOW_M10_AXIAL_WALL_PROFILE
+  const winEntriesPayload = {
+    quantitativeStatus: 'uncalibrated-nominal-model' as const,
+    kineticScale: 1,
+    accuracyStatement: '',
+    windowIssueEntries: [
+      { code: 'WINDOW_M10_BUOYANCY', params: { mode: 'variable-density' } },
+      { code: 'WINDOW_M10_AXIAL_WALL_PROFILE', params: { mode: 'trapezoid', inletGasTempC: 120 } },
+    ],
+    requiredForPaperReproduction: [],
+  };
+  const winEntriesEn = withLocale('en', () => formatValidationIssues(winEntriesPayload));
+  assert.equal(winEntriesEn.length, 2);
+  for (const msg of winEntriesEn) {
+    assert.equal(/[\u4e00-\u9fff]/.test(msg), false, `EN parameterized M10 warning must have 0 CJK: ${msg}`);
+  }
+  assert.ok(winEntriesEn[0].includes('variable-density'));
+  assert.ok(winEntriesEn[1].includes('trapezoid') && winEntriesEn[1].includes('120 °C'));
+
+  const winEntriesZh = withLocale('zh-CN', () => formatValidationIssues(winEntriesPayload));
+  assert.ok(winEntriesZh[0].includes('热浮力') && winEntriesZh[0].includes('variable-density'));
+  assert.ok(winEntriesZh[1].includes('trapezoid') && winEntriesZh[1].includes('120 °C'));
+
+  // SOLVER_BUOYANCY_HIGH_RA_UNSTEADY with and without params
+  const warnEnStatic = withLocale('en', () => formatSolverWarnings({
+    solverWarningCodes: ['SOLVER_BUOYANCY_HIGH_RA_UNSTEADY'],
+  }));
+  assert.equal(warnEnStatic.length, 1);
+  assert.equal(/[\u4e00-\u9fff]/.test(warnEnStatic[0]), false);
+  assert.match(warnEnStatic[0], /Ra > 10⁶|High-Rayleigh/);
+
+  const warnEnEntry = withLocale('en', () => formatSolverWarnings({
+    solverWarningEntries: [{ code: 'SOLVER_BUOYANCY_HIGH_RA_UNSTEADY', params: { rayleighNumber: 1.51e7 } }],
+  }));
+  assert.equal(/[\u4e00-\u9fff]/.test(warnEnEntry[0]), false);
+  assert.ok(warnEnEntry[0].includes('Ra=1.51e+7'));
+
+  const warnZhEntry = withLocale('zh-CN', () => formatSolverWarnings({
+    solverWarningEntries: [{ code: 'SOLVER_BUOYANCY_HIGH_RA_UNSTEADY', params: { rayleighNumber: 1.51e7 } }],
+  }));
+  assert.ok(warnZhEntry[0].includes('高瑞利数') && warnZhEntry[0].includes('Ra=1.51e+7'));
+
+  // BENCHMARK_INTERP_M10_TRIAL mapping + CVI-7/1 exclusion
+  const interpEn = withLocale('en', () => formatBenchmarkInterpretation({ interpretationCode: 'BENCHMARK_INTERP_M10_TRIAL' }));
+  assert.equal(/[\u4e00-\u9fff]/.test(interpEn), false);
+  assert.match(interpEn, /M10.*CVI-7\/1/);
+  const interpZh = withLocale('zh-CN', () => formatBenchmarkInterpretation({ interpretationCode: 'BENCHMARK_INTERP_M10_TRIAL' }));
+  assert.match(interpZh, /M10.*CVI-7\/1/);
+
+  const catalog: Matrix = {
+    quantitativeCases: [
+      { id: 'li2006', paper: 'Li 2006', knownGap: 'gap', target: { finalTotalPorosityPct: 12 } },
+    ],
+    li2008Source: { paper: 'Li 2008', doi: '10.1016/j.carbon.2008.01.001', knownGap: 'transfer gap' },
+  };
+  const metric = { value: 2.0, limit: 10, stretch: 5, passed: true };
+  const run: Matrix = {
+    ...catalog,
+    buoyancyMode: 'variable-density',
+    overcoatModel: 'external-crust',
+    interpretationCode: 'BENCHMARK_INTERP_M10_TRIAL',
+    scorecard: { protocol: 'CVI-7/1', metrics: { meanGainPct: metric, worstEndpointPct: metric, worstRadialRMSE: metric, worstCarbonPct: metric } },
+    developmentMetrics: { meanGainPct: metric, worstEndpointPct: metric, worstRadialRMSE: metric, worstCarbonPct: metric },
+    li2008Transfer: {
+      source: catalog.li2008Source!,
+      macroSteps: 4,
+      buoyancyMode: 'variable-density',
+      overcoatModel: 'external-crust',
+      cases: [],
+    },
+  };
+  const htmlEn = withLocale('en', () => validationTable(catalog, run, 'standard'));
+  assert.equal(/[\u4e00-\u9fff]/.test(htmlEn), false);
+  assert.equal(htmlEn.includes('CVI-7/1 · Standard Grid'), false);
+  assert.ok(htmlEn.includes('M10 Buoyancy(variable-density)'));
+  assert.ok(htmlEn.includes('M10 Overcoat(external-crust)'));
+  assert.ok(htmlEn.includes('M10 trial setup:'));
+
+  const htmlZh = withLocale('zh-CN', () => validationTable(catalog, run, 'standard'));
+  assert.equal(htmlZh.includes('CVI-7/1 · 标准网格'), false);
+  assert.ok(htmlZh.includes('M10-A 热浮力对流试算'));
+  assert.ok(htmlZh.includes('M10-B 闭孔外表面结壳试算'));
+  assert.ok(htmlZh.includes('M10 试算配置：'));
+
+  // Interpretation-code-only trial run also excluded from CVI-7/1
+  const interpOnlyHtml = withLocale('en', () => validationTable(catalog, {
+    ...catalog,
+    interpretationCode: 'BENCHMARK_INTERP_M10_TRIAL',
+    scorecard: run.scorecard,
+    developmentMetrics: run.developmentMetrics,
+  }, 'standard'));
+  assert.equal(interpOnlyHtml.includes('CVI-7/1 · Standard Grid'), false);
+  assert.ok(interpOnlyHtml.includes('M10 Trial'));
+});
+
+test('M10 conditional buoyancy, axialWallProfile, and overcoat telemetry renders in auditSummary, ProductionPanels, and report.ts (HTML/Word) while keeping pre-M10 identical', async () => {
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker { postMessage() {} }',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { ProductionPanels } = await import('../src/ui/production-panels.ts');
+    const prodPanel = new ProductionPanels();
+
+    const buoyancy: BuoyancyDiagnostics = {
+      mode: 'variable-density',
+      grashofNumber: 5.25e7,
+      reynoldsNumber: 12.61,
+      richardsonNumber: 3.23e5,
+      rayleighNumber: 4.06e7,
+      pecletNumber: 9.78,
+      stokesBuoyancyNumber: 4.16e6,
+      maxBuoyancyVelocityMs: 0.967,
+      recirculationFractionPct: 53.9,
+      thermalStratificationC: 684.2,
+      densityContrastRatio: 4.41,
+      outerCouplingIterations: 16,
+      converged: false,
+    };
+    const axialWallProfile: AxialWallProfileDiagnostics = {
+      mode: 'trapezoid',
+      inletGasTempC: 120.0,
+      wallTempMinC: 600.0,
+      wallTempMaxC: 1050.0,
+      inletPreheatLengthMm: 150,
+      outletCooldownLengthMm: 100,
+    };
+    const overcoat: OvercoatDiagnostics = {
+      model: 'external-crust',
+      overcoatDepositionPct: 4.25,
+      overcoatMassG: 16.66,
+      overcoatRemovedG: 0.066,
+      meanThicknessUm: 25.48,
+      maxThicknessUm: 160.4,
+      bottomThicknessUm: 14.61,
+      topThicknessUm: 13.60,
+      sideThicknessUm: 84.05,
+      sealedExternalAreaFractionPct: 76.0,
+      externalAreaCm2: 4749.0,
+      inventoryDefectG: 9.09e-13,
+    };
+    const audit = {
+      carbonLimitPct: 1,
+      carbonImbalancePct: 8.82e-5,
+      carbonImbalanceG: 1.0e-6,
+      maxFlowImbalancePct: 0.016,
+      solidInventoryDefectG: 9.09e-13,
+      maxAbsEnergyEquationDefectW: 0.12,
+      overcoatDepositionPct: 4.25,
+      overcoatMassG: 16.66,
+      meanOvercoatThicknessUm: 25.48,
+      maxOvercoatThicknessUm: 160.4,
+    };
+
+    const auditEn = withLocale('en', () => auditSummary(audit, { buoyancy, axialWallProfile, overcoat, overcoatActive: true }));
+    assert.equal(/[\u4e00-\u9fff]/.test(auditEn), false, 'EN M10 auditSummary must have 0 CJK');
+    assert.ok(auditEn.includes('Gr=5.25e+7') && auditEn.includes('Ri=3.23e+5') && auditEn.includes('Ra=4.06e+7'));
+    assert.ok(auditEn.includes('53.9%') && auditEn.includes('684.2 °C'));
+    assert.ok(auditEn.includes('Unsteady') && auditEn.includes('Ra &gt; 10⁶'));
+    assert.ok(auditEn.includes('600.0–1050.0 °C') && auditEn.includes('T_in 120.0 °C'));
+    assert.ok(auditEn.includes('25.48 / 160.40 µm') && auditEn.includes('Bot 14.61') && auditEn.includes('Top 13.60') && auditEn.includes('Side 84.05'));
+    assert.ok(auditEn.includes('76.0%') && auditEn.includes('4.25%') && auditEn.includes('16.7 g'));
+
+    const auditZh = withLocale('zh-CN', () => auditSummary(audit, { buoyancy, axialWallProfile, overcoat, overcoatActive: true }));
+    assert.ok(auditZh.includes('热浮力耦合') && auditZh.includes('高瑞利数'));
+    assert.ok(auditZh.includes('轴向壁温分布') && auditZh.includes('外表面结壳碳占比'));
+    assert.ok(auditZh.includes('底 14.61') && auditZh.includes('顶 13.60') && auditZh.includes('侧 84.05'));
+
+    const simM10 = simulate(validateConfig({
+      ...DEFAULT,
+      buoyancyMode: 'variable-density',
+      axialWallProfileMode: 'trapezoid',
+      inletGasTempC: 120,
+      inletPreheatLengthMm: 150,
+      outletCooldownLengthMm: 100,
+      overcoatModel: 'external-crust',
+      hours: 10,
+    }));
+    simM10.solverWarningCodes = ['SOLVER_BUOYANCY_HIGH_RA_UNSTEADY'];
+    simM10.diagnostics = {
+      pressureDropPa: 1.2,
+      massImbalancePct: 0.016,
+      reynolds: 12.61,
+      carbonEfficiencyPct: 24.5,
+      meanThiele: 0.65,
+      maxThiele: 1.4,
+      crustingRatio: 1.35,
+      feltMeanTempC: 1048,
+      feltDeltaTempC: 12,
+      thermalPowerKw: 18.2,
+      emPowerKw: 0,
+      ecviVoltageV: 0,
+      ecviResistanceOhm: 0,
+      emApplicable: false,
+      finalMeanDensity: 0.72,
+      finalUniformity: 84.3,
+      finalGainG: 120,
+      finalPorosityPct: 58,
+      numericalAudit: audit,
+      buoyancy,
+      axialWallProfile,
+      overcoat,
+      overcoatDepositionPct: 4.25,
+      overcoatMassG: 16.66,
+      meanOvercoatThicknessUm: 25.48,
+      maxOvercoatThicknessUm: 160.4,
+    };
+
+    const prodEn = withLocale('en', () => prodPanel.renderMarkup(simM10));
+    assert.equal(/[\u4e00-\u9fff]/.test(prodEn), false, 'EN M10 ProductionPanels must have 0 CJK');
+    assert.ok(prodEn.includes('prod-buoyancy-quant') && prodEn.includes('Gr=5.25e+7') && prodEn.includes('Recirc 53.9%'));
+    assert.ok(prodEn.includes('prod-axial-wall-quant') && prodEn.includes('600.0–1050.0 °C'));
+    assert.ok(prodEn.includes('prod-overcoat-quant') && prodEn.includes('25.48 / 160.40 µm') && prodEn.includes('Sealed Area 76.0%'));
+
+    const prodZh = withLocale('zh-CN', () => prodPanel.renderMarkup(simM10));
+    assert.ok(prodZh.includes('热浮力对流') && prodZh.includes('轴向壁温分布') && prodZh.includes('闭孔外表面结壳'));
+
+    const repEn = withLocale('en', () => generateEngineeringReportHtml(simM10, 0));
+    assert.equal(/[\u4e00-\u9fff]/.test(repEn), false, 'EN M10 report must have 0 CJK');
+    assert.ok(repEn.includes('Thermal Buoyancy (M10-A)') && repEn.includes('Gr=5.25e+7'));
+    assert.ok(repEn.includes('Axial Wall Profile (M10-A)') && repEn.includes('600.0–1050.0 °C'));
+    assert.ok(repEn.includes('Overcoat Crust Mean / Max') && repEn.includes('25.48 / 160.40 µm'));
+    assert.ok(repEn.includes('Overcoat C Share / Sealed Area') && repEn.includes('Sealed 76.0%'));
+    assert.ok(repEn.includes('Thermal Buoyancy Mode') && repEn.includes('External Overcoat Crust'));
+
+    const repZh = withLocale('zh-CN', () => generateEngineeringReportHtml(simM10, 0));
+    assert.ok(repZh.includes('热浮力对流（M10-A）') && repZh.includes('轴向壁温分布（M10-A）'));
+    assert.ok(repZh.includes('外表面结壳 均值 / 最大') && repZh.includes('结壳碳占比 / 封孔面积'));
+
+    // Pre-M10 baseline run must NOT emit any M10 rows, badges, or KPIs
+    const simPreM10 = simulate(validateConfig({ ...DEFAULT, hours: 10 }));
+    simPreM10.diagnostics = {
+      pressureDropPa: 0.5,
+      massImbalancePct: 0.001,
+      reynolds: 3.1,
+      carbonEfficiencyPct: 18,
+      meanThiele: 0.4,
+      maxThiele: 0.8,
+      crustingRatio: 1.05,
+      feltMeanTempC: 1050,
+      feltDeltaTempC: 4,
+      thermalPowerKw: 12,
+      emPowerKw: 0,
+      ecviVoltageV: 0,
+      ecviResistanceOhm: 0,
+      emApplicable: false,
+      finalMeanDensity: 0.45,
+      finalUniformity: 95,
+      finalGainG: 30,
+      finalPorosityPct: 75,
+      numericalAudit: {
+        carbonLimitPct: 1,
+        carbonImbalancePct: 0.01,
+        carbonImbalanceG: 0.001,
+        maxFlowImbalancePct: 0.001,
+        solidInventoryDefectG: 0,
+        maxAbsEnergyEquationDefectW: 0.05,
+      },
+    };
+    const preAuditEn = withLocale('en', () => auditSummary(simPreM10.diagnostics?.numericalAudit));
+    assert.equal(preAuditEn.includes('Buoyancy'), false);
+    assert.equal(preAuditEn.includes('Axial Wall'), false);
+    assert.equal(preAuditEn.includes('Overcoat'), false);
+    const preProdEn = withLocale('en', () => prodPanel.renderMarkup(simPreM10));
+    assert.equal(preProdEn.includes('prod-buoyancy-quant'), false);
+    assert.equal(preProdEn.includes('prod-axial-wall-quant'), false);
+    assert.equal(preProdEn.includes('prod-overcoat-quant'), false);
+    const preRepEn = withLocale('en', () => generateEngineeringReportHtml(simPreM10, 0));
+    assert.equal(preRepEn.includes('Thermal Buoyancy (M10-A)'), false);
+    assert.equal(preRepEn.includes('Axial Wall Profile (M10-A)'), false);
+    assert.equal(preRepEn.includes('Overcoat Crust Mean / Max'), false);
+    assert.equal(preRepEn.includes('Thermal Buoyancy Mode'), false);
+    assert.equal(preRepEn.includes('External Overcoat Crust'), false);
+  } finally {
+    hooks.deregister();
+  }
+});
+
+test('M10 8-dataset / 26-preset blind UI registers all 26 presets (3 new M10 overcoat), single-line Preset cells, additive overcoat columns, symmetric skips, and zero score-cell/Pass', () => {
+  const all26Presets = [
+    // 17 existing (M4/M6/M7/M8)
+    { id: 'legacy', label: 'Legacy', microstructureModel: 'legacy' as const, kineticsModel: 'legacy' as const, supportedGases: ['methane' as const, 'propane' as const] },
+    { id: 'ts-bosanquet', label: 'M3 TS', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'legacy' as const, supportedGases: ['methane' as const, 'propane' as const] },
+    { id: 'rikvold-stell-ts', label: 'M3 RS-TS', microstructureModel: 'rikvold-stell-ts' as const, kineticsModel: 'legacy' as const, supportedGases: ['methane' as const, 'propane' as const] },
+    { id: 'm3-lh-saturated', label: 'M3 LH Sat', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm3-lh-saturated' as const, supportedGases: ['methane' as const] },
+    { id: 'm3-lh-pathway', label: 'M3 LH Path', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm3-lh-pathway' as const, supportedGases: ['methane' as const] },
+    { id: 'm6-propane-pathway', label: 'M6 Propane', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-propane-pathway' as const, supportedGases: ['propane' as const] },
+    { id: 'm6-high-t-soot', label: 'M6 High-T Soot', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-high-t-soot' as const, wallReactionMode: 'off' as const, supportedGases: ['methane' as const] },
+    { id: 'm6-high-t-soot-wall', label: 'M6 High-T Soot + Wall', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm6-high-t-soot' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['methane' as const] },
+    { id: 'm7-dual-scale-propane', label: 'M7 Dual-Scale Propane', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm6-propane-pathway' as const, supportedGases: ['propane' as const] },
+    { id: 'm7-dual-scale-methane', label: 'M7 Dual-Scale Methane', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm3-lh-pathway' as const, supportedGases: ['methane' as const] },
+    { id: 'm7-high-t-pah-soot', label: 'M7 Heavy-PAH Soot', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm7-high-t-pah-soot' as const, wallReactionMode: 'off' as const, supportedGases: ['methane' as const] },
+    { id: 'm7-high-t-pah-soot-wall', label: 'M7 Heavy-PAH Soot + Wall', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm7-high-t-pah-soot' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['methane' as const] },
+    { id: 'm8-propane-pah', label: '', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm8-propane-pah' as const, supportedGases: ['propane' as const] },
+    { id: 'm8-dual-scale-propane-pah', label: '', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm8-propane-pah' as const, supportedGases: ['propane' as const] },
+    { id: 'm8-dual-scale-propane-pah-wall', label: '', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm8-propane-pah' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['propane' as const] },
+    { id: 'm8-laminate-methane', label: '', microstructureModel: 'm8-laminate-crack' as const, kineticsModel: 'm3-lh-pathway' as const, supportedGases: ['methane' as const] },
+    { id: 'm8-laminate-propane-pah', label: '', microstructureModel: 'm8-laminate-crack' as const, kineticsModel: 'm8-propane-pah' as const, supportedGases: ['propane' as const] },
+    // 6 M9 presets
+    { id: 'm9-methane-creck-pah', label: '', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm9-methane-creck-pah' as const, wallReactionMode: 'off' as const, supportedGases: ['methane' as const] },
+    { id: 'm9-methane-creck-pah-wall', label: '', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm9-methane-creck-pah' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['methane' as const] },
+    { id: 'm9-propane-2tier-pah', label: '', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm9-propane-2tier-pah' as const, wallReactionMode: 'off' as const, supportedGases: ['propane' as const] },
+    { id: 'm9-dual-scale-propane-2tier-pah', label: '', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm9-propane-2tier-pah' as const, wallReactionMode: 'off' as const, supportedGases: ['propane' as const] },
+    { id: 'm9-dual-scale-propane-2tier-pah-wall', label: '', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm9-propane-2tier-pah' as const, wallReactionMode: 'graphite-wall' as const, supportedGases: ['propane' as const] },
+    { id: 'm9-laminate-propane-2tier-pah', label: '', microstructureModel: 'm8-laminate-crack' as const, kineticsModel: 'm9-propane-2tier-pah' as const, wallReactionMode: 'off' as const, supportedGases: ['propane' as const] },
+    // 3 new M10 overcoat presets (1 methane + 2 propane)
+    { id: 'm10-methane-creck-pah-wall-overcoat', label: '', microstructureModel: 'ts-bosanquet' as const, kineticsModel: 'm9-methane-creck-pah' as const, wallReactionMode: 'graphite-wall' as const, overcoatModel: 'external-crust' as const, supportedGases: ['methane' as const] },
+    { id: 'm10-dual-scale-propane-2tier-pah-wall-overcoat', label: '', microstructureModel: 'm7-dual-scale-tow' as const, kineticsModel: 'm9-propane-2tier-pah' as const, wallReactionMode: 'graphite-wall' as const, overcoatModel: 'external-crust' as const, supportedGases: ['propane' as const] },
+    { id: 'm10-laminate-propane-2tier-pah-overcoat', label: '', microstructureModel: 'm8-laminate-crack' as const, kineticsModel: 'm9-propane-2tier-pah' as const, wallReactionMode: 'off' as const, overcoatModel: 'external-crust' as const, supportedGases: ['propane' as const] },
+  ];
+  assert.equal(all26Presets.length, 26);
+
+  const m10Presets = all26Presets.slice(23);
+  assert.equal(m10Presets.length, 3);
+  for (const p of m10Presets) {
+    const labelEn = withLocale('en', () => blindPresetLabel(p));
+    assert.equal(/[\u4e00-\u9fff]/.test(labelEn), false, `EN M10 preset label ${p.id} must have 0 CJK`);
+    assert.ok(labelEn.includes('M10') && labelEn.includes('Overcoat'));
+    const labelZh = withLocale('zh-CN', () => blindPresetLabel(p));
+    assert.ok(labelZh.includes('M10') && labelZh.includes('外表面结壳'));
+  }
+
+  const blindPayload = {
+    protocol: 'Phase-M10-Independent-Blind-Validation-Frozen-Models',
+    split: 'blind',
+    scored: false,
+    scorecard: null as null,
+    frozenParameters: true,
+    zeroFitting: true,
+    gridResolution: 'standard',
+    elapsedSec: 16.4,
+    datasetIds: ['burgio2014-enea-pilot-methane', 'park1994-krict-propane', 'sohda1997-tanso-methane'],
+    modelPresets: m10Presets.map(p => p.id),
+    results: {
+      'burgio2014-enea-pilot-methane': {
+        sourceId: 'burgio2014-enea-pilot-methane',
+        split: 'blind',
+        presets: [
+          {
+            modelPreset: 'm10-methane-creck-pah-wall-overcoat',
+            overcoatModel: 'external-crust',
+            innerRateMaeUmH: 0.015,
+            outerRateMaeUmH: 0.254,
+            cvi3OuterPredUmH: 0.179,
+            cvi3OuterOverInnerPred: 2.67,
+            cvi3OuterCombinedUmH: 0.569,
+            cvi3OvercoatMeanUm: 19.53,
+            cvi3OuterCombinedOverInner: 8.47,
+            failedSteps: 0,
+            elapsedSec: 3.1,
+            cases: [
+              {
+                caseId: 'CVI3', T_C: 1300, hours: 50,
+                expInnerUmH: 0.02, expOuterUmH: 0.70, expOuterOverInner: 35.0,
+                predInnerUmH: 0.067, predOuterUmH: 0.179, predOuterOverInner: 2.67,
+                outerCombinedUmH: 0.569, overcoatMeanUm: 19.53, predOuterCombinedOverInner: 8.47,
+                failedSteps: 0, carbonImbalancePct: 1e-11,
+              },
+            ],
+          },
+          { modelPreset: 'm10-dual-scale-propane-2tier-pah-wall-overcoat', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+          { modelPreset: 'm10-laminate-propane-2tier-pah-overcoat', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+        ],
+      },
+      'park1994-krict-propane': {
+        sourceId: 'park1994-krict-propane',
+        split: 'blind',
+        presets: [
+          { modelPreset: 'm10-methane-creck-pah-wall-overcoat', skipped: true, skipCode: 'PRESET_METHANE_ONLY' },
+          {
+            modelPreset: 'm10-dual-scale-propane-2tier-pah-wall-overcoat',
+            overcoatModel: 'external-crust',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'rhoRmse', label: 'All-8 ρ RMSE', value: 0.0999, unit: 'g/cm³' },
+                { key: 'table4BotSpR', label: 'Table 4 Bot SpR', value: 0.9411, unit: '' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 1.2e-11,
+              elapsedSec: 4.5,
+            },
+            cases: [
+              { caseId: 'No.6', T_C: 1050, P_kPa: 6.67, rhoExp: 1.62, rhoPred: 1.60, deltaRhoExp: 0.28, deltaRhoPred: 0.26, deltaRhoRelErrPct: -7.1, bottomOvercoatUm: 2.35, topOvercoatUm: 0.88, failedSteps: 0, carbonImbalancePct: 1e-11 },
+            ],
+          },
+          {
+            modelPreset: 'm10-laminate-propane-2tier-pah-overcoat',
+            overcoatModel: 'external-crust',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'rhoRmse', label: 'All-8 ρ RMSE', value: 0.1083, unit: 'g/cm³' },
+                { key: 'table4BotSpR', label: 'Table 4 Bot SpR', value: 0.9411, unit: '' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 1.1e-11,
+              elapsedSec: 4.2,
+            },
+          },
+        ],
+      },
+      'sohda1997-tanso-methane': {
+        sourceId: 'sohda1997-tanso-methane',
+        split: 'blind',
+        presets: [
+          {
+            modelPreset: 'm10-methane-creck-pah-wall-overcoat',
+            overcoatModel: 'external-crust',
+            displaySummary: {
+              primaryMetrics: [
+                { key: 'felt1400Rho', label: '1400 °C Felt ρ', value: 0.9756, unit: 'g/cm³' },
+                { key: 'felt1400OvercoatUm', label: '1400 °C Overcoat', value: 125.53, unit: 'µm' },
+              ],
+              failedSteps: 0,
+              maxCarbonImbalancePct: 2.0e-12,
+              elapsedSec: 4.6,
+            },
+          },
+          { modelPreset: 'm10-dual-scale-propane-2tier-pah-wall-overcoat', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+          { modelPreset: 'm10-laminate-propane-2tier-pah-overcoat', skipped: true, skipCode: 'PRESET_PROPANE_ONLY' },
+        ],
+      },
+    },
+  };
+
+  const blindEn = withLocale('en', () => blindValidationResultsHtml(blindPayload));
+  assert.equal(/[\u4e00-\u9fff]/.test(blindEn), false, 'EN M10 blind UI must have 0 CJK');
+  assert.doesNotMatch(blindEn, /score-cell|\bPass\b|达标/);
+  for (const p of m10Presets) {
+    assert.ok(blindEn.includes(`<th scope="row">${p.id}</th>`), `Single-line preset cell missing for ${p.id}`);
+  }
+  assert.ok(blindEn.includes('Overcoat (µm)') && blindEn.includes('0.569') && blindEn.includes('19.53') && blindEn.includes('8.47×'));
+  assert.ok(!blindEn.includes('2.67×'), 'Burgio combined overcoat rows must use combined O/I ratio rather than contradictory internal O/I');
+  assert.ok(blindEn.includes('B/T 2.35/0.88 µm') && blindEn.includes('0.9411') && blindEn.includes('125.5'));
+  assert.match(blindEn, /Skipped — Methane-only M10 overcoat preset \(propane dataset\)/);
+  assert.match(blindEn, /Skipped — Propane-only M10 overcoat preset \(methane dataset\)/);
+
+  const blindZh = withLocale('zh-CN', () => blindValidationResultsHtml(blindPayload));
+  assert.doesNotMatch(blindZh, /score-cell|\bPass\b|达标/);
+  assert.ok(blindZh.includes('外结壳 (µm)'));
+  assert.match(blindZh, /已跳过 — M10 甲烷外表面结壳预设仅支持甲烷（丙烷数据集）/);
+  assert.match(blindZh, /已跳过 — M10 丙烷外表面结壳预设仅支持丙烷（甲烷数据集）/);
+});
+
+test('M10 offline refusal guards (client.offline.m10), hydrateBackendSimulation M10 passthrough, and UI/CSS wiring', async () => {
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '#simulation-worker') {
+        return {
+          shortCircuit: true,
+          url: 'data:text/javascript,export default class MockWorker { postMessage(msg) { this.onmessage?.({ data: { id: msg.id, error: "MOCK_WORKER_REACHED" } }); } }',
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const client = await import('../src/simulation-client.ts');
+    const m10Cases = [
+      validateConfig({ ...DEFAULT, buoyancyMode: 'variable-density' }),
+      validateConfig({ ...DEFAULT, buoyancyMode: 'off' }),
+      validateConfig({ ...DEFAULT, axialWallProfileMode: 'preheat-ramp', inletPreheatLengthMm: 150 }),
+      validateConfig({ ...DEFAULT, inletGasTempC: 150 }),
+      validateConfig({ ...DEFAULT, overcoatModel: 'external-crust' }),
+    ];
+    for (const cfg of m10Cases) {
+      setLocale('en');
+      await assert.rejects(() => client.calculateWorker(cfg), err => {
+        assert.ok(err instanceof Error);
+        assert.equal(/[\u4e00-\u9fff]/.test(err.message), false);
+        return /M10.*Python FVM/i.test(err.message);
+      });
+      await assert.rejects(() => client.calculate(cfg), /M10.*Python FVM/i);
+
+      setLocale('zh-CN');
+      await assert.rejects(() => client.calculateWorker(cfg), /M10 可选物理试算选项.*Python FVM/);
+      await assert.rejects(() => client.calculate(cfg), /M10 可选物理试算选项.*Python FVM/);
+    }
+
+    const hydrated = client.hydrateBackendSimulation({
+      config: m10Cases[4],
+      cells: [],
+      frames: [
+        {
+          time: 10,
+          densities: [],
+          concentrations: [],
+          speeds: [],
+          mean: 0.98,
+          uniformity: 90,
+          gain: 10,
+          porosity: 45,
+          consumedCarbon: 10,
+          suppliedCarbon: 100,
+          overcoatMeanUm: 12.5,
+          overcoatMaxUm: 48.2,
+          overcoatMassG: 3.4,
+        },
+      ],
+      volume: 10,
+      initialMass: 2,
+      solverWarningCodes: ['SOLVER_BUOYANCY_HIGH_RA_UNSTEADY'],
+      diagnostics: {
+        pressureDropPa: 0.4,
+        massImbalancePct: 0.008,
+        reynolds: 12.6,
+        carbonEfficiencyPct: 21,
+        meanThiele: 0.6,
+        maxThiele: 1.1,
+        crustingRatio: 1.2,
+        feltMeanTempC: 1050,
+        feltDeltaTempC: 8,
+        thermalPowerKw: 15,
+        emPowerKw: 0,
+        ecviVoltageV: 0,
+        ecviResistanceOhm: 0,
+        emApplicable: false,
+        finalMeanDensity: 0.98,
+        finalUniformity: 90,
+        finalGainG: 10,
+        finalPorosityPct: 45,
+        buoyancy: {
+          mode: 'variable-density',
+          grashofNumber: 1.39e6,
+          reynoldsNumber: 12.61,
+          richardsonNumber: 8590,
+          rayleighNumber: 1.075e6,
+          pecletNumber: 9.78,
+          stokesBuoyancyNumber: 1.10e5,
+          maxBuoyancyVelocityMs: 0.529,
+          recirculationFractionPct: 20.7,
+          thermalStratificationC: 735.0,
+          densityContrastRatio: 2.41,
+          outerCouplingIterations: 4,
+          converged: true,
+        },
+        axialWallProfile: {
+          mode: 'tabulated',
+          inletGasTempC: 26.85,
+          wallTempMinC: 1233,
+          wallTempMaxC: 1300,
+          inletPreheatLengthMm: 0,
+          outletCooldownLengthMm: 0,
+        },
+        overcoat: {
+          model: 'external-crust',
+          overcoatDepositionPct: 3.2,
+          overcoatMassG: 3.4,
+          overcoatRemovedG: 0.0,
+          meanThicknessUm: 12.5,
+          maxThicknessUm: 48.2,
+          bottomThicknessUm: 14.0,
+          topThicknessUm: 6.2,
+          sideThicknessUm: 22.1,
+          sealedExternalAreaFractionPct: 64.3,
+          externalAreaCm2: 62.83,
+          inventoryDefectG: 1.2e-14,
+        },
+        overcoatDepositionPct: 3.2,
+        overcoatMassG: 3.4,
+        meanOvercoatThicknessUm: 12.5,
+        maxOvercoatThicknessUm: 48.2,
+        carbonBalance: [
+          { timeHours: 10, inletRateGps: 0.1, outletRateGps: 0.08, depositionRateGps: 0.02, inletG: 100, outletG: 86.6, depositedG: 10.0, overcoatG: 3.4, overcoatRateGps: 0.001, overcoatDepositionPct: 3.2, overcoatRemovedG: 0.0, imbalanceG: 1e-12 },
+        ],
+      },
+      provenance: {
+        parameterHash: 'm10hash',
+        hashFormat: 'sha256',
+        solverVersion: '2.0.0',
+        gridResolution: 'standard',
+        kineticScaleSource: 'nominal',
+        kineticScaleModelVersion: 'legacy',
+        buoyancyMode: 'variable-density',
+        axialWallProfileMode: 'tabulated',
+        overcoatModel: 'external-crust',
+      },
+    });
+    assert.equal(hydrated.diagnostics?.buoyancy?.grashofNumber, 1.39e6);
+    assert.equal(hydrated.diagnostics?.axialWallProfile?.mode, 'tabulated');
+    assert.equal(hydrated.diagnostics?.overcoat?.meanThicknessUm, 12.5);
+    assert.equal(hydrated.diagnostics?.carbonBalance?.[0]?.overcoatG, 3.4);
+    assert.equal(hydrated.diagnostics?.carbonBalance?.[0]?.overcoatRateGps, 0.001);
+    assert.equal(hydrated.diagnostics?.carbonBalance?.[0]?.overcoatRemovedG, 0.0);
+    assert.equal(hydrated.frames[0]?.overcoatMeanUm, 12.5);
+    assert.equal(hydrated.frames[0]?.overcoatMaxUm, 48.2);
+    assert.equal(hydrated.frames[0]?.overcoatMassG, 3.4);
+    assert.equal(hydrated.provenance?.buoyancyMode, 'variable-density');
+    assert.equal(hydrated.provenance?.overcoatModel, 'external-crust');
+  } finally {
+    setLocale('zh-CN');
+    hooks.deregister();
+  }
+
+  const root = resolve(import.meta.dirname, '..');
+  const workbench = readFileSync(resolve(root, 'src/workbench.ts'), 'utf8');
+  const main = readFileSync(resolve(root, 'src/main.ts'), 'utf8');
+  const studies = readFileSync(resolve(root, 'src/ui/studies.ts'), 'utf8');
+  const reportWord = readFileSync(resolve(root, 'src/ui/report-word.ts'), 'utf8');
+  const css = readFileSync(resolve(root, 'src/ui/studies.css'), 'utf8');
+
+  assert.ok(workbench.includes('id="buoyancy-mode"'));
+  assert.ok(workbench.includes('id="axial-wall-profile-mode"'));
+  assert.ok(workbench.includes('id="axial-wall-profile-pts"'));
+  assert.ok(workbench.includes('id="overcoat-model"'));
+  assert.ok(workbench.includes('id="m10-physics-hint"'));
+  assert.ok(main.includes('parseBuoyancyMode('));
+  assert.ok(main.includes('parseAxialWallProfileMode('));
+  assert.ok(main.includes('parseOvercoatModel('));
+  assert.ok(main.includes('parseAxialWallProfilePtsText('));
+  assert.ok(main.includes("config.axialWallProfileMode !== 'tabulated' || ptsArea.disabled"));
+  assert.ok(main.includes('!wallTempModeActive[optKey] || inp.disabled'));
+  assert.ok(studies.includes('id="matrix-buoyancy-mode"'));
+  assert.ok(studies.includes('id="matrix-overcoat-model"'));
+  assert.ok(studies.includes('hasOvercoatCarbon'));
+  assert.ok(studies.includes('BENCHMARK_INTERP_M10_TRIAL'));
   assert.ok(reportWord.includes("element.matches('.cfg-row, .kpi')"));
   assert.ok(css.includes('overflow-x: auto; max-width: 100%'));
   assert.ok(css.includes('white-space: nowrap'));

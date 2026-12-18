@@ -10,6 +10,7 @@ import {
   PROCESS_RECIPES,
   STP_MOLAR_VOLUME_L,
   STP_P_KPA,
+  hasNonDefaultM10Options,
   initialDensityBoundsForMicrostructure,
   isExtendedTpKinetics,
   isKineticsModelCompatibleWithGas,
@@ -89,7 +90,10 @@ import { renderApp } from './workbench';
 import { generateEngineeringReportHtml } from './ui/report';
 import { StudiesPanel } from './ui/studies';
 import {
+  axialWallProfileModeOptions,
+  buoyancyModeOptions,
   carbonStatus,
+  formatAxialWallProfilePts,
   formatBoundaryWarnings,
   formatSolverWarnings,
   formatValidationAccuracy,
@@ -97,8 +101,13 @@ import {
   isSpeciesConvergenceFailed,
   kineticsModelOptions,
   microstructureModelOptions,
+  overcoatModelOptions,
+  parseAxialWallProfileMode,
+  parseAxialWallProfilePtsText,
+  parseBuoyancyMode,
   parseKineticsModel,
   parseMicrostructureModel,
+  parseOvercoatModel,
   parseSiteModel,
   parseSubstepConservationMode,
   parseTextureDensityModel,
@@ -436,6 +445,46 @@ function readConfig(mechanismYaml = storedConfig.mechanismYaml, sensorPoints = s
   if (texModelSel?.value) {
     config.textureDensityModel = parseTextureDensityModel(texModelSel.value);
   }
+  const buoyancySel = form.elements.namedItem('buoyancyMode') as HTMLSelectElement | null;
+  if (buoyancySel?.value) {
+    config.buoyancyMode = parseBuoyancyMode(buoyancySel.value);
+  }
+  const axialSel = form.elements.namedItem('axialWallProfileMode') as HTMLSelectElement | null;
+  if (axialSel?.value) {
+    config.axialWallProfileMode = parseAxialWallProfileMode(axialSel.value);
+  }
+  const overcoatSel = form.elements.namedItem('overcoatModel') as HTMLSelectElement | null;
+  if (overcoatSel?.value) {
+    config.overcoatModel = parseOvercoatModel(overcoatSel.value);
+  }
+  const wallTempModeActive = {
+    wallInletTempC: config.axialWallProfileMode === 'preheat-ramp' || config.axialWallProfileMode === 'trapezoid',
+    wallOutletTempC: config.axialWallProfileMode === 'trapezoid',
+  };
+  for (const optKey of ['wallInletTempC', 'wallOutletTempC'] as const) {
+    const inp = form.elements.namedItem(optKey) as HTMLInputElement | null;
+    if (!inp) continue;
+    if (!wallTempModeActive[optKey] || inp.disabled) {
+      config[optKey] = null;
+      continue;
+    }
+    const rawStr = inp.value.trim();
+    if (!rawStr) {
+      config[optKey] = null;
+    } else {
+      const val = inp.valueAsNumber;
+      if (!Number.isFinite(val)) throw new Error(t('main.fillAllNumbers'));
+      config[optKey] = Number(val.toPrecision(13));
+    }
+  }
+  const ptsArea = form.elements.namedItem('axialWallProfilePtsText') as HTMLTextAreaElement | null;
+  if (ptsArea) {
+    if (config.axialWallProfileMode !== 'tabulated' || ptsArea.disabled) {
+      config.axialWallProfilePts = [];
+    } else {
+      config.axialWallProfilePts = parseAxialWallProfilePtsText(ptsArea.value.trim());
+    }
+  }
   config.schedule = readSchedule(element('#process-segments'));
   if (isExtendedTpKinetics(storedConfig.kineticsModel) && !isExtendedTpKinetics(config.kineticsModel) && config.zoneTemperatures.length) {
     const [minTemp, maxTemp] = temperatureBoundsForKinetics(config.kineticsModel);
@@ -600,6 +649,10 @@ function setForm(config: Config): void {
           : String(value);
     }
   }
+  const ptsArea = form.elements.namedItem('axialWallProfilePtsText') as HTMLTextAreaElement | null;
+  if (ptsArea) {
+    ptsArea.value = formatAxialWallProfilePts(config.axialWallProfilePts);
+  }
   document.querySelectorAll<HTMLButtonElement>('[data-layout]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.layout === config.layout);
   });
@@ -685,6 +738,42 @@ function updateFieldAvailability(config: Config): void {
     wallSel.value = 'off';
   }
   setFieldEnabled(form, 'wallReactionMode', wallSupported);
+  const buoyancySel = form.elements.namedItem('buoyancyMode') as HTMLSelectElement | null;
+  if (!coupledFvm && buoyancySel && buoyancySel.value !== 'legacy') {
+    buoyancySel.value = 'legacy';
+  }
+  setFieldEnabled(form, 'buoyancyMode', coupledFvm);
+  const axialSel = form.elements.namedItem('axialWallProfileMode') as HTMLSelectElement | null;
+  if (!coupledFvm && axialSel && axialSel.value !== 'off') {
+    axialSel.value = 'off';
+  }
+  setFieldEnabled(form, 'axialWallProfileMode', coupledFvm);
+  const axialMode = coupledFvm ? config.axialWallProfileMode : 'off';
+  const showInletGasTemp = coupledFvm && (
+    axialMode !== 'off'
+    || config.thermalBoundaryMode === 'danckwerts-pid'
+    || Math.abs(config.inletGasTempC - 26.85) > 1e-6
+  );
+  const showPreheat = coupledFvm && (axialMode === 'preheat-ramp' || axialMode === 'trapezoid');
+  const showCooldown = coupledFvm && axialMode === 'trapezoid';
+  const showTabulated = coupledFvm && axialMode === 'tabulated';
+  setFieldEnabled(form, 'inletGasTempC', showInletGasTemp, true);
+  setFieldEnabled(form, 'inletPreheatLengthMm', showPreheat, true);
+  setFieldEnabled(form, 'outletCooldownLengthMm', showCooldown, true);
+  setFieldEnabled(form, 'wallInletTempC', showPreheat, true);
+  setFieldEnabled(form, 'wallOutletTempC', showCooldown, true);
+  const axialFieldsWrap = document.querySelector<HTMLElement>('#axial-wall-profile-fields');
+  if (axialFieldsWrap) axialFieldsWrap.hidden = !(showInletGasTemp || showPreheat || showCooldown);
+  const ptsWrap = document.querySelector<HTMLElement>('#axial-wall-profile-pts-wrap');
+  const ptsArea = document.querySelector<HTMLTextAreaElement>('#axial-wall-profile-pts');
+  if (ptsWrap) ptsWrap.hidden = !showTabulated;
+  if (ptsArea) ptsArea.disabled = !showTabulated;
+  const overcoatSupported = coupledFvmBuiltin && config.gas !== 'argon';
+  const overcoatSel = form.elements.namedItem('overcoatModel') as HTMLSelectElement | null;
+  if (!overcoatSupported && overcoatSel && overcoatSel.value !== 'off') {
+    overcoatSel.value = 'off';
+  }
+  setFieldEnabled(form, 'overcoatModel', overcoatSupported);
   const hasM3Kinetics = config.kineticsModel !== 'legacy';
   if (hasM3Kinetics) {
     const siteSel = form.elements.namedItem('hydrogenSiteSaturation') as HTMLSelectElement | null;
@@ -883,6 +972,7 @@ function updateLabels(config: Config): void {
     || config.wallReactionMode !== 'off'
     || config.thermalBoundaryMode !== 'legacy' || config.substepConservationMode !== 'legacy-frozen'
     || config.textureDensityModel !== 'legacy' || config.molarExpansionFlow
+    || hasNonDefaultM10Options(config)
     || [config.diffusivityAxial, config.diffusivityRadial, config.permeabilityRadial, config.permeabilityAxial].some(factor => factor !== 1);
   const inWindow = config.schedule.length === 0 && !customPhysics && config.gas === 'methane' && config.heatingMode === 'resistance'
     && config.temperature >= 1070 && config.temperature <= 1100 && config.pressure >= 20 && config.pressure <= 30
@@ -1704,6 +1794,54 @@ function onFormChanged(ev?: Event): void {
     if (wallSel && wallSel.value !== 'off' && (!coupledFvmBuiltin || nextGas === 'argon')) {
       wallSel.value = 'off';
     }
+    const buoyancySel = form.elements.namedItem('buoyancyMode') as HTMLSelectElement | null;
+    if (buoyancySel && buoyancySel.value !== 'legacy' && !coupledFvm) {
+      buoyancySel.value = 'legacy';
+    }
+    const axialSel = form.elements.namedItem('axialWallProfileMode') as HTMLSelectElement | null;
+    if (axialSel && axialSel.value !== 'off' && !coupledFvm) {
+      axialSel.value = 'off';
+    }
+    const inletGasTempEl = form.elements.namedItem('inletGasTempC') as HTMLInputElement | null;
+    if (inletGasTempEl && !coupledFvm) {
+      inletGasTempEl.value = String(DEFAULT.inletGasTempC);
+    }
+    const overcoatSel = form.elements.namedItem('overcoatModel') as HTMLSelectElement | null;
+    if (overcoatSel && overcoatSel.value !== 'off' && (!coupledFvmBuiltin || nextGas === 'argon')) {
+      overcoatSel.value = 'off';
+    }
+  }
+  if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'axialWallProfileMode') {
+    const form = element<HTMLFormElement>('#config-form');
+    const nextAxial = parseAxialWallProfileMode(ev.target.value);
+    const heightInput = form.elements.namedItem('height') as HTMLInputElement | null;
+    const heightMm = heightInput && Number.isFinite(heightInput.valueAsNumber) && heightInput.valueAsNumber > 0
+      ? heightInput.valueAsNumber
+      : storedConfig.height;
+    const preheatInput = form.elements.namedItem('inletPreheatLengthMm') as HTMLInputElement | null;
+    const cooldownInput = form.elements.namedItem('outletCooldownLengthMm') as HTMLInputElement | null;
+    if (nextAxial === 'preheat-ramp' && preheatInput && (!Number.isFinite(preheatInput.valueAsNumber) || preheatInput.valueAsNumber <= 0)) {
+      preheatInput.value = String(Math.round(Math.min(150, 0.2 * heightMm)));
+    } else if (nextAxial === 'trapezoid') {
+      const preVal = preheatInput?.valueAsNumber ?? 0;
+      const coolVal = cooldownInput?.valueAsNumber ?? 0;
+      if ((!Number.isFinite(preVal) || preVal <= 0) && (!Number.isFinite(coolVal) || coolVal <= 0)) {
+        const defaultLen = String(Math.round(Math.min(150, 0.2 * heightMm)));
+        if (preheatInput) preheatInput.value = defaultLen;
+        if (cooldownInput) cooldownInput.value = defaultLen;
+      }
+    } else if (nextAxial === 'tabulated') {
+      const ptsArea = form.elements.namedItem('axialWallProfilePtsText') as HTMLTextAreaElement | null;
+      if (ptsArea) {
+        ptsArea.disabled = false;
+        if (!ptsArea.value.trim()) {
+          const tempInput = form.elements.namedItem('temperature') as HTMLInputElement | null;
+          const setTemp = tempInput && Number.isFinite(tempInput.valueAsNumber) ? tempInput.valueAsNumber : storedConfig.temperature;
+          const loTemp = Math.max(20, Math.round(setTemp - 80));
+          ptsArea.value = `0, ${loTemp}\n${Math.round(heightMm / 2)}, ${Math.round(setTemp)}\n${Math.round(heightMm)}, ${loTemp}`;
+        }
+      }
+    }
   }
   if (ev?.target instanceof HTMLSelectElement && ev.target.name === 'microstructureModel') {
     const form = element<HTMLFormElement>('#config-form');
@@ -1752,10 +1890,12 @@ function onFormChanged(ev?: Event): void {
       if (siteSel && siteSel.value !== 'false') siteSel.value = 'false';
     }
   }
-  if ((ev?.target instanceof HTMLInputElement || ev?.target instanceof HTMLSelectElement) && ['kineticScale', 'surfaceActivationScale',
+  if ((ev?.target instanceof HTMLInputElement || ev?.target instanceof HTMLSelectElement || ev?.target instanceof HTMLTextAreaElement) && ['kineticScale', 'surfaceActivationScale',
     'hydrogenInhibitionScale', 'diffusivityAxial', 'poreDiameterLogStd', 'pyrocarbonDensity',
     'textureDensityCoupling', 'hydrogenSiteSaturation', 'microstructureModel', 'kineticsModel', 'fiberOrientation',
-    'thermalBoundaryMode', 'substepConservationMode', 'textureDensityModel', 'molarExpansionFlow', 'wallReactionMode'].includes(ev.target.name)) {
+    'thermalBoundaryMode', 'substepConservationMode', 'textureDensityModel', 'molarExpansionFlow', 'wallReactionMode',
+    'buoyancyMode', 'axialWallProfileMode', 'inletGasTempC', 'inletPreheatLengthMm', 'outletCooldownLengthMm',
+    'wallInletTempC', 'wallOutletTempC', 'axialWallProfilePtsText', 'overcoatModel'].includes(ev.target.name)) {
     const provenance = element<HTMLFormElement>('#config-form').elements.namedItem('kineticScaleSource') as HTMLInputElement | null;
     if (provenance) {
       provenance.value = 'manual';
@@ -2659,6 +2799,7 @@ element<HTMLInputElement>('#mechanism-file').addEventListener('change', async ev
       mechanismYaml: yaml,
       kineticsModel: 'legacy',
       wallReactionMode: 'off',
+      overcoatModel: 'off',
       temperature: Math.min(1300, Math.max(800, config.temperature)),
       pressure: Math.max(1, config.pressure),
       zoneTemperatures: config.zoneTemperatures.map(val => Math.min(1300, Math.max(800, val))),
@@ -3575,6 +3716,29 @@ function refreshLocaleUi(): void {
     texModelSel.innerHTML = textureDensityModelOptions(val);
     texModelSel.value = val;
   }
+  const buoyancySel = document.querySelector<HTMLSelectElement>('#buoyancy-mode');
+  if (buoyancySel) {
+    const val = parseBuoyancyMode(buoyancySel.value);
+    buoyancySel.innerHTML = buoyancyModeOptions(val);
+    buoyancySel.value = val;
+  }
+  const axialSel = document.querySelector<HTMLSelectElement>('#axial-wall-profile-mode');
+  if (axialSel) {
+    const val = parseAxialWallProfileMode(axialSel.value);
+    axialSel.innerHTML = axialWallProfileModeOptions(val);
+    axialSel.value = val;
+  }
+  const overcoatSel = document.querySelector<HTMLSelectElement>('#overcoat-model');
+  if (overcoatSel) {
+    const val = parseOvercoatModel(overcoatSel.value);
+    overcoatSel.innerHTML = overcoatModelOptions(val);
+    overcoatSel.value = val;
+  }
+  const autoPlaceholder = t('solver.wallTempAutoPlaceholder');
+  const wallInEl = document.querySelector<HTMLInputElement>('#wall-inlet-temp-c');
+  if (wallInEl) wallInEl.placeholder = autoPlaceholder;
+  const wallOutEl = document.querySelector<HTMLInputElement>('#wall-outlet-temp-c');
+  if (wallOutEl) wallOutEl.placeholder = autoPlaceholder;
   updateRunLocationLabels();
 
   // 3. Refresh process schedule (preserving open <details>), config editors, labels & subbars

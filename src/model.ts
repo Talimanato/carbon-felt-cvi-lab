@@ -44,6 +44,9 @@ export type KineticsModel =
   | 'm9-methane-creck-pah'
   | 'm9-propane-2tier-pah';
 export type WallReactionMode = 'off' | 'graphite-wall';
+export type BuoyancyMode = 'legacy' | 'off' | 'boussinesq' | 'variable-density';
+export type AxialWallProfileMode = 'off' | 'preheat-ramp' | 'trapezoid' | 'tabulated';
+export type OvercoatModel = 'off' | 'external-crust';
 
 export const METHANE_KINETICS_MODELS: ReadonlySet<KineticsModel> = new Set([
   'm3-lh-saturated',
@@ -94,6 +97,30 @@ export function pressureBoundsForKinetics(model?: KineticsModel): [number, numbe
 
 export function initialDensityBoundsForMicrostructure(model?: MicrostructureModel): [number, number] {
   return model === 'm8-laminate-crack' ? [0.1, 1.85] : [0.1, 0.6];
+}
+
+export function hasNonDefaultM10Buoyancy(config: Partial<Pick<Config, 'buoyancyMode'>>): boolean {
+  return (config.buoyancyMode ?? 'legacy') !== 'legacy';
+}
+
+export function hasNonDefaultM10AxialProfile(
+  config: Partial<Pick<Config, 'axialWallProfileMode' | 'inletGasTempC'>>,
+): boolean {
+  return (config.axialWallProfileMode ?? 'off') !== 'off'
+    || (config.inletGasTempC != null && Number.isFinite(config.inletGasTempC)
+      && Math.abs(config.inletGasTempC - 26.85) > 1e-6);
+}
+
+export function hasNonDefaultM10Overcoat(config: Partial<Pick<Config, 'overcoatModel'>>): boolean {
+  return (config.overcoatModel ?? 'off') !== 'off';
+}
+
+export function hasNonDefaultM10Options(
+  config: Partial<Pick<Config, 'buoyancyMode' | 'axialWallProfileMode' | 'inletGasTempC' | 'overcoatModel'>>,
+): boolean {
+  return hasNonDefaultM10Buoyancy(config)
+    || hasNonDefaultM10AxialProfile(config)
+    || hasNonDefaultM10Overcoat(config);
 }
 export type ThermalBoundaryMode = 'legacy' | 'danckwerts-pid';
 export type SubstepConservationMode = 'legacy-frozen' | 'reconcile-outlet' | 'pfr-damped';
@@ -346,6 +373,15 @@ export interface Config {
   substepConservationMode: SubstepConservationMode;
   textureDensityModel: TextureDensityModel;
   molarExpansionFlow: boolean;
+  buoyancyMode: BuoyancyMode;
+  axialWallProfileMode: AxialWallProfileMode;
+  inletGasTempC: number;
+  inletPreheatLengthMm: number;
+  outletCooldownLengthMm: number;
+  wallInletTempC?: number | null;
+  wallOutletTempC?: number | null;
+  axialWallProfilePts: [number, number][];
+  overcoatModel: OvercoatModel;
   adaptiveTimeStepping: boolean;
   macroSteps: number;
   gridResolution: GridResolution;
@@ -354,6 +390,8 @@ export interface Config {
   speciesMaxIterations: number;
   speciesRelaxation: number;
 }
+
+export type SimulationConfig = Config;
 
 export interface Cell {
   layer: number;
@@ -403,6 +441,9 @@ export interface Frame {
   suppliedCarbon: number;
   layerStats?: LayerStats[];
   diagnostics?: FrameDiagnostics;
+  overcoatMeanUm?: number;
+  overcoatMaxUm?: number;
+  overcoatMassG?: number;
 }
 
 export interface FlowField {
@@ -492,6 +533,46 @@ export interface DualScaleDiagnostics {
   initialPartition?: Record<string, number>;
 }
 
+export interface BuoyancyDiagnostics {
+  mode: BuoyancyMode | string;
+  grashofNumber: number;
+  reynoldsNumber: number;
+  richardsonNumber: number;
+  rayleighNumber: number;
+  pecletNumber: number;
+  stokesBuoyancyNumber: number;
+  maxBuoyancyVelocityMs: number;
+  recirculationFractionPct: number;
+  thermalStratificationC: number;
+  densityContrastRatio: number;
+  outerCouplingIterations: number;
+  converged: boolean;
+}
+
+export interface AxialWallProfileDiagnostics {
+  mode: AxialWallProfileMode | string;
+  inletGasTempC: number;
+  wallTempMinC: number;
+  wallTempMaxC: number;
+  inletPreheatLengthMm: number;
+  outletCooldownLengthMm: number;
+}
+
+export interface OvercoatDiagnostics {
+  model: OvercoatModel | string;
+  overcoatDepositionPct: number;
+  overcoatMassG: number;
+  overcoatRemovedG: number;
+  meanThicknessUm: number;
+  maxThicknessUm: number;
+  bottomThicknessUm: number;
+  topThicknessUm: number;
+  sideThicknessUm: number;
+  sealedExternalAreaFractionPct: number;
+  externalAreaCm2: number;
+  inventoryDefectG: number;
+}
+
 export interface NumericalAudit {
   carbonLimitPct?: number;
   carbonImbalancePct: number | null;
@@ -524,6 +605,16 @@ export interface NumericalAudit {
   outletCh4MolPct?: number;
   ch4CarbonFluxMolS?: number;
   maxHydrogenImbalancePct?: number | null;
+  overcoatDepositionPct?: number;
+  overcoatMassG?: number;
+  overcoatRemovedG?: number;
+  meanOvercoatThicknessUm?: number;
+  maxOvercoatThicknessUm?: number;
+  bottomOvercoatThicknessUm?: number;
+  topOvercoatThicknessUm?: number;
+  sideOvercoatThicknessUm?: number;
+  sealedExternalAreaFractionPct?: number;
+  overcoatInventoryDefectG?: number;
 }
 
 export interface CarbonBalance {
@@ -556,6 +647,10 @@ export interface CarbonBalance {
   outletCh4MolPct?: number;
   ch4CarbonFluxMolS?: number;
   hydrogenImbalancePct?: number | null;
+  overcoatG?: number;
+  overcoatRateGps?: number;
+  overcoatDepositionPct?: number;
+  overcoatRemovedG?: number;
 }
 
 export interface SimulationDiagnostics {
@@ -597,6 +692,13 @@ export interface SimulationDiagnostics {
   }>;
   carbonBalance?: CarbonBalance[];
   dualScale?: DualScaleDiagnostics;
+  buoyancy?: BuoyancyDiagnostics | null;
+  axialWallProfile?: AxialWallProfileDiagnostics | null;
+  overcoat?: OvercoatDiagnostics | null;
+  overcoatDepositionPct?: number;
+  overcoatMassG?: number;
+  meanOvercoatThicknessUm?: number;
+  maxOvercoatThicknessUm?: number;
   sootCarbonLossPct?: number;
   sootYieldPct?: number;
   sootFluxMolS?: number;
@@ -802,6 +904,9 @@ export interface Simulation {
     substepConservationMode?: SubstepConservationMode;
     textureDensityModel?: TextureDensityModel;
     molarExpansionFlow?: boolean;
+    buoyancyMode?: BuoyancyMode;
+    axialWallProfileMode?: AxialWallProfileMode;
+    overcoatModel?: OvercoatModel;
     kineticsProvenance?: Record<string, unknown>;
     microstructureProvenance?: Record<string, unknown>;
   };
@@ -886,6 +991,7 @@ export interface BlindPresetMetadata {
   microstructureModel: MicrostructureModel;
   kineticsModel: KineticsModel;
   wallReactionMode?: WallReactionMode;
+  overcoatModel?: OvercoatModel;
   supportedGases?: BlindPrecursorGas[];
 }
 
@@ -998,6 +1104,7 @@ export interface BlindPresetRunRow {
   microstructureModel?: string;
   kineticsModel?: string;
   wallReactionMode?: string;
+  overcoatModel?: string;
   skipped?: boolean;
   skipCode?: string;
   skipReason?: string;
@@ -1043,6 +1150,16 @@ export interface BlindPresetRunRow {
   maxOutletLightPahPpm?: number | null;
   maxOutletPahPpm?: number | null;
   maxHydrogenImbalancePct?: number | null;
+  cvi3OuterCombinedUmH?: number | null;
+  cvi3OvercoatMeanUm?: number | null;
+  cvi3OuterCombinedOverInner?: number | null;
+  outerCombinedUmH?: number | null;
+  overcoatMeanUm?: number | null;
+  sealedExternalAreaFractionPct?: number | null;
+  bottomOvercoatUm?: number | null;
+  topOvercoatUm?: number | null;
+  table4BottomSpearmanR?: number | null;
+  felt1400OvercoatUm?: number | null;
   [key: string]: unknown;
 }
 
@@ -1122,6 +1239,10 @@ export const DEFAULT: Config & { flow: number; inletControlMode: 'flow'; inletVe
   microstructureModel: 'legacy', kineticsModel: 'legacy', wallReactionMode: 'off',
   thermalBoundaryMode: 'legacy', substepConservationMode: 'legacy-frozen',
   textureDensityModel: 'legacy', molarExpansionFlow: false,
+  buoyancyMode: 'legacy', axialWallProfileMode: 'off',
+  inletGasTempC: 26.85, inletPreheatLengthMm: 0, outletCooldownLengthMm: 0,
+  wallInletTempC: null, wallOutletTempC: null, axialWallProfilePts: [],
+  overcoatModel: 'off',
   couplingMode: 'coupled', macroSteps: 8, gridResolution: 'standard',
   speciesConvergenceMode: 'fixed', speciesRtol: 1e-3, speciesMaxIterations: 40, speciesRelaxation: 1,
   permeabilityRadial: 1, permeabilityAxial: 1, diffusivityRadial: 1, diffusivityAxial: 1, poreDiameterLogStd: 0,
@@ -1253,6 +1374,7 @@ const ranges: Partial<Record<keyof Config, [number, number]>> = {
   surfaceActivationScale: [0.5, 1.5], hydrogenInhibitionScale: [0.1, 10],
   openfoamParallelProcs: [1, 64], openfoamMeshTargetCells: [10000, 5000000], forchheimerBeta: [0, 10000],
   wallInsulationU: [0.5, 80],
+  inletGasTempC: [20, 1450], inletPreheatLengthMm: [0, 1600], outletCooldownLengthMm: [0, 1600],
   permeabilityRadial: [0.05, 10], permeabilityAxial: [0.05, 10],
   diffusivityRadial: [0.05, 3], diffusivityAxial: [0.05, 3], poreDiameterLogStd: [0, 1.5],
   inletX: [-700, 700], inletY: [-1000, 1000], inletZ: [-700, 700],
@@ -1327,7 +1449,10 @@ export function validateConfig(value: unknown): Config {
     || !['off', 'graphite-wall'].includes(config.wallReactionMode)
     || !['legacy', 'danckwerts-pid'].includes(config.thermalBoundaryMode)
     || !['legacy-frozen', 'reconcile-outlet', 'pfr-damped'].includes(config.substepConservationMode)
-    || !['legacy', 'zhang2002-h2-ch4'].includes(config.textureDensityModel)) {
+    || !['legacy', 'zhang2002-h2-ch4'].includes(config.textureDensityModel)
+    || !['legacy', 'off', 'boussinesq', 'variable-density'].includes(config.buoyancyMode)
+    || !['off', 'preheat-ramp', 'trapezoid', 'tabulated'].includes(config.axialWallProfileMode)
+    || !['off', 'external-crust'].includes(config.overcoatModel)) {
     throw new Error(t('validate.unsupportedOption'));
   }
   if (typeof config.molarExpansionFlow !== 'boolean') {
@@ -1395,6 +1520,38 @@ export function validateConfig(value: unknown): Config {
     && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled' || Boolean(config.mechanismYaml))) {
     throw new Error(t('validate.m4MolarExpansionEngine'));
   }
+  if (config.buoyancyMode !== 'legacy'
+    && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled')) {
+    throw new Error(t('validate.m10BuoyancyEngine'));
+  }
+  if (config.overcoatModel !== 'off'
+    && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled'
+      || Boolean(config.mechanismYaml) || config.gas === 'argon')) {
+    throw new Error(t('validate.m10OvercoatEngine'));
+  }
+  if (config.wallInletTempC === undefined) config.wallInletTempC = null;
+  if (config.wallOutletTempC === undefined) config.wallOutletTempC = null;
+  if (config.wallInletTempC !== null
+    && (typeof config.wallInletTempC !== 'number' || !Number.isFinite(config.wallInletTempC)
+      || config.wallInletTempC < 20 || config.wallInletTempC > 1450)) {
+    throw new Error(t('validate.paramRange', { key: 'wallInletTempC', lo: 20, hi: 1450 }));
+  }
+  if (config.wallOutletTempC !== null
+    && (typeof config.wallOutletTempC !== 'number' || !Number.isFinite(config.wallOutletTempC)
+      || config.wallOutletTempC < 20 || config.wallOutletTempC > 1450)) {
+    throw new Error(t('validate.paramRange', { key: 'wallOutletTempC', lo: 20, hi: 1450 }));
+  }
+  if (!Array.isArray(config.axialWallProfilePts) || config.axialWallProfilePts.length > 64) {
+    throw new Error(t('validate.m10Tabulated'));
+  }
+  config.axialWallProfilePts = config.axialWallProfilePts.map(pt => {
+    if (!Array.isArray(pt) || pt.length !== 2
+      || typeof pt[0] !== 'number' || typeof pt[1] !== 'number'
+      || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+      throw new Error(t('validate.m10Tabulated'));
+    }
+    return [pt[0], pt[1]] as [number, number];
+  });
   if (config.couplingMode === 'two-scale' && (!['stack', 'single'].includes(config.layout) || config.schedule.length || config.feltMesh.length)) {
     throw new Error(t('validate.twoScaleRestrictions'));
   }
@@ -1415,6 +1572,31 @@ export function validateConfig(value: unknown): Config {
     const number = config[key as keyof Config];
     if (typeof number !== 'number' || !Number.isFinite(number) || number < bounds[0] || number > bounds[1]) {
       throw new Error(t('validate.paramRange', { key, lo: bounds[0], hi: bounds[1] }));
+    }
+  }
+  if (hasNonDefaultM10AxialProfile(config)
+    && (config.solverEngine !== 'python-fvm' || config.couplingMode !== 'coupled')) {
+    throw new Error(t('validate.m10AxialWallEngine'));
+  }
+  if (config.axialWallProfileMode === 'preheat-ramp') {
+    if (!(config.inletPreheatLengthMm > 0 && config.inletPreheatLengthMm <= 0.8 * config.height)) {
+      throw new Error(t('validate.m10PreheatRamp'));
+    }
+  } else if (config.axialWallProfileMode === 'trapezoid') {
+    const hasLeg = config.inletPreheatLengthMm > 0 || config.outletCooldownLengthMm > 0;
+    if (!hasLeg || config.inletPreheatLengthMm + config.outletCooldownLengthMm > 0.9 * config.height) {
+      throw new Error(t('validate.m10Trapezoid'));
+    }
+  } else if (config.axialWallProfileMode === 'tabulated') {
+    if (config.axialWallProfilePts.length < 2) {
+      throw new Error(t('validate.m10Tabulated'));
+    }
+    let prevY = -Infinity;
+    for (const [yMm, tempC] of config.axialWallProfilePts) {
+      if (yMm < 0 || yMm > config.height || yMm <= prevY || tempC < 20 || tempC > 1450) {
+        throw new Error(t('validate.m10Tabulated'));
+      }
+      prevY = yMm;
     }
   }
   if (![config.layers, config.rings, config.rows, config.columns, config.macroSteps, config.openfoamParallelProcs, config.openfoamMeshTargetCells].every(Number.isInteger)) {
@@ -1510,7 +1692,8 @@ export function validateConfig(value: unknown): Config {
     || config.thermalBoundaryMode !== 'legacy'
     || config.substepConservationMode !== 'legacy-frozen'
     || config.textureDensityModel !== 'legacy'
-    || config.molarExpansionFlow) && fitted) {
+    || config.molarExpansionFlow
+    || hasNonDefaultM10Options(config)) && fitted) {
     config.kineticScaleSource = 'manual';
   }
   if (!config.feltMesh.length && loadingHeight(config) * 100 > config.height * 82) {

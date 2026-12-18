@@ -8,8 +8,12 @@ import {
 } from './model';
 import { element, escapeHtml, icon } from './ui/dom';
 import {
+  axialWallProfileModeOptions,
+  buoyancyModeOptions,
+  formatAxialWallProfilePts,
   kineticsModelOptions,
   microstructureModelOptions,
+  overcoatModelOptions,
   siteModelOptions,
   substepConservationModeOptions,
   textureDensityModelOptions,
@@ -435,6 +439,27 @@ function solverControls(config: Config): string {
       <label class="checkbox-inline"><input id="molar-expansion-flow" type="checkbox" name="molarExpansionFlow" ${config.molarExpansionFlow ? 'checked' : ''} /> <span data-i18n="solver.molarExpansionLabel">${escapeHtml(t('solver.molarExpansionLabel'))}</span></label>
     </div>
     <p class="field-hint" id="m4-physics-hint" data-i18n="solver.m4Hint">${escapeHtml(t('solver.m4Hint'))}</p>
+    <label class="field"><span data-i18n="solver.buoyancyModeLabel">${escapeHtml(t('solver.buoyancyModeLabel'))}</span>
+      <select id="buoyancy-mode" name="buoyancyMode">${buoyancyModeOptions(config.buoyancyMode)}</select>
+    </label>
+    <label class="field"><span data-i18n="solver.axialWallProfileLabel">${escapeHtml(t('solver.axialWallProfileLabel'))}</span>
+      <select id="axial-wall-profile-mode" name="axialWallProfileMode">${axialWallProfileModeOptions(config.axialWallProfileMode)}</select>
+    </label>
+    <div class="field-grid" id="axial-wall-profile-fields"${config.axialWallProfileMode === 'off' && config.thermalBoundaryMode === 'legacy' && Math.abs(config.inletGasTempC - 26.85) <= 1e-6 ? ' hidden' : ''}>
+      ${numeric(config, 'solver.inletGasTempLabel', 'inletGasTempC', '°C', 20, 1450, 'any')}
+      ${numeric(config, 'solver.inletPreheatLengthLabel', 'inletPreheatLengthMm', 'mm', 0, 1600, 'any')}
+      ${numeric(config, 'solver.outletCooldownLengthLabel', 'outletCooldownLengthMm', 'mm', 0, 1600, 'any')}
+      <label class="field"><span><span data-i18n="solver.wallInletTempLabel">${escapeHtml(t('solver.wallInletTempLabel'))}</span><small>°C</small></span><input id="wall-inlet-temp-c" name="wallInletTempC" type="number" min="20" max="1450" step="any" placeholder="${escapeHtml(t('solver.wallTempAutoPlaceholder'))}" value="${config.wallInletTempC == null ? '' : String(config.wallInletTempC)}" /></label>
+      <label class="field"><span><span data-i18n="solver.wallOutletTempLabel">${escapeHtml(t('solver.wallOutletTempLabel'))}</span><small>°C</small></span><input id="wall-outlet-temp-c" name="wallOutletTempC" type="number" min="20" max="1450" step="any" placeholder="${escapeHtml(t('solver.wallTempAutoPlaceholder'))}" value="${config.wallOutletTempC == null ? '' : String(config.wallOutletTempC)}" /></label>
+    </div>
+    <label class="field" id="axial-wall-profile-pts-wrap"${config.axialWallProfileMode === 'tabulated' ? '' : ' hidden'}>
+      <span data-i18n="solver.axialWallProfilePtsLabel">${escapeHtml(t('solver.axialWallProfilePtsLabel'))}</span>
+      <textarea id="axial-wall-profile-pts" name="axialWallProfilePtsText" rows="4" placeholder="0, 1233&#10;150, 1300&#10;300, 1257">${escapeHtml(formatAxialWallProfilePts(config.axialWallProfilePts))}</textarea>
+    </label>
+    <label class="field"><span data-i18n="solver.overcoatModelLabel">${escapeHtml(t('solver.overcoatModelLabel'))}</span>
+      <select id="overcoat-model" name="overcoatModel">${overcoatModelOptions(config.overcoatModel)}</select>
+    </label>
+    <p class="field-hint" id="m10-physics-hint" data-i18n="solver.m10Hint">${escapeHtml(t('solver.m10Hint'))}</p>
     <label class="field"><span data-i18n="solver.ethyleneSurfaceLabel">${escapeHtml(t('solver.ethyleneSurfaceLabel'))}</span>
       <select name="hydrogenSiteSaturation">${siteModelOptions(config.hydrogenSiteSaturation)}</select>
     </label>
