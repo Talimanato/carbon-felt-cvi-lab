@@ -346,3 +346,101 @@ def test_local_job_registry_persists_cancelled_state_and_force_snapshot(
         release2.set()
     finally:
         runtime2.shutdown()
+
+
+def test_vercel_queue_worker_dynamically_binds_incoming_consumer_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Queue worker must bind incoming ce-vqsconsumergroup via SanitizedName without double-escaping."""
+    import json as _json
+    import sys
+    import types
+    from backend.cvi_sim import queue_jobs
+
+    registered: dict[tuple[str, str], object] = {}
+
+    class _FakeSanitizedName(str):
+        pass
+
+    class _FakeSub:
+        def __init__(self, topic: str, cg: str, func: object) -> None:
+            self.topic = topic
+            self.consumer_group = _FakeSanitizedName(cg)
+            self.func = func
+
+    def _fake_subscribe(*, topic: str, consumer_group: object = None, retry_after: int | None = None):
+        def _dec(fn):
+            cg = str(consumer_group) if isinstance(consumer_group, _FakeSanitizedName) else (
+                f"mangled_{consumer_group}" if consumer_group is not None else "mangled_default_qualname"
+            )
+            registered[(topic, cg)] = fn
+            return fn
+        return _dec
+
+    def _fake_get_subscriptions():
+        return tuple(_FakeSub(t, cg, fn) for (t, cg), fn in registered.items())
+
+    dispatched_regions: list[str | None] = []
+    dispatched_jobs: list[str] = []
+
+    class _FakeQueueClient:
+        def __init__(self, *, region: str | None = None) -> None:
+            self.region = region
+            dispatched_regions.append(region)
+
+        async def accept_and_handle(self, raw_body: bytes, headers: dict[str, str], *, lease_duration: int | None = None):
+            lower = {k.lower(): v for k, v in headers.items()}
+            key = (lower["ce-vqsqueuename"], lower["ce-vqsconsumergroup"])
+            fn = registered.get(key)
+            if fn is None:
+                raise RuntimeError(f"UnhandledMessageError: {key}")
+            payload = _json.loads(raw_body.decode("utf-8"))
+            await fn(payload)
+
+    fake_vercel = types.ModuleType("vercel")
+    fake_vq = types.ModuleType("vercel.queue")
+    fake_vq.SanitizedName = _FakeSanitizedName  # type: ignore[attr-defined]
+    fake_vq.subscribe = _fake_subscribe  # type: ignore[attr-defined]
+    fake_vq.get_subscriptions = _fake_get_subscriptions  # type: ignore[attr-defined]
+    fake_vq.QueueClient = _FakeQueueClient  # type: ignore[attr-defined]
+    fake_vercel.queue = fake_vq  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "vercel", fake_vercel)
+    monkeypatch.setitem(sys.modules, "vercel.queue", fake_vq)
+    monkeypatch.setattr(queue_jobs, "_CONSUMER_HANDLERS", {})
+    monkeypatch.setattr(
+        queue_jobs,
+        "execute_durable_job_sync",
+        lambda jid, _rt: dispatched_jobs.append(jid) or {"status": "complete"},
+    )
+
+    import api.queue_worker as queue_worker
+
+    client = TestClient(queue_worker.app)
+    for idx, cg in enumerate(("default", "api-queue_worker", "api_Squeue__worker_Dpy"), 1):
+        resp = client.post(
+            "/api/queue_worker",
+            content=f'{{"jobId":"job-{idx}","kind":"simulate"}}'.encode("utf-8"),
+            headers={
+                "content-type": "application/json",
+                "ce-type": "com.vercel.queue.v2beta",
+                "ce-vqsqueuename": "cvi-jobs",
+                "ce-vqsconsumergroup": cg,
+                "ce-vqsmessageid": f"m-{idx}",
+                "ce-vqsregion": "iad1",
+            },
+        )
+        assert resp.status_code == 204
+    assert dispatched_jobs == ["job-1", "job-2", "job-3"]
+    assert dispatched_regions == ["iad1", "iad1", "iad1"]
+    assert ("cvi-jobs", "api_Squeue__worker_Dpy") in registered
+
+    # Unexpected topic must be rejected cleanly with 403
+    bad_topic = client.post(
+        "/api/queue_worker",
+        content=b'{"jobId":"bad"}',
+        headers={
+            "ce-type": "com.vercel.queue.v2beta",
+            "ce-vqsqueuename": "wrong-topic",
+            "ce-vqsconsumergroup": "default",
+        },
+    )
+    assert bad_topic.status_code == 403

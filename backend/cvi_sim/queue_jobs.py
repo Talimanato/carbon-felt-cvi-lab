@@ -254,16 +254,61 @@ def execute_durable_job_sync(job_id: str, runtime: SimulationRuntime) -> dict[st
         runtime.mark_active(-1)
 
 
+_CONSUMER_LOCK = threading.Lock()
+_CONSUMER_HANDLERS: dict[str, Any] = {}
+
+
+async def _handle_cvi_queue_payload(payload: dict[str, Any]) -> None:
+    from ..app import get_runtime
+    job_id = str(payload.get("jobId") or "").strip()
+    if not job_id:
+        return
+    await asyncio.to_thread(execute_durable_job_sync, job_id, get_runtime())
+
+
+def ensure_queue_consumer_registered(consumer_group: str) -> None:
+    """Register a @subscribe handler for the exact incoming Vercel Queue v2beta consumer group.
+
+    In `vercel.json`, `queue/v2beta` triggers do not specify a Python function path as the
+    consumer group, whereas `@subscribe(topic="cvi-jobs")` without `consumer_group` defaults
+    to the mangled module.qualname (`backend_Dcvi__sim_...`). Registering with `SanitizedName`
+    avoids double-escaping underscores and matches the exact `ce-vqsconsumergroup` header.
+    """
+    cg = (consumer_group or "").strip()
+    if not cg:
+        return
+    from vercel.queue import (  # type: ignore[import-not-found]
+        SanitizedName,
+        get_subscriptions,
+        subscribe as _vq_subscribe,
+    )
+
+    safe_cg = SanitizedName(cg)
+    cg_key = str(safe_cg)
+    with _CONSUMER_LOCK:
+        if cg_key in _CONSUMER_HANDLERS:
+            return
+        for existing in get_subscriptions():
+            if existing.topic == CVI_QUEUE_TOPIC and str(existing.consumer_group) == cg_key:
+                _CONSUMER_HANDLERS[cg_key] = existing.func
+                return
+
+        @_vq_subscribe(topic=CVI_QUEUE_TOPIC, consumer_group=safe_cg, retry_after=30)
+        async def _bound_cvi_queue_handler(payload: dict[str, Any]) -> None:
+            await _handle_cvi_queue_payload(payload)
+
+        # Retain a strong reference because vercel-queue stores subscribers via weakref.
+        _CONSUMER_HANDLERS[cg_key] = _bound_cvi_queue_handler
+
+
 # Register Vercel Queue subscriber when vercel-queue is installed
 try:
     from vercel.queue import subscribe as _vq_subscribe  # type: ignore[import-not-found]
 
     @_vq_subscribe(topic=CVI_QUEUE_TOPIC, retry_after=30)
     async def handle_cvi_queue_message(payload: dict[str, Any]) -> None:
-        from ..app import get_runtime
-        job_id = str(payload.get("jobId") or "").strip()
-        if not job_id:
-            return
-        await asyncio.to_thread(execute_durable_job_sync, job_id, get_runtime())
+        await _handle_cvi_queue_payload(payload)
+
+    ensure_queue_consumer_registered("default")
 except ImportError:
     handle_cvi_queue_message = None  # type: ignore[assignment]
