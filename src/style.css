@@ -86,7 +86,7 @@ code { color: var(--accent); }
   background: var(--surface);
 }
 .brand, .top-actions, .panel-heading, .panel-actions, .viewer-actions, .view-tabs { display: flex; align-items: center; }
-.brand { gap: 10px; flex: none; white-space: nowrap; }
+.brand { gap: 10px; flex: 0 1 auto; min-width: 0; max-width: 100%; white-space: nowrap; }
 .brand strong { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; white-space: nowrap; }
 .brand-title { padding-left: 10px; border-left: 1px solid var(--edge); color: var(--muted-strong); font-size: 13px; }
 .brand-mark {
@@ -928,6 +928,10 @@ td small, .layer-index { font-size: 8px; color: var(--muted); margin-left: 3px; 
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 10px;
@@ -936,7 +940,7 @@ td small, .layer-index { font-size: 8px; color: var(--muted); margin-left: 3px; 
   background: var(--surface-soft);
   border: 1px solid var(--edge);
 }
-.engine-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.engine-badge::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
 .engine-badge.online { color: #047857; border-color: rgba(4, 120, 87, .35); background: #ecfdf5; }
 .engine-badge.online::before { background: #10b981; box-shadow: 0 0 6px rgba(16, 185, 129, .55); }
 .engine-badge.offline { color: #b45309; border-color: rgba(180, 83, 9, .35); background: #fffbeb; }
@@ -1052,9 +1056,9 @@ dialog::backdrop { background: rgba(15, 23, 42, .38); backdrop-filter: blur(4px)
   .topbar { padding: 7px 8px; gap: 4px; }
   .brand { gap: 6px; }
   .brand strong { font-size: 14px; }
-  .top-actions { flex-wrap: wrap; gap: 4px; }
+  .top-actions { flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%; }
   .top-actions .button { padding-inline: 8px; }
-  .top-actions:has(.auth-slot:not(:empty)) { flex: 1 0 auto; justify-content: space-between; }
+  .top-actions:has(.auth-slot:not(:empty)) { flex: 1 1 100%; justify-content: flex-start; }
   .field-grid { grid-template-columns: minmax(0, 1fr); }
   #config-panel-process .config-tab-body > .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sidebar-panel { width: calc(100% - 16px); }
