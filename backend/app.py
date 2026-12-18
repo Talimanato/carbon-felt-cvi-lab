@@ -225,6 +225,10 @@ def _request_id(request: Request) -> str:
 
 
 def _request_locale(request: Request, explicit_locale: Optional[str] = None) -> Locale:
+    if explicit_locale is not None:
+        request.state.explicit_locale = explicit_locale
+    else:
+        explicit_locale = getattr(request.state, "explicit_locale", None)
     locale = resolve_request_locale(request, explicit_locale)
     request.state.locale = locale
     return locale
@@ -639,8 +643,8 @@ def cancel_job(request: Request, job_id: str, force: bool = False) -> JSONRespon
 
 @app.post("/api/simulate")
 async def simulate_endpoint(request: Request, req: SimulationRequest) -> JSONResponse:
-    _require_compute_access(request)
     locale = _request_locale(request, req.locale)
+    _require_compute_access(request)
     rt = get_runtime()
     _, cached = rt.check_cache(req.config, req.arrangement)
     if cached is not None:
@@ -679,8 +683,8 @@ async def simulate_endpoint(request: Request, req: SimulationRequest) -> JSONRes
 
 @app.post("/api/simulate/stream")
 async def simulate_stream_endpoint(request: Request, req: SimulationRequest) -> StreamingResponse:
-    _require_compute_access(request)
     locale = _request_locale(request, req.locale)
+    _require_compute_access(request)
     rt = get_runtime()
     _, cached = rt.check_cache(req.config, req.arrangement)
     if cached is not None:
@@ -804,8 +808,8 @@ def blind_validation_catalog(request: Request) -> dict[str, Any]:
 
 @app.post("/api/validation/blind", summary="Run frozen-parameter blind validation against independent literature datasets")
 async def blind_validation_run_endpoint(request: Request, req: BlindValidationRequest) -> dict[str, Any]:
-    _require_compute_access(request)
     locale = _request_locale(request, req.locale)
+    _require_compute_access(request)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端验证队列已满，请稍后重试")
@@ -846,8 +850,8 @@ async def blind_validation_run_endpoint(request: Request, req: BlindValidationRe
 
 @app.post("/api/validation/run")
 async def validation_run_endpoint(request: Request, req: BenchmarkRunRequest) -> dict[str, Any]:
-    _require_compute_access(request)
     locale = _request_locale(request, req.locale)
+    _require_compute_access(request)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端验证队列已满，请稍后重试")
@@ -872,8 +876,8 @@ async def validation_run_endpoint(request: Request, req: BenchmarkRunRequest) ->
 
 @app.post("/api/calibrate")
 async def calibrate_endpoint(request: Request, req: CalibrationRequest) -> dict[str, Any]:
-    _require_compute_access(request)
     locale = _request_locale(request, req.locale)
+    _require_compute_access(request)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端标定队列已满，请稍后重试")
@@ -904,8 +908,8 @@ async def calibrate_endpoint(request: Request, req: CalibrationRequest) -> dict[
 
 @app.post("/api/sweep")
 async def sweep_endpoint(request: Request, req: SweepRequest) -> dict[str, Any]:
-    _require_compute_access(request)
     locale = _request_locale(request, req.locale)
+    _require_compute_access(request)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端仿真队列已满，请稍后重试")
@@ -944,8 +948,8 @@ async def sweep_endpoint(request: Request, req: SweepRequest) -> dict[str, Any]:
 
 @app.post("/api/sweep/stream")
 async def sweep_stream_endpoint(request: Request, req: SweepRequest) -> StreamingResponse:
-    _require_compute_access(request)
     locale = _request_locale(request, req.locale)
+    _require_compute_access(request)
     rt = get_runtime()
     if not rt.try_acquire_slot():
         raise HTTPException(status_code=429, detail="后端仿真队列已满，请稍后重试")

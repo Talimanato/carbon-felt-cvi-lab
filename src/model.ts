@@ -1069,6 +1069,7 @@ export interface BlindValidationRunRequest {
   datasetIds: string[];
   modelPresets: string[];
   grid: 'fast' | 'standard';
+  locale?: string;
 }
 
 export interface BlindDisplayMetric {

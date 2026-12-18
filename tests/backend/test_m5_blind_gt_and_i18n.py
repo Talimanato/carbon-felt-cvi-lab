@@ -776,3 +776,34 @@ def test_m5_cvi71_bit_exact_invariance(monkeypatch):
     assert m["worstEndpointPct"]["value"] == pytest.approx(20.357892389333664, rel=0.0, abs=1e-12)
     assert m["worstRadialRMSE"]["value"] == pytest.approx(0.28519722461625696, rel=0.0, abs=1e-12)
     assert m["worstCarbonPct"]["value"] == pytest.approx(0.5467530084451834, rel=0.0, abs=1e-12)
+
+
+def test_blind_validation_401_localized_by_accept_language_and_body_locale(monkeypatch):
+    """Ensure /api/validation/blind 401 auth errors localize to zh-CN and en cleanly."""
+    monkeypatch.setenv("CVI_REQUIRE_AUTH", "1")
+    client = TestClient(app)
+    payload = {
+        "datasetIds": ["burgio2014-enea-pilot-methane"],
+        "modelPresets": ["m10-methane-creck-pah-wall-overcoat"],
+        "grid": "fast",
+    }
+
+    r_zh = client.post("/api/validation/blind", json=payload, headers={"Accept-Language": "zh-CN"})
+    assert r_zh.status_code == 401
+    assert r_zh.headers.get("content-language") == "zh-CN"
+    assert r_zh.json()["detail"] == "请先使用 Google 账号登录后再提交仿真计算"
+
+    r_body_zh = client.post(
+        "/api/validation/blind",
+        json={**payload, "locale": "zh-CN"},
+        headers={"Accept-Language": "en"},
+    )
+    assert r_body_zh.status_code == 401
+    assert r_body_zh.headers.get("content-language") == "zh-CN"
+    assert r_body_zh.json()["detail"] == "请先使用 Google 账号登录后再提交仿真计算"
+
+    r_en = client.post("/api/validation/blind", json=payload, headers={"Accept-Language": "en"})
+    assert r_en.status_code == 401
+    assert r_en.headers.get("content-language") == "en"
+    assert r_en.json()["detail"] == "Please sign in with Google before submitting simulations"
+    _assert_no_cjk(r_en.json(), context="blind-401-en")

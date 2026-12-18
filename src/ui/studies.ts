@@ -22,6 +22,7 @@ import {
   type WallReactionMode,
 } from '../model';
 import {
+  ApiError,
   calculateBackgroundStudy,
   fetchBlindCatalog,
   requestStudy,
@@ -599,6 +600,10 @@ export class StudiesPanel {
             this.blindStatusKey = 'acceptance.blind.statusAborted';
             this.blindStatusParams = undefined;
             this.blindRawStatus = '';
+          } else if (err instanceof ApiError && err.status === 401) {
+            this.blindStatusKey = 'main.authRequiredErr';
+            this.blindStatusParams = undefined;
+            this.blindRawStatus = '';
           } else {
             this.blindStatusKey = undefined;
             this.blindStatusParams = undefined;
@@ -891,6 +896,7 @@ export class StudiesPanel {
         showMessageKey('studies.msg.done');
       } catch (err) {
         if (controller.signal.aborted) showMessageKey('studies.msg.aborted');
+        else if (err instanceof ApiError && err.status === 401) showMessageKey('main.authRequiredErr');
         else showRawMessage(String((err as Error).message));
       } finally {
         this.controller = undefined;
@@ -1285,7 +1291,8 @@ export class StudiesPanel {
           && speciesConvergenceMode !== 'adaptive' && result.inletControlMode !== 'velocity' && result.interpretationCode !== 'BENCHMARK_INTERP_M10_TRIAL';
         showMessageKey(isFixedRun ? 'studies.msg.doneFixed' : 'studies.msg.doneTrial');
       } catch (err) {
-        showRawMessage((err as Error).message);
+        if (err instanceof ApiError && err.status === 401) showMessageKey('main.authRequiredErr');
+        else showRawMessage((err as Error).message);
       } finally {
         this.validationRunning = false;
         button.disabled = false;

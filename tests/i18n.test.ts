@@ -1798,4 +1798,42 @@ test('M10 i18n parity: 1:1 EN/ZH keys, 0 CJK in en.ts, M10 buoyancy/preheat/over
     assert.ok(blindEn.includes('Propane-only M10 overcoat preset'));
     assert.doesNotMatch(blindEn, /score-cell|\bPass\b|达标/);
   });
+
+  // User-facing Solver & Studies form labels/accordion subheaders must not expose internal M3..M10 dev milestone tags.
+  const uiLabelKeys: MessageKey[] = [
+    'solver.physicsBlockHint',
+    'solver.textureModelLabel',
+    'solver.microModelLabel',
+    'solver.kineticsModelLabel',
+    'solver.wallReactionLabel',
+    'solver.thermalBoundaryLabel',
+    'solver.substepConservationLabel',
+    'solver.molarExpansionLabel',
+    'solver.buoyancyModeLabel',
+    'solver.axialWallProfileLabel',
+    'solver.overcoatModelLabel',
+    'studies.panel.microLabel',
+    'studies.panel.kineticsLabel',
+    'studies.panel.wallReactionLabel',
+    'studies.panel.m4Summary',
+    'studies.panel.textureModelLabel',
+    'studies.panel.thermalLabel',
+    'studies.panel.substepLabel',
+    'studies.panel.molarExpansionCheck',
+    'studies.panel.m10Summary',
+    'studies.panel.buoyancyLabel',
+    'studies.panel.overcoatLabel',
+  ];
+  const milestoneTagRe = /\bM(?:3|4|6|7|8|9|10)(?:-[AB]|-P\d)?\b/;
+  for (const key of uiLabelKeys) {
+    assert.doesNotMatch(en[key], milestoneTagRe, `EN UI label ${key} should not expose dev milestone tag`);
+    assert.doesNotMatch(zhCN[key], milestoneTagRe, `ZH UI label ${key} should not expose dev milestone tag`);
+  }
+
+  // Blind validation and study runners must map HTTP 401 to reactive localized key main.authRequiredErr.
+  const studiesSrc = readFileSync(resolve(process.cwd(), 'src/ui/studies.ts'), 'utf8');
+  assert.ok(
+    studiesSrc.includes("err instanceof ApiError && err.status === 401") && studiesSrc.includes("this.blindStatusKey = 'main.authRequiredErr'"),
+    'studies.ts must map 401 ApiError to reactive main.authRequiredErr key',
+  );
 });

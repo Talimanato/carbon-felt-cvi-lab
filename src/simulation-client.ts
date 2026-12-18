@@ -801,7 +801,7 @@ export async function runBlindValidation(
   const resp = await fetch('/api/validation/blind', {
     method: 'POST',
     headers: apiHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(req),
+    body: JSON.stringify({ ...req, locale: req.locale ?? getLocale() }),
     signal,
   });
   if (!resp.ok) throw await parseApiError(resp, t('client.blindRunFailed', { status: resp.status }));
