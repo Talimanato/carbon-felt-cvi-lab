@@ -4,7 +4,7 @@ Strict separation from CVI-7/1 scoring and any calibration loop:
   - split == "blind" on every dataset card
   - zero overlap with QUANTITATIVE_BENCHMARKS, Li 2008 transfer, or CONTEXTUAL_PAPER_DATA
   - frozen nominal model parameters (kineticScale=1.0, zero fitting, scorecard=None)
-  - complete gemini-handoff.md Section 5 provenance metadata cards
+  - complete rd-validation-spec.md Section 5 provenance metadata cards
   - 8 verified blind datasets: 55 reproducible cases (38 independent-lab / 36 fibrous),
     138 spatial readings (86 fibrous + 52 annular wall), 15 quantitative propane cases.
 """

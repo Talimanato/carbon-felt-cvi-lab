@@ -1,6 +1,6 @@
 # Independent Ground-Truth (GT) Registry & Blind Validation Audit
 
-This registry is the single engineering source of truth for the read-only independent international-journal blind validation suite in `carbon-felt-cvi-lab`, maintained under the provenance and separation rules of [gemini-handoff.md](gemini-handoff.md) (Section 5).
+This registry is the single engineering source of truth for the read-only independent international-journal blind validation suite in `carbon-felt-cvi-lab`, maintained under the provenance and separation rules of [rd-validation-spec.md](rd-validation-spec.md) (Section 5).
 
 ---
 
@@ -40,7 +40,7 @@ Every dataset recorded in this registry and exposed via [blind_validation.py](..
 
 ---
 
-## 3. Verified Blind Dataset Cards (`gemini-handoff.md` §5 Metadata & Frozen-Model Findings)
+## 3. Verified Blind Dataset Cards (`rd-validation-spec.md` §5 Metadata & Frozen-Model Findings)
 
 ### 3.1 `jeong2019-kicet` — KICET 2.5D PAN Carbon Felt Vacuum ICVI (M4, South Korea)
 
@@ -828,7 +828,7 @@ All 34 phase-audit entries screened across Phase M4 (`5`), Phase M5 (`16`, repre
 
 ---
 
-## 10. Independent GT Gap Ledger (`gemini-handoff.md` §5 Long-Term Targets)
+## 10. Independent GT Gap Ledger (`rd-validation-spec.md` §5 Long-Term Targets)
 
 | §5 Long-Term Target | Target | Verified Achieved | Status | Honest Assessment & Closing Path |
 |---|---:|---:|---|---|

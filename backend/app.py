@@ -268,7 +268,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     logger.exception("Unhandled error request_id=%s: %s", req_id, exc)
     return JSONResponse(
         status_code=500,
-        content={"detail": localize_error_message(f"服务器内部异常: {exc}", locale), "code": "INTERNAL_ERROR", "requestId": req_id},
+        content={"detail": localize_error_message("服务器内部异常，请稍后重试", locale), "code": "INTERNAL_ERROR", "requestId": req_id},
     )
 
 

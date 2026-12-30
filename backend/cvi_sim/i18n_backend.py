@@ -140,6 +140,7 @@ _WRAPPER_PREFIX_EN: tuple[tuple[str, str], ...] = (
 
 _EXACT_ERRORS_EN: dict[str, str] = {
     # app.py
+    "服务器内部异常，请稍后重试": "Internal server error; please retry shortly",
     "请求参数校验失败": "Request validation failed",
     "Google 登录已取消或被拒绝": "Google sign-in was cancelled or denied",
     "后端研究队列已满，请稍后重试": "Backend study queue is full; please retry shortly",

@@ -163,7 +163,7 @@ python -m backend.cvi_sim.intake_audit examples/furnace-campaign.synthetic.json
 - [独立盲测 GT 注册表与复核账本 *(英文)*](docs/research/independent-gt-registry.md) — 完整 §5 元数据卡（8 集 / 55 工况 / 138 空间读数）、原始实验真值表、冻结模型盲测复核（26 预设）、34 条排除候选清单与缺口追踪。
 - [研发里程碑归档与扩展求解说明（M0–M10） *(英文)*](docs/research/milestone-history.md) — 历次阶段数值消融归档，以及面对面辐射、两尺度、CAD 导入与自定义机理技术说明。
 - [标定与验证方法说明](docs/research/validation-and-calibration.md) — `CVI-7/1` 固定验收协议、`Li 2008` 五边界敏感性、三维排布复核与实炉标定工作流。
-- [多物理场综述](docs/research/cvi-multiphysics-review.md) · [数值架构设计](docs/research/numerical-architecture.md) · [研发交接任务书](docs/research/gemini-handoff.md)
+- [多物理场综述](docs/research/cvi-multiphysics-review.md) · [数值架构设计](docs/research/numerical-architecture.md) · [研发与验证规范](docs/research/rd-validation-spec.md)
 
 ## 领域关键词
 

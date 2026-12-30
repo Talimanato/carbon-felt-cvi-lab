@@ -163,7 +163,7 @@ python -m backend.cvi_sim.intake_audit examples/furnace-campaign.synthetic.json
 - [Independent GT Registry & Blind Validation Audit](docs/research/independent-gt-registry.md) — Complete §5 metadata cards (8 datasets / 55 cases / 138 spatial readings), primary experimental tables, frozen-model re-audits (26 presets), 34-entry excluded-candidate ledger, and open gap tracker.
 - [Milestone History & Extended Solver Notes (M0–M10)](docs/research/milestone-history.md) — Chronological engineering archive, ablation numbers, and extended radiation/two-scale/CAD modeling notes.
 - [Validation & Calibration Notes *(in Chinese)*](docs/research/validation-and-calibration.md) — `CVI-7/1` protocol, `Li 2008` 5-boundary transfer, 3D layout audits, and industrial campaign workflow.
-- [Multiphysics Review *(in Chinese)*](docs/research/cvi-multiphysics-review.md) · [Numerical Architecture *(in Chinese)*](docs/research/numerical-architecture.md) · [R&D Handoff Spec *(in Chinese)*](docs/research/gemini-handoff.md)
+- [Multiphysics Review *(in Chinese)*](docs/research/cvi-multiphysics-review.md) · [Numerical Architecture *(in Chinese)*](docs/research/numerical-architecture.md) · [R&D Validation Spec *(in Chinese)*](docs/research/rd-validation-spec.md)
 
 ## Domain Keywords
 
